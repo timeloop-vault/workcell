@@ -1,0 +1,50 @@
+# Architecture decision records
+
+An architecture decision record (ADR) is a short document that captures one significant decision:
+the situation that forced it, what was decided, what else was considered, and what follows from
+it. The log is append-only history. It lets a later reader see why the project looks the way it
+does, not only what it looks like.
+
+## Format
+
+We use a trimmed [MADR](https://adr.github.io/madr/) format. It is lightweight, plain markdown,
+and it always shows the alternatives that were weighed. That last part is the reason for the
+choice: a decision without its rejected options is hard to revisit, because the reader cannot
+tell whether an option was ignored or rejected for good reasons. The template is in
+[template.md](template.md).
+
+## Index
+
+| ADR | Title | Status | Date |
+| --- | --- | --- | --- |
+| 0001 | [Exactly one container](0001-one-container.md) | Accepted | 2026-12-17 |
+| 0002 | [Control plane and workflow engine may merge](0002-control-plane-and-engine-may-merge.md) | Accepted | 2026-12-17 |
+| 0003 | [No secrets in the sandbox](0003-no-secrets-in-the-sandbox.md) | Accepted | 2026-12-17 |
+| 0004 | [Generic config and a generator](0004-generic-config-and-generator.md) | Accepted | 2026-12-17 |
+| 0005 | [Concurrency is the workflow's concern](0005-concurrency-is-the-workflows-concern.md) | Accepted | 2026-12-17 |
+| 0006 | [Implementation language: Rust](0006-implementation-language-rust.md) | Accepted | 2026-12-17 |
+| 0007 | [Build our own minimal workflow engine](0007-own-minimal-workflow-engine.md) | Accepted | 2026-12-17 |
+| 0008 | [Workflow format: YAML subset of Serverless Workflow](0008-workflow-format-serverless-workflow-subset.md) | Accepted | 2026-12-17 |
+| 0009 | [MCP proxy, model proxy and egress: reuse agentgateway](0009-reuse-agentgateway-for-proxies-and-egress.md) | Proposed | 2026-12-17 |
+
+## Status vocabulary
+
+- **Proposed**: written, not yet accepted by the user. Not binding.
+- **Accepted**: in force.
+- **Superseded**: replaced by a later ADR. The status line names it, for example
+  `Superseded by ADR-0012`.
+- **Rejected**: considered and turned down. Kept so the question is not reopened blindly.
+
+## How to add an ADR
+
+1. Copy `template.md` to `NNNN-short-title.md`. Use the next free four-digit number and a
+   kebab-case title.
+2. Fill in every section. Name real alternatives and the honest downsides of the choice.
+3. Set the status to Proposed. It becomes Accepted only when the user accepts it.
+4. Add a row to the index table above.
+5. Never rewrite the decision of an accepted ADR. If the decision changes, write a new ADR that
+   supersedes it, and mark the old one `Superseded by ADR-NNNN`. Small fixes to wording or links
+   are fine.
+
+Every spike under `spikes/<name>/` ends with a proposed ADR that records what the spike found
+and what it recommends.

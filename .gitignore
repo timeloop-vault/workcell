@@ -1,0 +1,9 @@
+/target
+.env
+.env.*
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
