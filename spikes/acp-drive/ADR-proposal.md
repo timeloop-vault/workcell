@@ -3,7 +3,7 @@
 The number is assigned when the follow-up room moves this file into docs/adr. Links are written
 for its final location in docs/adr/.
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-18
 
 <!-- Status: Proposed, Accepted, Superseded by ADR-NNNN, or Rejected. -->
