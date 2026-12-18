@@ -1,0 +1,31 @@
+# @W@ is replaced by run.sh with the Linux tmpdir.
+# Allowlist: only content-type, accept and (when the client sent one) mcp-session-id reach the
+# targets. Everything else the client sent is dropped, then backendAuth injects its credential.
+config: {adminAddr: 127.0.0.1:19300, readinessAddr: 127.0.0.1:19301, statsAddr: 127.0.0.1:19302}
+binds:
+- port: 4300
+  listeners:
+  - routes:
+    - policies:
+        requestHeaderModifier:
+          remove: [authorization, cookie, x-api-key]
+        transformations:
+          conditional:
+          - condition: '"mcp-session-id" in request.headers'
+            request:
+              replace: '{"content-type": request.headers["content-type"], "accept": request.headers["accept"], "mcp-session-id": request.headers["mcp-session-id"]}'
+          - request:
+              replace: '{"content-type": request.headers["content-type"], "accept": request.headers["accept"]}'
+      backends:
+      - mcp:
+          prefixMode: always
+          targets:
+          - name: a
+            mcp: {host: 127.0.0.1, port: 4311, path: /mcp}
+            policies:
+              backendAuth:
+                key:
+                  value: {file: @W@/token_a}
+                  location: {header: {name: Authorization, prefix: "Bearer "}}
+          - name: c
+            mcp: {host: 127.0.0.1, port: 4313, path: /mcp}

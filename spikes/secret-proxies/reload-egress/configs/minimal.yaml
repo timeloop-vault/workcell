@@ -1,0 +1,7 @@
+# no config: section, to see the default admin / stats / readiness addresses
+binds:
+- port: 4240
+  listeners:
+  - routes:
+    - backends:
+      - host: 127.0.0.1:4211

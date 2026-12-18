@@ -1,0 +1,35 @@
+# @W@ is replaced by run.sh with the Linux tmpdir (inotify does not work on /mnt/c).
+config:
+  adminAddr: 127.0.0.1:19100
+  readinessAddr: 127.0.0.1:19101
+  statsAddr: 127.0.0.1:19102
+binds:
+- port: 4100
+  listeners:
+  - routes:
+    - backends:
+      - mcp:
+          prefixMode: always
+          targets:
+          - name: a
+            mcp: {host: 127.0.0.1, port: 4111, path: /mcp}
+            policies:
+              backendAuth:
+                key:
+                  value: $TOKEN_A
+                  location: {header: {name: Authorization, prefix: "Bearer "}}
+          - name: b
+            mcp: {host: 127.0.0.1, port: 4112, path: /mcp}
+            policies:
+              backendAuth:
+                key:
+                  value: {file: @W@/token_b}
+                  location: {header: {name: Authorization, prefix: "Bearer "}}
+          - name: c
+            mcp: {host: 127.0.0.1, port: 4113, path: /mcp}
+          - name: s
+            stdio:
+              cmd: python3
+              args: [@W@/stdio_mcp.py]
+              env: {UPSTREAM_TOKEN: "${TOKEN_S}"}
+              clear_env: true

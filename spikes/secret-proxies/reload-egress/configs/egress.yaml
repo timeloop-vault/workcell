@@ -1,0 +1,20 @@
+config:
+  adminAddr: 127.0.0.1:19200
+  readinessAddr: 127.0.0.1:19201
+  statsAddr: 127.0.0.1:19202
+binds:
+# the CONNECT proxy port clients talk to
+- port: 4220
+  tunnelProtocol: connect
+  listeners: []
+# routing-only bind: serves any CONNECT destination port in process, opens no socket
+- mode: internal
+  listeners:
+  - name: public-egress
+    hostname: "*"
+    protocol: TLS
+    tcpRoutes:
+    - name: public-egress-allowlist
+      hostnames: [@HOSTS@]
+      backends:
+      - dynamic: {}

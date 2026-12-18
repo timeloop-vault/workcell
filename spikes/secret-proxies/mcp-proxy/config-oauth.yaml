@@ -1,0 +1,50 @@
+# Used for checks 4a (v1.8.1 binary) and 4b (post-v1.8.1 container image).
+# run.sh replaces @W@ (directory with the secret file) and @STUB@ (how the gateway reaches the
+# stubs: 127.0.0.1 for the binary, host.docker.internal for the container).
+config:
+  adminAddr: 127.0.0.1:19100
+  readinessAddr: 127.0.0.1:19101
+  statsAddr: 127.0.0.1:19102
+binds:
+- port: 4100
+  listeners:
+  - routes:
+    - backends:
+      - mcp:
+          prefixMode: always
+          targets:
+          - name: o
+            mcp: {host: @STUB@, port: 4121, path: /mcp}
+            policies:
+              backendAuth:
+                oauthClientCredentials:
+                  host: @STUB@:4120
+                  path: /token
+                  clientAuth:
+                    clientId: client-test-not-real
+                    clientSecret: {file: @W@/client_secret}
+                    method: clientSecretBasic
+                  scopes: [scope-a, scope-b]
+                  cache: {maxEntries: 100}
+          - name: p
+            mcp: {host: @STUB@, port: 4124, path: /mcp}
+            policies:
+              backendAuth:
+                oauthClientCredentials:
+                  host: @STUB@:4125
+                  path: /token
+                  clientAuth:
+                    clientId: client-test-not-real
+                    clientSecret: {file: @W@/client_secret}
+                    method: clientSecretPost
+          - name: r
+            mcp: {host: @STUB@, port: 4123, path: /mcp}
+            policies:
+              backendAuth:
+                oauthClientCredentials:
+                  host: @STUB@:4122
+                  path: /token
+                  clientAuth:
+                    clientId: client-test-not-real
+                    clientSecret: {file: @W@/client_secret}
+                    method: clientSecretBasic

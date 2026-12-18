@@ -1,0 +1,13 @@
+config:
+  adminAddr: 127.0.0.1:19200
+  readinessAddr: 127.0.0.1:19201
+  statsAddr: 127.0.0.1:19202
+llm:
+  port: @PORT@
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      baseUrl: http://127.0.0.1:4211/v1
+      apiKey:
+        file: @W@/@KEYFILE@

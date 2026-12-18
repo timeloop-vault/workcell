@@ -1,0 +1,37 @@
+# one process: model proxy (llm), MCP proxy bind and CONNECT egress bind
+config:
+  adminAddr: 127.0.0.1:19200
+  readinessAddr: 127.0.0.1:19201
+  statsAddr: 127.0.0.1:19202
+llm:
+  port: 4200
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      baseUrl: http://127.0.0.1:4211/v1
+      apiKey:
+        file: @W@/key1
+binds:
+- port: 4230
+  listeners:
+  - routes:
+    - backends:
+      - mcp:
+          targets:
+          - name: stub
+            mcp:
+              host: http://127.0.0.1:4231/mcp
+- port: 4220
+  tunnelProtocol: connect
+  listeners: []
+- mode: internal
+  listeners:
+  - name: public-egress
+    hostname: "*"
+    protocol: TLS
+    tcpRoutes:
+    - name: public-egress-allowlist
+      hostnames: [example.com]
+      backends:
+      - dynamic: {}

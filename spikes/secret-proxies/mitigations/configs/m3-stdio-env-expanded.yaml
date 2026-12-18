@@ -1,0 +1,16 @@
+# stdio credential as an env-var expansion in env (the setup tested in notes/02), admin on
+config: {adminAddr: 127.0.0.1:19300, readinessAddr: 127.0.0.1:19301, statsAddr: 127.0.0.1:19302}
+binds:
+- port: 4300
+  listeners:
+  - routes:
+    - backends:
+      - mcp:
+          prefixMode: always
+          targets:
+          - name: s
+            stdio:
+              cmd: python3
+              args: [@W@/stdio_mcp.py]
+              env: {UPSTREAM_TOKEN: "${TOKEN_S}"}
+              clear_env: true

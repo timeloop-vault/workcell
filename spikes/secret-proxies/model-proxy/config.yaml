@@ -1,0 +1,12 @@
+config:
+  adminAddr: 127.0.0.1:19000
+  readinessAddr: 127.0.0.1:19001
+  statsAddr: 127.0.0.1:19002
+llm:
+  port: 4000
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      baseUrl: http://127.0.0.1:9999/v1
+      apiKey: $ANTHROPIC_API_KEY

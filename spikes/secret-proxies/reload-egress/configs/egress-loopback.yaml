@@ -1,0 +1,21 @@
+# allowlist names that resolve to loopback / link-local (sslip.io answers with the IP in the name)
+config:
+  adminAddr: 127.0.0.1:19200
+  readinessAddr: 127.0.0.1:19201
+  statsAddr: 127.0.0.1:19202
+  backend:
+    allowDynamicLoopback: @ALLOW@
+binds:
+- port: 4220
+  tunnelProtocol: connect
+  listeners: []
+- mode: internal
+  listeners:
+  - name: public-egress
+    hostname: "*"
+    protocol: TLS
+    tcpRoutes:
+    - name: loopback-names
+      hostnames: [localhost, 127.0.0.1.sslip.io, 169.254.169.254.sslip.io]
+      backends:
+      - dynamic: {}

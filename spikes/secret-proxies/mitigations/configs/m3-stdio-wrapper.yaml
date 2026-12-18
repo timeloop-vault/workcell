@@ -1,0 +1,17 @@
+# stdio credential read from a 0400 file by a wrapper shell; not in config, dump or gateway env
+config: {adminAddr: 127.0.0.1:19300, readinessAddr: 127.0.0.1:19301, statsAddr: 127.0.0.1:19302}
+binds:
+- port: 4300
+  listeners:
+  - routes:
+    - backends:
+      - mcp:
+          prefixMode: always
+          targets:
+          - name: s
+            stdio:
+              cmd: sh
+              args:
+              - -c
+              - 'UPSTREAM_TOKEN=$(cat @W@/secrets/stdio_token) exec python3 @W@/stdio_mcp.py'
+              clear_env: true

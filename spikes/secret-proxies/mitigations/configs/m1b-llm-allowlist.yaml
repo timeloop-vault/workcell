@@ -1,0 +1,18 @@
+# @W@ is replaced by run.sh with the Linux tmpdir.
+config: {adminAddr: 127.0.0.1:19300, readinessAddr: 127.0.0.1:19301, statsAddr: 127.0.0.1:19302}
+llm:
+  port: 4301
+  policies:
+    transformations:
+      conditional:
+      - condition: '"anthropic-beta" in request.headers'
+        request:
+          replace: '{"content-type": request.headers["content-type"], "anthropic-version": request.headers["anthropic-version"], "anthropic-beta": request.headers["anthropic-beta"]}'
+      - request:
+          replace: '{"content-type": request.headers["content-type"], "anthropic-version": request.headers["anthropic-version"]}'
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      baseUrl: http://127.0.0.1:4321/v1
+      apiKey: {file: @W@/key_llm}

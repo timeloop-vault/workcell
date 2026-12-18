@@ -1,0 +1,19 @@
+# Alternative: one explicit host backend per allowed name. Pins the port but does not refuse.
+config:
+  adminAddr: 127.0.0.1:19300
+  readinessAddr: 127.0.0.1:19301
+  statsAddr: 127.0.0.1:19302
+binds:
+- port: 4320
+  tunnelProtocol: connect
+  listeners: []
+- mode: internal
+  listeners:
+  - name: public-egress
+    hostname: "*"
+    protocol: TLS
+    tcpRoutes:
+    - name: example-com
+      hostnames: [example.com]
+      backends:
+      - host: example.com:443

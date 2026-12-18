@@ -1,0 +1,15 @@
+# @W@ is replaced by run.sh with the Linux tmpdir.
+config:
+  adminAddr: "off"
+  readinessAddr: 127.0.0.1:19301
+  statsAddr: 127.0.0.1:19302
+binds:
+- port: 4300
+  listeners:
+  - routes:
+    - backends:
+      - mcp:
+          prefixMode: always
+          targets:
+          - name: c
+            mcp: {host: 127.0.0.1, port: 4313, path: /mcp}

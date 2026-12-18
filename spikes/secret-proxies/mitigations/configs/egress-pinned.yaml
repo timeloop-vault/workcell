@@ -1,0 +1,23 @@
+# CONNECT egress allowlist with the dial port pinned to 443.
+# A CONNECT to any other port finds no valid target and is refused without any DNS lookup or dial.
+config:
+  adminAddr: 127.0.0.1:19300
+  readinessAddr: 127.0.0.1:19301
+  statsAddr: 127.0.0.1:19302
+  backend:
+    allowDynamicLoopback: @ALLOW@
+binds:
+- port: 4320
+  tunnelProtocol: connect
+  listeners: []
+- mode: internal
+  listeners:
+  - name: public-egress
+    hostname: "*"
+    protocol: TLS
+    tcpRoutes:
+    - name: allowlist
+      hostnames: [@HOSTS@]
+      backends:
+      - dynamic:
+          target: 'destination.port == 443 ? destination.hostname + ":443" : ""'
