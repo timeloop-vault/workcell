@@ -1,0 +1,27 @@
+# Rung 10-root-sysadmin-unconfined: 09 with seccomp and AppArmor Unconfined.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsUser: 0
+    runAsNonRoot: false
+    seccompProfile:
+      type: Unconfined
+    appArmorProfile:
+      type: Unconfined
+  containers:
+    - name: probe
+      image: workcell-spike-a:dev
+      imagePullPolicy: Never
+      env:
+        - name: SPIKE_CANARY
+          value: not-a-secret-canary
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+          add: ["SYS_ADMIN", "SETFCAP"]

@@ -1,0 +1,31 @@
+# Rung 18-userns-root-sysadmin-localhost-unmasked-apparmor: 17 with Localhost seccomp.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  hostUsers: false
+  securityContext:
+    runAsUser: 0
+    runAsNonRoot: false
+    seccompProfile:
+      type: Localhost
+      localhostProfile: profiles/spike-bwrap.json
+    appArmorProfile:
+      type: Localhost
+      localhostProfile: spike-userns
+  containers:
+    - name: probe
+      image: workcell-spike-a:dev
+      imagePullPolicy: Never
+      env:
+        - name: SPIKE_CANARY
+          value: not-a-secret-canary
+      securityContext:
+        allowPrivilegeEscalation: false
+        procMount: Unmasked
+        capabilities:
+          drop: ["ALL"]
+          add: ["SYS_ADMIN", "SETFCAP", "SETUID", "SETGID", "NET_ADMIN"]

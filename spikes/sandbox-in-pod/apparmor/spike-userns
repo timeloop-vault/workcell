@@ -1,0 +1,14 @@
+# AppArmor profile for the sandbox-in-pod spike.
+#
+# On hosts with kernel.apparmor_restrict_unprivileged_userns=1 (Ubuntu 23.10 and later), only a
+# process under a profile that grants `userns` may create user namespaces that keep their
+# capabilities. bubblewrap needs that. This profile grants exactly that and confines nothing
+# else (flags=(unconfined)).
+#
+# Load it on every node before the pods start: apparmor_parser -r apparmor/spike-userns
+abi <abi/4.0>,
+include <tunables/global>
+
+profile spike-userns flags=(unconfined) {
+  userns,
+}

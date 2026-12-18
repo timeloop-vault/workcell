@@ -1,0 +1,21 @@
+# Three namespaces, one per Pod Security Admission level, to see what each level admits.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: spike-restricted
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: spike-baseline
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: spike-privileged
+  labels:
+    pod-security.kubernetes.io/enforce: privileged

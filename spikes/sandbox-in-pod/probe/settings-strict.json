@@ -1,0 +1,12 @@
+{
+  "enableWeakerNestedSandbox": false,
+  "network": {
+    "allowedDomains": ["example.com"],
+    "deniedDomains": []
+  },
+  "filesystem": {
+    "denyRead": ["/home/spike/denied-read"],
+    "allowWrite": ["/tmp/spike-work"],
+    "denyWrite": ["/tmp/spike-work/denied-write"]
+  }
+}

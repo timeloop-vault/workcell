@@ -1,0 +1,26 @@
+# Rung 03-seccomp-localhost: base with a Localhost seccomp profile that allows bwrap syscalls.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    seccompProfile:
+      type: Localhost
+      localhostProfile: profiles/spike-bwrap.json
+  containers:
+    - name: probe
+      image: workcell-spike-a:dev
+      imagePullPolicy: Never
+      env:
+        - name: SPIKE_CANARY
+          value: not-a-secret-canary
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]

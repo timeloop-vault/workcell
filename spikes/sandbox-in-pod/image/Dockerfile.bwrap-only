@@ -1,0 +1,17 @@
+# Comparison image: no Node, no srt. Used for image size and for raw bwrap probes.
+# Build context: spikes/sandbox-in-pod/
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bubblewrap socat ripgrep curl ca-certificates procps \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY probe/ /opt/spike/
+
+RUN groupadd --gid 1000 spike \
+    && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/spike --shell /bin/bash spike
+
+USER 1000
+WORKDIR /home/spike
+CMD ["sleep", "infinity"]

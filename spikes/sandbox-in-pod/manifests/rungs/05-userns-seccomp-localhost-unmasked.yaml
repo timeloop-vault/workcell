@@ -1,0 +1,28 @@
+# Rung 05-userns-seccomp-localhost-unmasked: 04 plus procMount: Unmasked.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  hostUsers: false
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    seccompProfile:
+      type: Localhost
+      localhostProfile: profiles/spike-bwrap.json
+  containers:
+    - name: probe
+      image: workcell-spike-a:dev
+      imagePullPolicy: Never
+      env:
+        - name: SPIKE_CANARY
+          value: not-a-secret-canary
+      securityContext:
+        allowPrivilegeEscalation: false
+        procMount: Unmasked
+        capabilities:
+          drop: ["ALL"]

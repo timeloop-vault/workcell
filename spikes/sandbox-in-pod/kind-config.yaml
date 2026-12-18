@@ -1,0 +1,12 @@
+# Single-node kind cluster for the sandbox-in-pod spike.
+# The hostPath below is relative. kind resolves it from the directory where
+# `kind create cluster` runs, so run it from spikes/sandbox-in-pod/:
+#   kind create cluster --config kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: workcell-spike-a
+nodes:
+  - role: control-plane
+    extraMounts:
+      - hostPath: ./seccomp
+        containerPath: /var/lib/kubelet/seccomp/profiles
