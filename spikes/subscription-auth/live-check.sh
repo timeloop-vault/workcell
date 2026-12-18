@@ -17,6 +17,7 @@
 # otherwise).
 #
 # usage:   bash spikes/subscription-auth/live-check.sh <path-to-token-file>
+#          (Git Bash only, not WSL bash: claude, cygpath and python must be the Windows ones)
 # options: MODE=F (default; harness CLAUDE_CODE_OAUTH_TOKEN placeholder) or MODE=E (harness
 #          ANTHROPIC_AUTH_TOKEN placeholder, proxy adds the oauth beta header)
 #          UPSTREAM_URL=...   override the upstream (testing against the local stub only)
@@ -51,7 +52,7 @@ ROOT="$(cygpath -u "$ROOT" 2>/dev/null || echo "$ROOT")"; ROOT="$(cd "$ROOT" 2>/
 [ -n "$ROOT" ] || die "cannot determine the git repository root; refusing without the in-repo check"
 lc() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
 case "$(lc "$TFABS")/" in "$(lc "$ROOT")"/*) die "the token file is inside the git repository; move it elsewhere";; esac
-TOK="$(cat "$TF")"; TOK="${TOK//[$'\r\n\t ']/}"
+TOK="$(cat "$TFABS")"; TOK="${TOK//[$'\r\n\t ']/}"
 [ -n "$TOK" ] || die "token file is empty"
 
 cat <<NOTICE

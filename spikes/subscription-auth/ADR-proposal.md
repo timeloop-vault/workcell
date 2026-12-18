@@ -1,6 +1,6 @@
 # NNNN. Claude subscription auth: proxy-held token first, in-sandbox credential by exception
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-18
 
 <!-- Status: Proposed, Accepted, Superseded by ADR-NNNN, or Rejected. -->
@@ -9,9 +9,10 @@ The number is assigned later, by a follow-up change that moves this file into `d
 
 ## Context
 
-Workcell runs Claude Code as a harness inside the sandbox. [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md)
-forbids secret values there: the proxy layer (zone 2) holds credentials and injects them on egress.
-Spike C showed this works for an API key, which agentgateway injects as `x-api-key`.
+Workcell runs Claude Code as a harness inside the sandbox.
+[ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md) forbids secret values there: the
+proxy layer (zone 2) holds credentials and injects them on egress. Spike C showed this works for
+an API key, which agentgateway injects as `x-api-key`.
 
 Owner input (2026-12-18): subscription support is a requirement, even if that means `/login` with
 the credential in the sandbox. API key must be supported too.
@@ -49,9 +50,10 @@ reports:
 
 1. We will support two auth modes for Claude Code: an API key (the baseline, injected by the proxy
    as `x-api-key`, per Spike C) and the user's own Claude subscription.
-2. **Subscription, proxy-held token (the supported mode).** The user creates the token with Anthropic's own
-   `claude setup-token`, outside Workcell. It is mounted as a secret file read only by the proxy
-   layer (zone 2). agentgateway's llm route injects it with `auth.key` as `Authorization: Bearer`.
+2. **Subscription, proxy-held token (the supported mode).** The user creates the token with
+   Anthropic's own `claude setup-token`, outside Workcell. It is mounted as a secret file read
+   only by the proxy layer (zone 2). agentgateway's llm route injects it with `auth.key` as
+   `Authorization: Bearer`.
    The sandboxed harness gets a clearly fake placeholder in `CLAUDE_CODE_OAUTH_TOKEN`, so it runs in
    OAuth mode and sends the OAuth beta itself (case F), and gets `ANTHROPIC_BASE_URL` at the proxy.
    The proxy also ensures the OAuth beta is present. This keeps ADR-0003 intact. The shape passed
@@ -62,7 +64,7 @@ reports:
    spike (one dedicated `setup-token` per Workcell as `CLAUDE_CODE_OAUTH_TOKEN`, or `/login` with a
    per-sandbox `CLAUDE_CONFIG_DIR`). We use it only when the proxy-held shape is unusable, and only
    through a separate ADR that amends ADR-0003 explicitly and is accepted by the owner. This
-   proposal records the cost. It does not grant the exception. The live result means the fallback
+   ADR records the cost. It does not grant the exception. The live result means the fallback
    is not currently needed.
 4. **Rules in all modes.**
    - Use the unmodified Claude Code binary.

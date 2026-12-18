@@ -11,8 +11,8 @@ one live check (one request, one account, one day, through the stub proxy and no
 One issue report about Docker's sandbox tool says the same design works with a Max login (not a
 `setup-token`). That is not an Anthropic statement. The design's standing under Anthropic's terms is
 unclear, and the live result does not change that. The fallback puts a long-lived credential in the
-sandbox, and the live result means it is not currently needed. The proposed ADR is in
-[ADR-proposal.md](ADR-proposal.md).
+sandbox, and the live result means it is not currently needed. The ADR proposal (accepted by the
+project owner on 2026-12-18) is in [ADR-proposal.md](ADR-proposal.md).
 
 Labels used below:
 
@@ -95,7 +95,7 @@ flowchart LR
     USR -->|"1. creates token, once a year"| SECF
     CP -->|"2. file path, no value"| MODP
     SECF -->|"3. mounted for and read by the proxy only"| MODP
-    PH -.->|"fake, no real value"| HARN
+    PH -->|"fake, no real value"| HARN
     HARN -->|"4. model call, base URL at proxy"| MODP
     MODP -->|"5. Authorization Bearer injected"| API
     USR -.->|"X. fallback: token or login"| CRED
@@ -421,7 +421,10 @@ Usage:
 1. In a normal terminal, create the token with `claude setup-token`.
 2. Save it, alone, to a file outside the repo.
 3. From the repo root in Git Bash, run
-   `bash spikes/subscription-auth/live-check.sh <path-to-token-file>`.
+   `bash spikes/subscription-auth/live-check.sh <path-to-token-file>`. It must be Git Bash and
+   not WSL bash, because `claude`, `cygpath` and `python` must be the Windows ones. From
+   PowerShell, `bash` resolves to WSL, so call Git Bash explicitly, for example
+   `& "C:\Program Files\Git\bin\bash.exe" spikes/subscription-auth/live-check.sh /c/path/to/token-file`.
 4. Type `yes` when asked.
 
 `MODE=F` is the default: the placeholder is `CLAUDE_CODE_OAUTH_TOKEN`. `MODE=E` uses
@@ -515,5 +518,5 @@ agentgateway/run.sh     agentgateway variants 1 to 3; SSE and rotation for 1 and
 agentgateway/configs/   one agentgateway config per variant
 agentgateway/*.py       stub upstream, log query and SSE timing helpers
 out/                    raw evidence, written by run.sh (gitignored)
-ADR-proposal.md         the proposed ADR
+ADR-proposal.md         the ADR
 ```
