@@ -1,0 +1,17 @@
+# @W@ is replaced by run.sh with the Linux tmpdir (inotify does not work on /mnt/c).
+config: {adminAddr: 127.0.0.1:19400, readinessAddr: 127.0.0.1:19401, statsAddr: 127.0.0.1:19402}
+# Variant 2: llm route, no auth block, authorization set by a request transformation.
+# The only way to get the secret into CEL is env expansion of the config text.
+llm:
+  port: 4400
+  policies:
+    transformations:
+      request:
+        remove: [x-api-key]
+        set:
+          authorization: '"Bearer $UPSTREAM_TOKEN"'
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      baseUrl: http://127.0.0.1:9899/v1

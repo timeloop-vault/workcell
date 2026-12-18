@@ -1,0 +1,19 @@
+# @W@ is replaced by run.sh with the Linux tmpdir (inotify does not work on /mnt/c).
+config: {adminAddr: 127.0.0.1:19400, readinessAddr: 127.0.0.1:19401, statsAddr: 127.0.0.1:19402}
+# Variant 1, token by env var name (expanded by the gateway at load; the file holds only the name).
+llm:
+  port: 4400
+  policies:
+    transformations:
+      request:
+        set:
+          anthropic-beta: '"anthropic-beta" in request.headers ? request.headers["anthropic-beta"] + ",oauth-placeholder-beta" : "oauth-placeholder-beta"'
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      baseUrl: http://127.0.0.1:9899/v1
+    auth:
+      key:
+        value: $UPSTREAM_TOKEN
+        location: {header: {name: Authorization, prefix: "Bearer "}}

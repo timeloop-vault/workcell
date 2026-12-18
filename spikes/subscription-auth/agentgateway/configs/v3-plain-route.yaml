@@ -1,0 +1,23 @@
+# @W@ is replaced by run.sh with the Linux tmpdir (inotify does not work on /mnt/c).
+config: {adminAddr: 127.0.0.1:19400, readinessAddr: 127.0.0.1:19401, statsAddr: 127.0.0.1:19402}
+# Variant 3: plain HTTP route (no llm block). backendAuth injects the bearer from a watched file;
+# route policies strip client credentials, merge anthropic-beta and default anthropic-version.
+binds:
+- port: 4400
+  listeners:
+  - routes:
+    - policies:
+        requestHeaderModifier:
+          remove: [authorization, x-api-key]
+        transformations:
+          request:
+            set:
+              anthropic-beta: '"anthropic-beta" in request.headers ? request.headers["anthropic-beta"] + ",oauth-placeholder-beta" : "oauth-placeholder-beta"'
+              anthropic-version: '"anthropic-version" in request.headers ? request.headers["anthropic-version"] : "2023-06-01"'
+      backends:
+      - host: 127.0.0.1:9899
+        policies:
+          backendAuth:
+            key:
+              value: {file: @W@/token.txt}
+              location: {header: {name: Authorization, prefix: "Bearer "}}
