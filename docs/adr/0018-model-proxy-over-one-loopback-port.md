@@ -1,6 +1,6 @@
 # 0018. Model proxy in the same container: one allow-listed loopback port
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context

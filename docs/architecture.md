@@ -116,7 +116,7 @@ the sandbox would need its own ADR amending ADR-0003. srt's proxy refuses a targ
 loopback or to the container's own addresses. The proposed answer is to bind the model listener to
 `127.0.0.1` and allow-list exactly one loopback address and port in srt, so that every other
 loopback port, the container's own addresses and every unlisted name stay refused (Figure 7;
-[ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). The key is read by
+[ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). The key is read by
 reference, from a mounted file. Measured end to end with a stub upstream and a fake key, including
 one engine-driven Claude Code step under srt; a real upstream is not tested.
 
@@ -150,7 +150,7 @@ Claude Code settings itself, into the session's Claude config directory
 section, the generator also writes `agentgateway/config.yaml` (the model listener bound to
 `127.0.0.1`, the key as a file path or variable name, never a value), adds the literal
 `127.0.0.1:<port>` to Claude Code's allowed domains, and adds a file-source secret path to
-`deny_read` ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). The MCP and
+`deny_read` ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). The MCP and
 egress proxy config is not generated yet. The `workcell generate [--harness <name>] <config-dir>
 <out-dir>` subcommand runs it. Crate: [`crates/workcell-config`](../crates/workcell-config), which
 depends on `workcell-engine` for the shared types.
@@ -204,7 +204,7 @@ through the allowlisting egress.*
    ([ADR-0011](adr/0011-claude-subscription-auth.md)). The call goes through srt's proxy. srt's
    address guard refuses loopback and the container's own addresses, so exactly one loopback
    address and port, where the model listener binds, is allow-listed. Everything else stays
-   refused (Figure 7; [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed).
+   refused (Figure 7; [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted).
 6. The MCP proxy replaces the secret references with real secrets and sends the call straight to
    the MCP server upstream.
 7. The model proxy drops the placeholder, adds the real credential and sends the call straight to
@@ -283,7 +283,7 @@ harness files in the tree are reference copies.*
    the model listener bound to `127.0.0.1` on the port of `model_proxy.url`, the provider and the
    key as a reference (a file path, or a variable name for an `env` source), never a value. This is
    the first consumer of the named secrets
-   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed).
+   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted).
 7. Config for the MCP proxy and the egress is a later slice and is not built.
 8. The engine can load `engine.json` as its agent table. The loader is built and tested, but no
    running engine uses it yet; the control plane will wire it. At load, it refuses an opencode
@@ -575,7 +575,7 @@ flowchart LR
 *Figure 6: the engine builds a session directory and a cleared environment, runs the harness under
 srt with writable paths limited to that session, and deletes the marked directory when the run
 completes. Edge 5 reaches the in-container model proxy through one allow-listed loopback port
-(ADR-0018, Proposed).*
+(ADR-0018, Accepted).*
 
 1. The engine creates `<sessions_root>/<run_id>/<agent>/` on the first step of that run and agent,
    and an empty marker file `.workcell-run` in the run directory. The step working directory must
@@ -604,7 +604,7 @@ completes. Edge 5 reaches the in-container model proxy through one allow-listed 
    ([ADR-0011](adr/0011-claude-subscription-auth.md)). For Claude Code the generated
    `allowed_domains` holds the model proxy's hostname and the literal `127.0.0.1:<port>`, and the
    hostname resolves to `127.0.0.1` in the container. See Figure 7
-   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed).
+   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted).
 6. The harness's other HTTPS goes to the agentgateway CONNECT egress
    ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)).
 7. When the run completes, the engine deletes `<sessions_root>/<run_id>/`, only if the marker is
@@ -672,7 +672,7 @@ source, and `deny_read` on a single file. Not tested: a real upstream, subscript
 injection, opencode, arm64, and agentgateway started without a `SESSION_KEY` variable.
 
 Renders: "Model proxy" and Figure 6, edge 5
-([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). Non-normative: the text is
+([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Non-normative: the text is
 authoritative.
 
 ## Security model in brief
@@ -716,7 +716,7 @@ authoritative.
   a value ([ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). A value is never
   emitted. A reference (a file path or a variable name) appears only in the generated agentgateway
   file, and only for the model proxy so far
-  ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). Not yet decided: how
+  ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Not yet decided: how
   references are resolved for the other proxies, and how the allowlist is configured and audited.
 - The model proxy path opens exactly one loopback address and port in srt's allow-list. Other
   loopback ports, the container's own addresses and unlisted names stay refused, and the
@@ -760,7 +760,7 @@ policy (ADR-0013).
 - **ACP adapter auth path.** How the Claude Code ACP adapter takes its token and base URL, so the
   placeholder and the proxy hold end to end.
 - **Model proxy reachable through srt.** Decided by
-  [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), pending acceptance (Proposed). One
+  [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) (Accepted). One
   allow-listed loopback port, with agentgateway's model listener bound to `127.0.0.1`; ADR-0001
   stands. Measured with a stub upstream and a fake key, including the engine and the generated
   config. Still open: a real upstream, subscription (bearer) injection, opencode and arm64.
@@ -791,7 +791,7 @@ policy (ADR-0013).
   [ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). How the generator maps
   referenced instruction files, skills, MCP servers and model choice to each harness is open.
 - **The proxy config.** The model proxy consumes the named secrets by reference
-  ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). Open: the same for the
+  ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Open: the same for the
   MCP proxy and the egress allowlist, and how srt's proxy chains to the CONNECT egress.
 
 ## Placeholders

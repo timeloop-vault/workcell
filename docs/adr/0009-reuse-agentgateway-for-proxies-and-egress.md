@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-17
 - Amended: 2026-12-19 (Spike C findings)
-- Amended: 2026-12-19 (ADR-0018, Proposed, adds the model path chaining and a tested loopback
+- Amended: 2026-12-19 (ADR-0018, Accepted, adds the model path chaining and a tested loopback
   bind)
 
 ## Context

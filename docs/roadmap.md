@@ -33,7 +33,7 @@ the design is in [`architecture.md`](architecture.md).
 
 - The same-container model proxy is reached through one allow-listed loopback port, with the
   listener bound to `127.0.0.1`
-  ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). Measured with a stub
+  ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Measured with a stub
   upstream, including one engine-driven Claude Code step. A real upstream is not tested.
 - agentgateway config generation, and a consumer for the named secrets in the generator
   ([ADR-0016](adr/0016-workcell-config-and-generator.md)). The model path is covered by ADR-0018.
