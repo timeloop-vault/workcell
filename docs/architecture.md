@@ -102,14 +102,17 @@ container image is glibc-based) and whether the musl binary behaves the same the
 
 **Generator.** Turns the generic config into the files a specific harness needs, plus the engine
 config ([ADR-0004](adr/0004-generic-config-and-generator.md)). The config is a directory with a
-small root `workcell.yaml`: agents (harness, launch overrides, permission ceiling) and named
-secrets. Instruction files and skills will sit beside it later. The generator writes the same
-ask-for-everything permission config for every harness and carries the agents' permission ceilings
-and launch data to `engine.json`, which the engine loads
+small root `workcell.yaml`: harness-neutral agents (the permission ceiling for now), a `harnesses`
+section with each harness's settings side by side, the selected `harness` and named secrets.
+Instruction files and skills will sit beside it later. One harness is selected per config, in the
+file or with `--harness`, so switching harness needs no edit to any agent. The generator writes the
+same ask-for-everything permission config for the selected harness only and carries the agents'
+permission ceilings and launch data to `engine.json`, which the engine loads
 ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
 [ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed). It writes a fixed output tree
 only. It does not place the Claude Code settings file in a session directory, and it writes no
-proxy config yet. The `workcell generate <config-dir> <out-dir>` subcommand runs it. Crate:
+proxy config yet. The `workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand
+runs it. Crate:
 [`crates/workcell-config`](../crates/workcell-config), which depends on `workcell-engine` for the
 shared types.
 
@@ -181,7 +184,8 @@ authoritative.
 
 ```mermaid
 flowchart LR
-    CFG["Config directory: workcell.yaml"]
+    CFG["Config directory: workcell.yaml (agents, harnesses, selected harness)"]
+    FLAG["Command flag: --harness name"]
     LATER["Instruction files and skills: later"]
     GENR["Generator: crates/workcell-config"]
     EJ["engine.json"]
@@ -193,40 +197,47 @@ flowchart LR
     OC["opencode child process"]
     CFG -->|"1. read"| GENR
     LATER -.->|"referenced by path"| CFG
-    GENR -->|"2. write"| EJ
-    GENR -->|"3. write"| CCS
-    GENR -->|"4. write"| OCJ
-    GENR -.->|"5. later"| PXY
-    EJ -->|"6. loader built, not wired yet"| ENG
-    ENG -->|"7. env pair OPENCODE_CONFIG_CONTENT"| OC
-    CCS -.->|"8. placed by the harness environment slice"| SESS
+    FLAG -.->|"2. optional override for one run"| GENR
+    GENR -->|"3. write"| EJ
+    GENR -.->|"4. write, if claude-code is selected"| CCS
+    GENR -.->|"5. write, if opencode is selected"| OCJ
+    GENR -.->|"6. later"| PXY
+    EJ -->|"7. loader built, not wired yet"| ENG
+    ENG -->|"8. env pair OPENCODE_CONFIG_CONTENT"| OC
+    CCS -.->|"9. placed by the harness environment slice"| SESS
 ```
 
-*Figure 2: the generator reads the config directory and writes a fixed output tree. The engine
+*Figure 2: the generator reads the config directory, takes the selected harness from the file or
+the `--harness` flag, and writes a fixed output tree with one harness file, not both. The engine
 can load `engine.json` (loader built, not wired yet); the opencode config reaches opencode through
 the engine's environment; the Claude Code file waits for a later slice.*
 
-1. The generator reads `workcell.yaml` in the config directory. It holds agents (harness, launch
-   overrides, permission ceiling) and named secrets. Instruction files and skills are later; this
+1. The generator reads `workcell.yaml` in the config directory. It holds harness-neutral agents
+   (the permission ceiling for now), a `harnesses` section with each harness's settings side by
+   side, the selected `harness`, and named secrets. Instruction files and skills are later; this
    slice does not read them.
-2. It writes `engine.json`, always: the agent table with commands, arguments, environment names and
-   permission ceilings. Secrets never appear in it.
-3. It writes `claude-code/.claude/settings.json` when some agent uses Claude Code. The content is
-   the ask-for-everything form of ADR-0013.
-4. It writes `opencode/opencode.json` when some agent uses opencode, with the same idea. This file
-   is a reference copy for review. opencode receives the same text through the
-   `OPENCODE_CONFIG_CONTENT` environment pair in `engine.json` (step 7), and nothing reads the file.
-5. A proxy config output (agentgateway) is a later slice and is not built. Named secrets have no
+2. `workcell generate --harness <name>` overrides the selected harness for one run. Without the
+   flag the file's `harness` is used. The command prints the harness it used.
+3. It writes `engine.json`, always: the agent table, with every agent bound to the selected
+   harness, its command, arguments, environment names and the agent's permission ceiling. Secrets
+   never appear in it.
+4. It writes `claude-code/.claude/settings.json` only if Claude Code is the selected harness. The
+   content is the ask-for-everything form of ADR-0013.
+5. It writes `opencode/opencode.json` only if opencode is the selected harness, with the same idea.
+   This file is a reference copy for review. opencode receives the same text through the
+   `OPENCODE_CONFIG_CONTENT` environment pair in `engine.json` (step 8), and nothing reads the file.
+6. A proxy config output (agentgateway) is a later slice and is not built. Named secrets have no
    consumer until then.
-6. The engine can load `engine.json` as its agent table. The loader is built and tested, but no
+7. The engine can load `engine.json` as its agent table. The loader is built and tested, but no
    running engine uses it yet; the control plane will wire it. At load, it refuses an opencode
    agent whose `OPENCODE_CONFIG_CONTENT` is missing or does not parse as a JSON object.
-7. For an opencode agent the engine puts the ask-everything text in the child's environment as
+8. For an opencode agent the engine puts the ask-everything text in the child's environment as
    `OPENCODE_CONFIG_CONTENT`. This is how opencode asks today.
-8. Putting the Claude Code file in a session's working directory is a later slice (the harness
+9. Putting the Claude Code file in a session's working directory is a later slice (the harness
    environment). Until then a real Claude Code session does not ask.
 
-The output is deterministic: no timestamps, no absolute paths, files sorted by path.
+The output is deterministic: no timestamps, no absolute paths, files sorted by path. The same config
+with the other harness selected gives a different, equally deterministic tree.
 
 Renders: "Generator" and "Open questions" in this document
 ([ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed;
@@ -264,7 +275,8 @@ do.*
 1. Every tool call makes the harness send a permission request over ACP to the engine, which runs
    outside the sandbox. The harness config asks for everything, and it is the same for every
    workflow and step ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). The generator
-   writes both forms (Figure 2). The opencode form reaches opencode through the engine's
+   writes the form for the selected harness (Figure 2). The opencode form reaches opencode through
+   the engine's
    environment. The Claude Code file is generated but not yet placed in a session directory, so a
    real Claude Code session does not ask until the harness-environment slice.
 2. The engine looks up the effective policy by ACP tool-call kind (read, search, edit, delete,

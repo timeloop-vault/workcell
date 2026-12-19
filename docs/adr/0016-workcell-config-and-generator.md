@@ -26,44 +26,53 @@ Other ADRs now need the answers:
   The only reference syntax in the repo is agentgateway's `{file: ...}` form. Nothing says how a
   Workcell config names a secret.
 
+ADR-0004 also asks for config written once, in a generic form. An agent definition that names a
+harness breaks that. An environment that allows only one harness would have to edit every agent to
+use it. So an agent must not name a harness, and the harness-specific settings must sit somewhere
+else in the same file.
+
 The project owner made these choices on 2026-12-19. This ADR records them. It implements ADR-0004
 and ADR-0013 and does not restate them.
 
 ## Decision
 
 The generator is built as `crates/workcell-config`. It reads one config directory and writes a
-fixed output tree. A `workcell generate <config-dir> <out-dir>` subcommand in the binary crate runs
-it.
+fixed output tree. A `workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand in
+the binary crate runs it. It prints the harness it used, then one path per written file. An unknown
+harness name is a usage error.
 
 ### 1. The config is a directory with a small root `workcell.yaml`
 
-The root file is an index: agent name, harness, launch overrides, permission ceiling and named
-secrets. Long content will live as files beside it and be referenced by path. That means each
-agent's instruction `.md` files and the skills folder. This slice reads only `workcell.yaml`.
+The root file is an index: harness-neutral agents, a `harnesses` section, the selected harness and
+named secrets. Long content will live as files beside it and be referenced by path. That means
+each agent's instruction `.md` files and the skills folder. This slice reads only `workcell.yaml`.
 
 Reason: the owner wants the Agent Skills folder to stay a folder, because it is the one open
 standard here. A single file would grow with every instruction text. The root-index form keeps
 prose out of the YAML and still gives one place to read the whole shape.
 
 This is the test fixture `crates/workcell-config/tests/fixtures/sample/workcell.yaml`. Its golden
-output is `crates/workcell-config/tests/fixtures/sample/expected/engine.json`, shown under "The
-engine config" below.
+output is shown under "The engine config" below.
 
 ```yaml
 version: 1
+harness: claude-code            # required: claude-code | opencode
+harnesses:                      # optional; keys are harness names
+  claude-code:
+    command: claude-agent-acp   # optional; default per harness
+    args: []                    # optional; default per harness
+    env: [EXAMPLE_FLAG]         # optional; names passed through from the engine's environment
+  opencode:
+    command: opencode
+    args: [acp]
 agents:
   coder:
-    harness: claude-code
-    command: claude-agent-acp
-    args: []
-    env: [EXAMPLE_FLAG]
-    permissions:
+    permissions:                # ceiling, ADR-0013: ACP tool kind -> allow | ask | deny
       read: allow
       search: allow
       edit: ask
       execute: ask
   reviewer:
-    harness: opencode
     permissions:
       read: allow
       search: allow
@@ -74,13 +83,27 @@ secrets:
     env: EXAMPLE_GIT_TOKEN
 ```
 
-The harness is `claude-code` or `opencode`. `command`, `args` and `env` are optional and default
-per harness. `env` lists names passed through from the engine's environment. `permissions` is the
-ceiling of ADR-0013: ACP tool kind to `allow`, `ask` or `deny`.
+Agents are harness-neutral. An agent holds only content that means the same on every harness: the
+permission ceiling now, instructions and skills later. It has exactly one field, `permissions`.
+Everything tied to a harness lives in the top-level `harnesses` section, one entry per harness,
+side by side in the same file. Each entry holds launch settings now: `command`, `args` and `env`.
+Later it can hold things tied to a harness or a provider.
+
+The top-level `harness` selects the one in use. `workcell generate --harness <name>` overrides it
+for one run. One harness per config for now: every agent runs on the selected harness, and there
+is no per-agent pin. The engine config still has a harness per agent, so mixing harnesses can come
+later without an engine change.
 
 The input is YAML, parsed with `serde-saphyr`. The workflow file is YAML and the crate is already a
-workspace dependency. The parse is strict: an unknown field is rejected at every level. `agents`
-is required. `secrets`, `command`, `args`, `env` and `permissions` are optional.
+workspace dependency. The parse is strict: an unknown field is rejected at every level. `version`,
+`harness` and `agents` are required. `harnesses`, `secrets` and an agent's `permissions` are
+optional. A `harness`, `command`, `args` or `env` field on an agent is an unknown-field error.
+
+The `harnesses` keys are the engine's harness names, `claude-code` and `opencode`. An unknown key
+is a parse error. The selected harness does not need an entry. Its defaults apply. In an entry,
+`command`, `args` and `env` are optional. `env` lists names passed through from the engine's
+environment. An agent's `permissions` is the ceiling of ADR-0013: ACP tool kind to `allow`, `ask`
+or `deny`.
 
 Harness defaults:
 
@@ -91,20 +114,23 @@ Harness defaults:
 The permission kinds and actions are the engine's `PermissionKind` and `PermissionAction`. A kind
 that is not listed is denied by the engine, as ADR-0013 says.
 
-Validation gives a typed `ConfigError`, one variant per case, each naming the agent or secret
-where one applies:
+Validation gives a typed `ConfigError`, one variant per case, each naming the agent, harness or
+secret where one applies:
 
-- A YAML or shape error. This includes an unknown field, an unknown harness, kind or action, and a
-  secret with no source or two sources.
+- A YAML or shape error. This includes an unknown field (an agent's `harness` among them), an
+  unknown harness, kind or action, and a secret with no source or two sources.
 - A `version` other than 1.
 - An agent or secret name that is empty or does not match `[A-Za-z0-9_-]+`.
 - A duplicate agent or secret name. A repeated YAML key fails and never means last one wins.
-- An empty `command`.
-- An `env` name, or a secret `env:` name, that does not match `[A-Za-z_][A-Za-z0-9_]*`.
-- An `env` list that contains `OPENCODE_CONFIG_CONTENT`. The name is reserved because the
-  generator sets it.
-- An `env` list that contains the `env:` source of any secret. That would carry a secret into the
-  sandbox, which ADR-0003 forbids.
+- The per-harness checks below run for every `harnesses` entry, selected or not, so that
+  switching the selection cannot surface a new error. Each error names the harness:
+  - An empty `command`.
+  - An `env` name that does not match `[A-Za-z_][A-Za-z0-9_]*`. A secret `env:` name must match
+    it too.
+  - An `env` list that contains `OPENCODE_CONFIG_CONTENT`. The name is reserved because the
+    generator sets it.
+  - An `env` list that contains the `env:` source of any secret. That would carry a secret into
+    the sandbox, which ADR-0003 forbids.
 - An empty secret `file:` path.
 - A secret entry must be a map with exactly one source, `file` or `env`. Any other shape fails
   with a fixed message that echoes nothing from the input, so a secret value written inline by
@@ -134,9 +160,10 @@ pointer note to this ADR; this ADR records the change.
 
 ### 3. The generator writes permissions and launch only
 
-For each harness it writes the ask-everything permission config of ADR-0013, and it writes the
-launch data into the engine config. It writes no instructions, skills, MCP servers or model
-choice in this slice.
+For the selected harness it writes the ask-everything permission config of ADR-0013, and it writes
+the launch data into the engine config. It binds every agent to the selected harness: each agent
+in `engine.json` gets that harness, its command, args and pass-through names, and its own
+permission ceiling. It writes no instructions, skills, MCP servers or model choice in this slice.
 
 Reason: permissions and launch are what ADR-0013 and ADR-0015 are waiting for. The rest has no
 consumer yet and several open mapping questions.
@@ -168,16 +195,17 @@ slice.
 The output tree has relative paths with forward slashes, LF line endings and a trailing newline:
 
 - `engine.json`: always. The engine config, as pretty-printed JSON.
-- `claude-code/.claude/settings.json`: only when some agent uses `claude-code`. Content:
+- `claude-code/.claude/settings.json`: only when `claude-code` is the selected harness. Content:
   `{"permissions":{"ask":["*"],"defaultMode":"default"}}`.
-- `opencode/opencode.json`: only when some agent uses `opencode`. Content:
+- `opencode/opencode.json`: only when `opencode` is the selected harness. Content:
   `{"permissions":[{"action":"*","resource":"*","effect":"ask"}]}`. This file is a reference copy
   for review. opencode receives the same text through the `OPENCODE_CONFIG_CONTENT` pair in
   `engine.json`, and nothing reads the file.
 
 Both documents come from ADR-0013. They are the same for every agent, workflow and step. The
 output is deterministic: maps are ordered, files are returned sorted by path, and there are no
-timestamps or absolute paths.
+timestamps or absolute paths. The same config with the other harness selected gives a different,
+equally deterministic tree.
 
 Until the later slice places the Claude Code file, a real Claude Code session still does not ask.
 opencode works, because the engine passes its config through the environment (next section).
@@ -194,6 +222,13 @@ depends on `workcell-config`.
 
 The `permissions` keys follow the engine's enum order (read, search, edit, delete, move, execute,
 fetch, think, other), not alphabetical order.
+
+The sample below is the output for the sample `workcell.yaml` with `harness: claude-code`. Both
+agents are bound to `claude-code` and each keeps its own permissions. It is the golden output at
+`crates/workcell-config/tests/fixtures/sample/expected/engine.json`. A second golden tree,
+`crates/workcell-config/tests/fixtures/sample/expected-opencode/`, is the output for the opencode
+selection. In it both agents run on opencode with command `opencode`, args `["acp"]` and the
+`OPENCODE_CONFIG_CONTENT` pair, and only `opencode/opencode.json` is written beside `engine.json`.
 
 ```json
 {
@@ -216,15 +251,14 @@ fetch, think, other), not alphabetical order.
       }
     },
     "reviewer": {
-      "harness": "opencode",
-      "command": "opencode",
-      "args": [
-        "acp"
+      "harness": "claude-code",
+      "command": "claude-agent-acp",
+      "args": [],
+      "env_passthrough": [
+        "CLAUDE_CODE_EXECUTABLE",
+        "EXAMPLE_FLAG"
       ],
-      "env_passthrough": [],
-      "env_fixed": {
-        "OPENCODE_CONFIG_CONTENT": "{\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"ask\"}]}"
-      },
+      "env_fixed": {},
       "permissions": {
         "read": "allow",
         "search": "allow"
@@ -262,6 +296,14 @@ fetch, think, other), not alphabetical order.
   harness environment contract, which is a later slice.
 - **Generate agentgateway config now.** It belongs to the proxy slice, and no consumer for the
   named secrets exists yet.
+- **A harness named on each agent, as first built.** Switching harness means editing every
+  agent. It contradicts ADR-0004, which asks for config written once in a generic form.
+- **Selection only on the command.** The file alone would no longer say what runs, and every
+  caller would have to pass the flag.
+- **Selection only in the file.** Switching would mean editing the config, which is the edit this
+  design tries to avoid.
+- **An optional per-agent harness pin now.** It works against switching everything at once, and
+  the override would need a rule for pinned agents. No workflow needs mixing yet.
 
 ## Consequences
 
@@ -275,9 +317,17 @@ Easier:
   tests and checked in review.
 - The secret schema has no field for a value, so a value cannot be committed by mistake through
   the config.
+- Switching harness is one word in the file or one flag. No agent is edited.
 
 Still missing or harder:
 
+- Agent definitions are portable in definition, not identical in behaviour. The ceiling by tool
+  kind carries over, but harnesses differ. opencode sends all MCP calls through one tool and ends
+  the turn on a deny. Claude Code continues. See ADR-0013.
+- A mixed-harness workflow is not expressible yet. The engine config could hold it, but the input
+  has no per-agent pin.
+- Generating for another harness into the same output directory leaves the previous harness's
+  file behind, because `write_tree` does not remove files.
 - A real Claude Code session still does not ask. The settings file is generated but nobody places
   it in the session directory until the harness-environment slice.
 - Secrets have no consumer until the proxy slice. They are validated and then dropped.
@@ -311,3 +361,5 @@ These wait on a later slice.
   config directories live. This is the harness-environment slice.
 - How the proxy slice consumes the named secrets, and how the egress allowlist is configured.
 - How referenced instruction files and skills are mapped per harness.
+- Whether and how an agent may be pinned to a harness. This waits on a real need for
+  mixed-harness workflows in a later slice.

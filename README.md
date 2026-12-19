@@ -4,8 +4,8 @@ Workcell is a general-purpose, self-contained unit that takes a task and works t
 
 Status: early design with a first implementation. The foundation is in place (guidelines, ADR log,
 architecture doc). The Rust workspace has a workflow engine, an ACP step executor and a config
-generator (`workcell generate <config-dir> <out-dir>`). The control plane, proxies and harness
-environment are not built yet. See [docs/roadmap.md](docs/roadmap.md).
+generator (`workcell generate [--harness <name>] <config-dir> <out-dir>`). The control plane,
+proxies and harness environment are not built yet. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Docs
 
