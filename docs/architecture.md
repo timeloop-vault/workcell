@@ -469,8 +469,11 @@ policy (ADR-0013).
 - **ACP adapter auth path.** How the Claude Code ACP adapter takes its token and base URL, so the
   placeholder and the proxy hold end to end.
 - **srt in the loop.** ADR-0012 tested srt start-up only. A model round trip and model-driven
-  tool use inside srt are untested, as are arm64 and SELinux hosts. The seccomp profile still
-  allows eight extra syscalls to every process in the container; narrowing it is open.
+  tool use inside srt are untested, as are arm64 and SELinux hosts. The seccomp profile has been
+  narrowed: it allows the resolved default plus five extra syscalls (unshare, clone, mount,
+  umount2, pivot_root) to every process in the container. The profile is checked in under
+  `spikes/sandbox-in-pod/seccomp/`. See "Seccomp narrowing" in
+  [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md#seccomp-narrowing-measured-2026-12-19).
 - **Who holds the session key.** agentgateway needs a session key for MCP sessions. Which
   component generates and holds it, and where it is stored.
 - **Engine data flow.** The first engine slice stores expressions as opaque strings and rejects
