@@ -1,0 +1,221 @@
+//! The typed Workcell config, as read from `workcell.yaml`.
+//!
+//! The shape is strict: unknown fields are refused at every level. A secret is a name plus one
+//! source (a file path or an environment variable name). No type here can hold a secret value
+//! (docs/adr/0003-no-secrets-in-the-sandbox.md).
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::Deserialize;
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use workcell_engine::{HarnessKind, PermissionAction, PermissionKind};
+
+/// The whole Workcell config: the content of `workcell.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkcellConfig {
+    /// The file format version; must be [`crate::CONFIG_VERSION`].
+    pub version: u32,
+    /// Agent name to its definition.
+    pub agents: BTreeMap<String, Agent>,
+    /// Secret name to where its value comes from. Optional.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, SecretSource>,
+}
+
+/// One agent: its harness, optional launch overrides and its permission ceiling.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
+    /// The harness that runs this agent.
+    pub harness: HarnessKind,
+    /// The command to run; the harness default when absent.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// The command's arguments; the harness default when absent.
+    #[serde(default)]
+    pub args: Option<Vec<String>>,
+    /// Names of variables passed through from the engine's environment.
+    #[serde(default)]
+    pub env: Vec<String>,
+    /// The permission ceiling (docs/adr/0013-harness-permission-policy.md). A kind not listed
+    /// is denied.
+    #[serde(default)]
+    pub permissions: BTreeMap<PermissionKind, PermissionAction>,
+}
+
+/// Where a secret comes from. Written as `file: <path>` or `env: <NAME>`; exactly one.
+///
+/// This holds a reference, never the value.
+///
+/// The `Deserialize` impl is hand-written so that a wrong shape (for example a secret value
+/// written inline by mistake) yields a fixed message that echoes nothing from the input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretSource {
+    /// A file that holds the secret.
+    File(String),
+    /// An environment variable that holds the secret.
+    Env(String),
+}
+
+const SECRET_SHAPE: &str = "a secret needs exactly one source: `file: <path>` or `env: <NAME>`";
+
+/// A scalar or anything else, without ever formatting the input.
+enum Lenient {
+    Str(String),
+    Other,
+}
+
+struct LenientVisitor;
+
+impl<'de> Visitor<'de> for LenientVisitor {
+    type Value = Lenient;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a scalar")
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Lenient, E> {
+        Ok(Lenient::Str(v.to_owned()))
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Lenient, E> {
+        Ok(Lenient::Other)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Lenient, E> {
+        Ok(Lenient::Other)
+    }
+
+    fn visit_i128<E: de::Error>(self, _: i128) -> Result<Lenient, E> {
+        Ok(Lenient::Other)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Lenient, E> {
+        Ok(Lenient::Other)
+    }
+
+    fn visit_u128<E: de::Error>(self, _: u128) -> Result<Lenient, E> {
+        Ok(Lenient::Other)
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Lenient, E> {
+        Ok(Lenient::Other)
+    }
+
+    fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Lenient, E> {
+        Ok(Lenient::Other)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Lenient, E> {
+        Ok(Lenient::Other)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Lenient, E> {
+        Ok(Lenient::Other)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Lenient, D::Error> {
+        d.deserialize_any(LenientVisitor)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Lenient, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(Lenient::Other)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Lenient, A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(Lenient::Other)
+    }
+}
+
+impl<'de> Deserialize<'de> for Lenient {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(LenientVisitor)
+    }
+}
+
+struct SecretSourceVisitor;
+
+impl<'de> Visitor<'de> for SecretSourceVisitor {
+    type Value = SecretSource;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(SECRET_SHAPE)
+    }
+
+    // Every scalar form gets the fixed message; the defaults would quote the value.
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_i128<E: de::Error>(self, _: i128) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_u128<E: de::Error>(self, _: u128) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<SecretSource, E> {
+        Err(E::custom(SECRET_SHAPE))
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, _: D) -> Result<SecretSource, D::Error> {
+        Err(de::Error::custom(SECRET_SHAPE))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<SecretSource, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Err(de::Error::custom(SECRET_SHAPE))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SecretSource, A::Error> {
+        let mut found = None;
+        let mut entries = 0usize;
+        while let Some((key, value)) = map.next_entry::<Lenient, Lenient>()? {
+            entries += 1;
+            found = match (key, value) {
+                (Lenient::Str(k), Lenient::Str(v)) if k == "file" => Some(SecretSource::File(v)),
+                (Lenient::Str(k), Lenient::Str(v)) if k == "env" => Some(SecretSource::Env(v)),
+                _ => None,
+            };
+        }
+        match found {
+            Some(source) if entries == 1 => Ok(source),
+            _ => Err(de::Error::custom(SECRET_SHAPE)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretSource {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(SecretSourceVisitor)
+    }
+}

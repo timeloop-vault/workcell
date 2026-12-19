@@ -1,0 +1,22 @@
+version: 1
+agents:
+  coder:
+    harness: claude-code
+    command: claude-agent-acp
+    args: []
+    env: [EXAMPLE_FLAG]
+    permissions:
+      read: allow
+      search: allow
+      edit: ask
+      execute: ask
+  reviewer:
+    harness: opencode
+    permissions:
+      read: allow
+      search: allow
+secrets:
+  example-model-key:
+    file: /run/secrets/example-model-key
+  example-git-token:
+    env: EXAMPLE_GIT_TOKEN
