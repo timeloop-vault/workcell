@@ -1,0 +1,8 @@
+syscall	old-raw-moby	runtime-default	eight-extras	narrowed-5-extras
+setns(-1,0)	EBADF	EPERM	EBADF	EPERM
+quotactl_fd(-1,0,0,0)	EBADF	EPERM	EPERM	EPERM
+open_tree(-1,"",0)	ENOENT	EPERM	EPERM	EPERM
+kcmp(self,self,99,0,0)	EINVAL	EPERM	EPERM	EPERM
+clock_settime(9999,buf)	EINVAL	EPERM	EPERM	EPERM
+chroot(/nonexistent-path)	ENOENT	EPERM	EPERM	EPERM
+unshare(0)	OK	EPERM	OK	OK

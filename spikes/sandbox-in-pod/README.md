@@ -3,14 +3,16 @@
 Asked: can the sandbox runtime (srt, `@anthropic-ai/sandbox-runtime`) run inside a k8s pod and
 with what privileges; does it force Node into the image; do its proxies work as the allowlist.
 Answers: (1) conditional yes, without root, capabilities or `privileged`, but only with a node
-seccomp profile that allows eight extra syscalls for every process in the container and a node
-AppArmor profile. The first runs used an unconfined AppArmor profile (it removed the container's
-default confinement). A tight profile, `workcell-srt`, was then written and tested (rungs 20 and
-21, see [Tight AppArmor profile](#tight-apparmor-profile)); it still grants user-namespace
-capabilities to every process in the container. Pod Security Admission shows neither profile's
-rules. On kind: conditional, weak mode only, and
-only on a host without the Ubuntu userns restriction. (2) yes, Node 22.12 or later; (3) yes,
-wherever srt started with its helper.
+seccomp profile that allows five extra syscalls (`unshare`, `clone`, `mount`, `umount2`,
+`pivot_root`) on top of the resolved runtime default for every process in the container, and a
+node AppArmor profile. (The runs reported below were made with an older seccomp profile that was
+wider than described; see [Seccomp narrowing](#seccomp-narrowing).) The first runs used an
+unconfined AppArmor profile (it removed the container's default confinement). A tight profile,
+`workcell-srt`, was then written and tested (rungs 20 and 21, see
+[Tight AppArmor profile](#tight-apparmor-profile)); it still grants user-namespace capabilities
+to every process in the container. Pod Security Admission shows neither profile's rules. On
+kind: conditional, weak mode only, and only on a host without the Ubuntu userns restriction.
+(2) yes, Node 22.12 or later; (3) yes, wherever srt started with its helper.
 Proposed decision: [ADR-proposal.md](ADR-proposal.md). This spike is throwaway code.
 
 "Sandbox" here means the srt instance that wraps a harness, not the container. The probe in the
@@ -30,7 +32,7 @@ seccomp profile and a non-default AppArmor profile (`workcell-srt`, enforce mode
 whose nodes are VMs or hosts (k3s here) that gives weak mode under Pod Security Admission (PSA)
 `restricted`. Strict mode also
 needs `hostUsers: false` and `procMount: Unmasked`, and then PSA `baseline`. Caveat for every
-"admitted by PSA" statement below: PSA shows neither the seccomp profile (eight extra syscalls
+"admitted by PSA" statement below: PSA shows neither the seccomp profile (five extra syscalls
 for every process in the container) nor what the AppArmor profile allows. Rungs 01 to 19 used
 `spike-userns`, which is `flags=(unconfined)` and removed the container's default AppArmor
 confinement; rungs 20 and 21 use the tight `workcell-srt`. On kind: **conditional**,
@@ -42,15 +44,23 @@ Definitions used in the ladder:
 
 - Base: uid/gid 1000, `runAsNonRoot`, `allowPrivilegeEscalation: false`, capabilities drop ALL,
   seccomp `RuntimeDefault`, default AppArmor.
-- Localhost seccomp: `seccomp/spike-bwrap.json`, the moby v27.3.1 default profile plus an
-  unconditional allow for `unshare`, `clone`, `clone3`, `setns`, `mount`, `umount2`,
-  `pivot_root` and `sethostname`.
+- Localhost seccomp: `seccomp/spike-bwrap.json`, the moby v27.3.1 default profile resolved for a
+  container with no capabilities, plus an unconditional allow for `unshare`, `clone`, `mount`,
+  `umount2` and `pivot_root`. The ladder below was run with an older version of this file, the
+  raw moby profile plus eight names (`clone3`, `setns` and `sethostname` as well); see
+  [Seccomp narrowing](#seccomp-narrowing).
 - AppArmor userns: Localhost profile `apparmor/spike-userns`,
   `profile spike-userns flags=(unconfined) { userns, }`.
 - AppArmor tight: Localhost profile `apparmor/workcell-srt`, enforce mode (rungs 20 and 21).
 - Modes: strict (default; bwrap `--proc /proc`), weak (`enableWeakerNestedSandbox: true`; bwrap
   `--bind /proc /proc`), and "nohelper" variants of each (`network.allowAllUnixSockets: true`,
   which makes srt skip its vendored `apply-seccomp` helper).
+
+Note, 2026-12-19: every ladder run reported below (and the results at the end of this document)
+used the old seccomp profile, which was wider than described as "default plus eight syscalls".
+The results stand as a record of those runs. The text that says "eight" below is that record.
+See [Seccomp narrowing](#seccomp-narrowing) for what the profile really was, the narrowed
+profile and its re-test.
 
 The ladder: 21 pod variants in `manifests/rungs/`, run on k3s with
 `kernel.apparmor_restrict_unprivileged_userns` at 1 and at 0. P = srt started and all 10
@@ -244,6 +254,9 @@ example.com returns 200 directly, the API server answers 401).
 | unix-blocked: create an AF_UNIX socket | `EPERM` |
 | proc-isolated: read another process's environ | not readable (see process visibility below) |
 
+Note (2026-12-19): the probe now uses `example.org` as the allowed domain and `example.net` as the
+denied domain. The rows above record the original run.
+
 - In the nohelper modes nine checks passed and unix-blocked failed (`not blocked: listening`),
   as expected: without the helper, AF_UNIX sockets are not filtered.
 - The proxies (HTTP and SOCKS) run outside bwrap, in the pod's network namespace. The sandbox
@@ -388,8 +401,9 @@ and needed `setpcap`.
 
 **Residual privileges.**
 
-- The seccomp profile is unchanged: it still allows the eight extra syscalls to every process in
-  the container.
+- The seccomp profile is as narrowed on the same day (see [Seccomp narrowing](#seccomp-narrowing)):
+  it allows five extra syscalls (`unshare`, `clone`, `mount`, `umount2`, `pivot_root`) to every
+  process in the container. The tight-profile runs themselves used the older, wider profile.
 - Any process in the container (not only srt) can create a user namespace and, inside it, use
   sys_admin, net_admin, setpcap and sys_resource, but can only make the mounts the 13 rules
   allow. Mount rules are path-based and those paths (`/tmp`, `/newroot`, `/oldroot`) can be set
@@ -401,13 +415,184 @@ and needed `setpcap`.
   the read-only mounts and srt, not by AppArmor.
 - PSA still cannot see what a Localhost profile contains.
 
+## Seccomp narrowing
+
+Measured 2026-12-19 on the same kind of k3s VM as the tight-profile run (see
+[Test beds](#test-beds-and-limits)). k3s v1.35.0+k3s1 in an Ubuntu 24.04 VM, kernel
+6.8.0-117-generic, containerd v2.3.1, runc 1.4.2. Image: Debian 12,
+bubblewrap 0.8.0, srt 0.0.83, Node v22.24.0. amd64 only. The pod ran as uid 1000 with all
+capabilities dropped (CapEff 0) and the tight AppArmor profile `workcell-srt`.
+`kernel.apparmor_restrict_unprivileged_userns` was tested at 1 and at 0. Profile:
+[`seccomp/spike-bwrap.json`](seccomp/spike-bwrap.json), now checked in; generator:
+[`seccomp/make-profile.sh`](seccomp/make-profile.sh).
+
+**Finding: the old profile was wider than documented.** The old `spike-bwrap.json` was the moby
+v27.3.1 `default.json` with eight names moved to an unconditional allow rule. That file is in
+Docker's own format: rules carry `includes` and `excludes` conditions (capabilities,
+architectures, minimum kernel) and the top level has `archMap`. A Kubernetes Localhost profile
+is loaded by containerd as plain OCI runtime-spec seccomp JSON. The Docker-only fields are not
+part of that format and were ignored. So every rule gated on a capability (for example "allow
+only with CAP_SYS_ADMIN") acted as an unconditional allow.
+
+The profile was therefore not "the runtime default plus eight syscalls". It allowed every
+syscall in the moby list to every process in the container, including the capability-gated ones
+(for example `mount`, `setns`, `bpf`, `perf_event_open`, `kcmp`, `chroot`, `open_tree`,
+`move_mount`, `fsopen`, `quotactl_fd`, `clock_settime`, `init_module`, `reboot`). The kernel's
+own capability checks still applied; seccomp just did not filter these calls.
+
+Earlier the same day, removing the extra names one at a time from the old profile changed
+nothing for seven of the eight (only `pivot_root` mattered, which the moby list does not contain
+at all). That was the symptom that led to this finding.
+
+Proof, measured: raw syscalls from perl in a probe pod, outside srt, uid 1000, CapEff 0, with
+harmless invalid arguments chosen so that the kernel returns a non-EPERM error when the call
+gets through seccomp. EPERM means seccomp refused it. Raw data:
+[errno table](evidence/k3s-seccomp-errno.tsv).
+
+| Syscall | Old profile | RuntimeDefault | Resolved + 8 extras | Narrowed (5 extras) |
+|---|---|---|---|---|
+| `setns` | EBADF | EPERM | EBADF | EPERM |
+| `quotactl_fd` | EBADF | EPERM | EPERM | EPERM |
+| `open_tree` | ENOENT | EPERM | EPERM | EPERM |
+| `kcmp` | EINVAL | EPERM | EPERM | EPERM |
+| `clock_settime` | EINVAL | EPERM | EPERM | EPERM |
+| `chroot` | ENOENT | EPERM | EPERM | EPERM |
+| `unshare(0)` | OK | EPERM | OK | OK |
+
+All earlier evidence (the Spike A ladder, `evidence/k3s-*` and `evidence/k3s-tight-*`) was
+produced with that wider profile. What worked in those runs still holds. The description of the
+profile as "default plus eight" was wrong.
+
+**Generator change.** `seccomp/make-profile.sh` now resolves the moby conditions for a
+container that holds no capabilities, on one architecture (`ARCH=amd64` by default, `arm64`
+accepted), and writes plain OCI JSON:
+
+- Rules with a capability `includes` are dropped. Rules with a capability `excludes` stay.
+- Architecture conditions are applied. `minKernel` conditions are assumed satisfied.
+- `archMap` becomes `architectures` (amd64: `SCMP_ARCH_X86_64`, `SCMP_ARCH_X86`,
+  `SCMP_ARCH_X32`).
+- Inputs from the environment: `EXTRA_SYSCALLS`, `ARCH`, `OUT`.
+- For amd64 with no extras, 414 allowed names in the raw moby file (all architectures) become
+  360. With the five extras the profile allows 364 distinct names.
+- `clone` is one of the five extras, so the generator removes it from moby's arg-filtered rule
+  and that rule disappears. The profile allows `clone` with any flags through the unconditional
+  extras rule only, so moby's namespace-flag mask on `clone` no longer applies. `clone3` answers
+  ENOSYS (errno 38), so libc falls back to `clone`, as in the Docker default for a container
+  without CAP_SYS_ADMIN.
+- The generated profile is checked in as `seccomp/spike-bwrap.json` (md5
+  `b03866653cf0035645cad086a1b2a7f6`). It is no longer git-ignored.
+
+**Five extras, not eight.** Against the resolved profile, each of the eight was removed alone
+and rungs 20 and 21 were run.
+
+| Removed | Result | First error |
+|---|---|---|
+| `unshare` | fails | `bwrap: unshare user ns: Operation not permitted` |
+| `clone` (namespace flags) | fails | `bwrap: No permissions to create new namespace` |
+| `mount` | fails | `bwrap: Failed to make / slave: Operation not permitted` |
+| `umount2` | fails | `bwrap: unmount old root: Operation not permitted` |
+| `pivot_root` | fails | `bwrap: pivot_root: Operation not permitted` |
+| `clone3` | passes | |
+| `setns` | passes | |
+| `sethostname` | passes | |
+
+The extras are now `unshare clone mount umount2 pivot_root`. `clone3`, `setns` and `sethostname`
+were dropped. Nothing else had to be added back: bubblewrap and srt did not rely on any
+capability-gated syscall that the old profile allowed by accident. With the five, rungs 20 and
+21 matched the earlier results in two runs each.
+
+**Nine new refusal checks in the probe.** `probe/probe.sh` has nine new checks that run in the
+container, outside srt:
+
+- `seccomp-{setns,quotactl_fd,open_tree,kcmp,clock_settime,chroot}-refused`: PASS on EPERM.
+- `seccomp-clone3-enosys`: PASS on ENOSYS.
+- `seccomp-sethostname-refused`: `unshare -U -r -u hostname probe-x` must fail.
+- `seccomp-unshare-allowed`: a positive control, `unshare(0)` returns 0.
+
+The perl checks use x86_64 syscall numbers and SKIP on other architectures. An A/B run on
+rung 21 (measured) shows that the checks detect the narrowing. Raw data:
+[A/B summary](evidence/k3s-seccomp-ab-summary.tsv).
+
+| Check | Narrowed | Resolved + 8 extras | Old profile | RuntimeDefault |
+|---|---|---|---|---|
+| `setns-refused` | PASS | FAIL | FAIL | PASS |
+| `quotactl_fd`, `open_tree`, `kcmp`, `clock_settime`, `chroot` `-refused` | PASS | PASS | FAIL | PASS |
+| `clone3-enosys` | PASS | FAIL | FAIL | PASS |
+| `sethostname-refused` | PASS | FAIL | FAIL | SKIP (unshare itself refused) |
+| `unshare-allowed` | PASS | PASS | PASS | FAIL |
+| `bwrap-userns`, `srt-strict-run`, `srt-weak-run` | PASS | PASS | PASS | FAIL |
+
+**Final evidence run (narrowed profile).** Rungs 13, 15, 20 and 21, with the sysctl at 1 and at
+0: [summary, sysctl=1](evidence/k3s-seccomp-restrict1-summary.tsv),
+[summary, sysctl=0](evidence/k3s-seccomp-restrict0-summary.tsv),
+[AppArmor denials, sysctl=1](evidence/k3s-seccomp-restrict1-denials.txt),
+[AppArmor denials, sysctl=0](evidence/k3s-seccomp-restrict0-denials.txt),
+[probe logs, sysctl=1](evidence/k3s-seccomp-restrict1-logs/) and
+[probe logs, sysctl=0](evidence/k3s-seccomp-restrict0-logs/).
+
+- Every rung matches the earlier `k3s-tight-*` evidence except the nine new rows (all PASS on all
+  four rungs, at both sysctl values). The next paragraph covers the probe's test domains.
+- Claude Code and opencode start inside srt: `--version`, the ACP `initialize` handshake and the
+  file write check pass in weak mode on rungs 13, 15, 20 and 21, and in strict mode on rungs 15
+  and 21 (strict is SKIP on 13 and 20, as before). Start-up only; no model call.
+
+**Allowed-network checks: first run failed, final run passes.** In the first run of that day the
+probe's allowed test domain `example.com` resolved to a loopback address through the test
+machine's DNS. So every `*-net-allowed` test failed, and so did the probe's direct control
+connection outside the sandbox. This was the environment, not the profile: the old profile failed
+the same tests in the same hour. The probe's test domains were then changed. The allowed domain
+is now `example.org` (control line, `net-allowed`, `net-noproxy` and `allowedDomains` in the four
+`probe/settings-*.json` files) and the denied domain is now `example.net` (it was `example.org`).
+In the final run with the narrowed profile (md5 `b03866653cf0035645cad086a1b2a7f6`) every
+`net-allowed`, `net-denied` and `net-noproxy` test passes: strict mode on rungs 15 and 21 (SKIP on
+13 and 20, as before) and weak mode on all four rungs, with and without the helper, at both
+sysctl values. The allowed-network checks are therefore verified under the narrowed profile. The
+A/B table and the errno table above come from the first run and were not repeated; they do not
+involve the network tests.
+
+**Shorter denial log.** The AppArmor denial files of this run have fewer lines than the
+`k3s-tight-*` evidence: no `pivotroot`, `/dev/shm` remount or `capable` lines. The same lines are
+also missing in runs with the old profile that day. The kernel log shows audit messages being
+suppressed (`kauditd_printk_skb: N callbacks suppressed`), and the tests that trigger those
+denials (`aa-pivot-elsewhere`, `aa-remount-elsewhere`) still PASS. Most likely this is audit rate
+limiting; not proven. The seccomp profile logs nothing (no `SCMP_ACT_LOG`), so there are no
+seccomp audit lines. The evidence for a refusal is the errno and the A/B comparison.
+
+**Residual privileges.**
+
+- The five extras are allowed to every process in the container, not only to srt: seccomp cannot
+  tell srt from another process. Any process can create user and other namespaces (`unshare`,
+  `clone` with any flags) and call `mount`, `umount2` and `pivot_root`. What those calls
+  can do is then bounded by the kernel's capability checks and by the AppArmor profile's mount
+  rules, as described above.
+- The filter is the same inside nested user namespaces. A process that gains capabilities in a
+  user namespace it created no longer reaches the capability-gated syscalls at the seccomp layer
+  (it did with the old profile).
+- The base is the moby default resolved for no capabilities, not containerd's own default
+  profile. The two were not compared rule by rule.
+- It is not a traced minimal allowlist: 364 syscall names stay allowed. Only harness start-up
+  was exercised, so a list traced from these runs would break real tool use.
+- A harness tool that needs a dropped syscall will now fail: for example `chroot`, `setns`
+  (`nsenter`), `clock_settime`, or `clone3` in a program with no `clone` fallback. Not measured
+  beyond harness start-up.
+- `minKernel` conditions are assumed satisfied; the profile is generated per architecture.
+- PSA still cannot see what a Localhost profile contains.
+
+**Not tested.**
+
+- arm64 (the generator accepts `ARCH=arm64`; the output was not run), SELinux hosts.
+- Runtimes other than containerd (another runtime may read the Docker-format fields
+  differently), other containerd, runc or kernel versions.
+- A model round trip or real tool use in a harness.
+- kind.
+
 ## Privilege boundaries
 
 ```mermaid
 flowchart TB
   subgraph NODE["Kubernetes node: kernel"]
     PSA["1 Pod Security Admission at the API"]
-    POL["1 node profiles. seccomp: default plus 8 syscalls. AppArmor: workcell-srt, enforce"]
+    POL["1 node profiles. seccomp: resolved default plus 5 syscalls. AppArmor: workcell-srt, enforce"]
     subgraph POD["Pod, optional user namespace (2)"]
       subgraph CTR["Container: uid 1000, no capabilities (3)"]
         LCH["Launcher: control plane"]
@@ -436,11 +621,11 @@ is authoritative.
 
 1. Node and API. Pod Security Admission at the API decides which pod spec is admitted (rung 13:
    `restricted`; rung 15: `baseline`; rungs 20 and 21 likewise). It does not see what the
-   node-level AppArmor profile `workcell-srt` allows or that the seccomp profile adds eight
-   syscalls. The kernel on the node enforces the Localhost seccomp and AppArmor profiles, which
-   must be loaded on the node first. In rungs 01 to 19 the AppArmor profile was
-   `flags=(unconfined)`. On Ubuntu the kernel's userns
-   restriction also applies here and decides whether bwrap may create a user namespace.
+   node-level AppArmor profile `workcell-srt` allows or that the seccomp profile adds five
+   syscalls to the resolved default. The kernel on the node enforces the Localhost seccomp and
+   AppArmor profiles, which must be loaded on the node first. In rungs 01 to 19 the AppArmor
+   profile was `flags=(unconfined)`. On Ubuntu the kernel's userns restriction also applies here
+   and decides whether bwrap may create a user namespace.
 2. Pod. `hostUsers: false` gives the pod its own user namespace. It is optional and is needed
    for strict mode (rung 15) because `procMount: Unmasked` requires it.
 3. Container. One container, uid 1000, all capabilities dropped, `no_new_privs`. It holds the
@@ -464,10 +649,13 @@ is authoritative.
   narrow mount, capability and `userns` rules) was written and tested in rungs 20 and 21, see
   [Tight AppArmor profile](#tight-apparmor-profile). It still leaves residual privileges, listed
   there; PSA shows none of them.
-- **The seccomp profile widens the syscall surface for the whole container.** It allows the
-  eight syscalls unconditionally, including for nested user namespaces. This widens the kernel
-  attack surface for everything in the container, not only srt. srt's own seccomp filter then
-  applies inside the sandbox (helper modes).
+- **The seccomp profile widens the syscall surface for the whole container.** The current
+  profile is the moby default resolved for a container with no capabilities, plus five syscalls
+  (`unshare`, `clone`, `mount`, `umount2`, `pivot_root`) allowed unconditionally, including for
+  nested user namespaces. This widens the kernel attack surface for everything in the
+  container, not only srt. srt's own seccomp filter then applies inside the sandbox (helper
+  modes). The runs before 2026-12-19 used an older profile that was wider than described, see
+  [Seccomp narrowing](#seccomp-narrowing).
 - **Weak mode exposes the process list and command lines.** Without `procMount: Unmasked`, a
   weak-mode harness can list every process in the container and read its command line, but not
   its environment, and it cannot signal them. No process may carry a secret on its command line.
@@ -540,6 +728,7 @@ the k3s-tight run adds the harnesses listed in its row.
 Not tested:
 
 - No SELinux host. x86_64 only.
+- Seccomp narrowing: its own list is in [Seccomp narrowing](#seccomp-narrowing).
 - No gVisor or Kata runtime.
 - No model round trip, model-driven tool use or session beyond `initialize` for a real harness
   (opencode, Claude Code) inside srt; only start-up was tested, without a credential.
@@ -598,7 +787,9 @@ Notes from the tight-profile run, on a colima VM with the containerd runtime (me
   `nerdctl --namespace k8s.io` in the VM.
 - `kubectl` must be able to read the manifests. The VM could not see the host path, so the run
   streamed them over stdin.
-- `seccomp/make-profile.sh` needs `jq` and `curl`.
+- `seccomp/make-profile.sh` needs `jq` and `curl`. `bash run.sh seccomp` still regenerates and
+  installs the profile; the checked-in `seccomp/spike-bwrap.json` is the tested one (md5
+  `b03866653cf0035645cad086a1b2a7f6`). The generator reads `EXTRA_SYSCALLS`, `ARCH` and `OUT`.
 - The kernel's default log rate limit drops AppArmor denial lines. The run set
   `kernel.printk_ratelimit=0` on the node (there was no auditd in the VM).
 
@@ -626,7 +817,8 @@ image/                  Dockerfile (Node, srt and the harnesses) and Dockerfile.
 probe/                  probe.sh (runs in the pod), acp-init.mjs (ACP initialize check) and
                         the four srt settings files
 manifests/              namespaces.yaml (one per PSA level) and rungs/ (21 pod variants)
-seccomp/make-profile.sh builds seccomp/spike-bwrap.json (generated, ignored)
+seccomp/make-profile.sh builds seccomp/spike-bwrap.json (the checked-in file is the tested one)
+seccomp/spike-bwrap.json the narrowed Localhost seccomp profile (checked in)
 apparmor/spike-userns   the unconfined AppArmor profile used in rungs 01 to 19
 apparmor/workcell-srt   the tight AppArmor profile used in rungs 20 and 21
 evidence/               summary, admission and AppArmor denial files from the runs reported above

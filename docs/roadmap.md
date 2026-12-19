@@ -6,7 +6,7 @@ the design is in [`architecture.md`](architecture.md).
 ## Now: foundation
 
 - Repository guidelines (`AGENTS.md`) and the Rust workspace skeleton with placeholder crates.
-- ADR-0001 to ADR-0012 for the decisions made so far (see the [index](adr/README.md)).
+- ADR-0001 to ADR-0014 for the decisions made so far (see the [index](adr/README.md)).
 - Architecture and roadmap documents.
 
 ## Done: four spikes
@@ -15,7 +15,8 @@ Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed
 
 - Spike A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted (tight AppArmor profile
-  written and tested).
+  written and tested). The seccomp profile was narrowed to the resolved default plus five
+  syscalls, see ADR-0012.
 - Spike B, `spikes/acp-drive/`: drive opencode and Claude Code over ACP from Rust. Result:
   [ADR-0010](adr/0010-drive-harnesses-over-acp.md), Accepted.
 - Spike C, `spikes/secret-proxies/`: validate agentgateway as MCP proxy, model proxy and edge
@@ -26,9 +27,12 @@ Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed
 
 ## Next
 
-- Investigate narrowing the seccomp profile: it allows eight extra syscalls to every process in
-  the container (see ADR-0012).
-- Test what ADR-0012 leaves untested: arm64, SELinux hosts, a model round trip in a harness.
+- Test what ADR-0012 leaves untested: arm64, SELinux hosts, a model round trip in a harness, and a
+  comparison against containerd's own default profile.
+- Tighten the seccomp profile further: argument filters for the `clone` and `unshare` flags, or a
+  traced allowlist. Do it once a harness does real tool use in the sandbox, because start-up
+  tests alone cannot show what a harness needs. See
+  [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md).
 - Work through the open questions in [`architecture.md`](architecture.md).
 
 ## Then: first end-to-end prototype

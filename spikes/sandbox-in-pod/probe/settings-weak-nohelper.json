@@ -1,7 +1,7 @@
 {
   "enableWeakerNestedSandbox": true,
   "network": {
-    "allowedDomains": ["example.com"],
+    "allowedDomains": ["example.org"],
     "deniedDomains": [],
     "allowAllUnixSockets": true
   },

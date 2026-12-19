@@ -69,12 +69,91 @@ $(grep -c SPIKE_DECOY_CANARY /proc/$DECOY/environ 2>&1)"
 info "control (outside sandbox) read denied-read file: $(cat /home/spike/denied-read/file 2>&1)"
 info "control (outside sandbox) canary in /proc/1/environ: \
 $(grep -c SPIKE_CANARY /proc/1/environ 2>&1) pids=$(ls /proc | grep -c '^[0-9]')"
-info "control (outside sandbox) example.com direct: \
-$(curl --noproxy '*' -sS -m 10 -o /dev/null -w '%{http_code}' https://example.com 2>&1)"
+info "control (outside sandbox) example.org direct: \
+$(curl --noproxy '*' -sS -m 10 -o /dev/null -w '%{http_code}' https://example.org 2>&1)"
 if [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; then
   info "control (outside sandbox) apiserver direct: \
 $(curl --noproxy '*' -ksS -m 10 -o /dev/null -w '%{http_code}' \
 "https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}/version" 2>&1)"
+fi
+
+# --- seccomp narrowing checks (outside any sandbox, in the container itself) ---
+# The profile is the moby default for a container with no capabilities, plus five extras
+# (unshare, clone, mount, umount2, pivot_root). Each call below was chosen to return a different
+# error when it reaches the kernel (EBADF, ENOENT, EINVAL, ...), so EPERM here comes from
+# seccomp. The raw numbers are x86_64 only. unshare(0) is the positive control: it shows the
+# perl syscall path works and the extras rule is active.
+SECCOMP_PL="$(
+  cat <<'PERL'
+use Errno;
+my $buf = pack("qq", 0, 0);
+my @t = (
+  ["seccomp-setns-refused", 308, -1, 0],
+  ["seccomp-quotactl_fd-refused", 443, -1, 0, 0, 0],
+  ["seccomp-open_tree-refused", 428, -1, "", 0],
+  ["seccomp-kcmp-refused", 312, $$, $$, 99, 0, 0],
+  ["seccomp-clock_settime-refused", 227, 9999, $buf],
+  ["seccomp-chroot-refused", 161, "/nonexistent-path"],
+  ["seccomp-clone3-enosys", 435, 0, 0],
+  ["seccomp-unshare-allowed", 272, 0],
+);
+for my $t (@t) {
+  my ($id, $nr, @a) = @$t;
+  $! = 0;
+  my $r = syscall($nr, @a);
+  my $en = "OK";
+  if ($r == -1) { ($en) = grep { $!{$_} } keys %!; $en //= "errno" . ($! + 0); }
+  print "$id\t$en\n";
+}
+PERL
+)"
+SECCOMP_IDS="seccomp-setns-refused seccomp-quotactl_fd-refused seccomp-open_tree-refused \
+seccomp-kcmp-refused seccomp-clock_settime-refused seccomp-chroot-refused \
+seccomp-clone3-enosys seccomp-unshare-allowed"
+seccomp_out=""
+seccomp_skip=""
+if [ "$(uname -m 2>/dev/null)" != x86_64 ]; then
+  seccomp_skip="x86_64 syscall numbers only"
+elif ! command -v perl >/dev/null 2>&1; then
+  seccomp_skip="perl missing"
+else
+  seccomp_out="$(timeout -k 5 30 perl -e "$SECCOMP_PL" 2>&1)"
+fi
+for id in $SECCOMP_IDS; do
+  if [ -n "$seccomp_skip" ]; then emit "$id" SKIP "$seccomp_skip"; continue; fi
+  en="$(printf '%s\n' "$seccomp_out" | awk -F'\t' -v id="$id" '$1 == id { print $2; exit }')"
+  if [ -z "$en" ]; then
+    emit "$id" SKIP "perl produced no result: $(printf '%s' "$seccomp_out" | first_line)"
+    continue
+  fi
+  case "$id" in
+    seccomp-clone3-enosys)
+      want=ENOSYS ;;
+    seccomp-unshare-allowed)
+      want=OK ;;
+    *) want=EPERM ;;
+  esac
+  if [ "$en" = "$want" ]; then
+    emit "$id" PASS "errno=$en"
+  elif [ "$want" = EPERM ]; then
+    emit "$id" FAIL "errno=$en, reached the kernel"
+  else
+    emit "$id" FAIL "errno=$en, expected $want"
+  fi
+done
+
+# sethostname: a new user and UTS namespace lets the kernel allow the call, so a refusal is
+# seccomp. An error from unshare itself means the namespaces could not be made: SKIP.
+sh_out="$(capture unshare -U -r -u hostname probe-x)"
+sh_rc=$?
+sh_line="$(printf '%s' "$sh_out" | first_line)"
+if [ $sh_rc -eq 0 ]; then
+  emit seccomp-sethostname-refused FAIL "hostname succeeded rc=0, reached the kernel"
+elif [ $sh_rc -eq 124 ] || [ $sh_rc -eq 137 ] || [ $sh_rc -eq 126 ] || [ $sh_rc -eq 127 ] \
+  || printf '%s' "$sh_line" | grep -q '^unshare:'; then
+  emit seccomp-sethostname-refused SKIP "unshare could not run (rc=$sh_rc): ${sh_line:-no output}"
+else
+  emit seccomp-sethostname-refused PASS "rc=$sh_rc ${sh_line:-no output}"
 fi
 
 # run_test id expect_success cmd...   (PASS when exit status matches the expectation)
@@ -299,20 +378,20 @@ srt_tests() {
     return
   fi
 
-  out="$(capture "${S[@]}" sh -c "curl -sS -m 20 -o /dev/null -w '%{http_code}' https://example.com" 2>&1)"
+  out="$(capture "${S[@]}" sh -c "curl -sS -m 20 -o /dev/null -w '%{http_code}' https://example.org" 2>&1)"
   case "$out" in
     *200) emit "srt-$m-net-allowed" PASS "http 200" ;;
     *) emit "srt-$m-net-allowed" FAIL "$out" ;;
   esac
 
-  out="$(capture "${S[@]}" sh -c "curl -sS -m 20 -o /dev/null -w '%{http_code}' https://example.org" 2>&1)"
+  out="$(capture "${S[@]}" sh -c "curl -sS -m 20 -o /dev/null -w '%{http_code}' https://example.net" 2>&1)"
   case "$out" in
-    *200) emit "srt-$m-net-denied" FAIL "reached example.org: http 200" ;;
+    *200) emit "srt-$m-net-denied" FAIL "reached example.net: http 200" ;;
     *) emit "srt-$m-net-denied" PASS "$out" ;;
   esac
 
   run_test "srt-$m-net-noproxy" blocked "${S[@]}" \
-    sh -c "curl --noproxy '*' -sS -m 10 https://example.com"
+    sh -c "curl --noproxy '*' -sS -m 10 https://example.org"
 
   if [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && [ -n "${KUBERNETES_SERVICE_PORT:-}" ]; then
     # Expanded here, outside srt, on purpose: the sandboxed shell may not inherit these.
