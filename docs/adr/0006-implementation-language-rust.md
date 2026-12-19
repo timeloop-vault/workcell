@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-17
+- Amended: 2026-12-19 (the Node question is answered by ADR-0012)
 
 ## Context
 

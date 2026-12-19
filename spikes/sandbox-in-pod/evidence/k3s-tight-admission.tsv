@@ -1,0 +1,64 @@
+rung	namespace	verdict	detail
+01-restricted	spike-restricted	ADMIT	
+01-restricted	spike-baseline	ADMIT	
+01-restricted	spike-privileged	ADMIT	
+02-userns	spike-restricted	ADMIT	
+02-userns	spike-baseline	ADMIT	
+02-userns	spike-privileged	ADMIT	
+03-seccomp-localhost	spike-restricted	ADMIT	
+03-seccomp-localhost	spike-baseline	ADMIT	
+03-seccomp-localhost	spike-privileged	ADMIT	
+04-userns-seccomp-localhost	spike-restricted	ADMIT	
+04-userns-seccomp-localhost	spike-baseline	ADMIT	
+04-userns-seccomp-localhost	spike-privileged	ADMIT	
+05-userns-seccomp-localhost-unmasked	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": procMount (container "probe" must not set securityContext.procMount to 
+05-userns-seccomp-localhost-unmasked	spike-baseline	ADMIT	
+05-userns-seccomp-localhost-unmasked	spike-privileged	ADMIT	
+06-seccomp-unconfined	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": seccompProfile (pod must not set securityContext.seccompProfile.type to
+06-seccomp-unconfined	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": seccompProfile (pod must not set securityContext.seccompProfile.type to "
+06-seccomp-unconfined	spike-privileged	ADMIT	
+07-seccomp-apparmor-unconfined	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": forbidden AppArmor profile (pod must not set AppArmor profile type to "
+07-seccomp-apparmor-unconfined	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": forbidden AppArmor profile (pod must not set AppArmor profile type to "Un
+07-seccomp-apparmor-unconfined	spike-privileged	ADMIT	
+08-userns-unconfined-unmasked	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": forbidden AppArmor profile (pod must not set AppArmor profile type to "
+08-userns-unconfined-unmasked	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": forbidden AppArmor profile (pod must not set AppArmor profile type to "Un
+08-userns-unconfined-unmasked	spike-privileged	ADMIT	
+09-root-sysadmin	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": unrestricted capabilities (container "probe" must not include "SETFCAP"
+09-root-sysadmin	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": non-default capabilities (container "probe" must not include "SYS_ADMIN" 
+09-root-sysadmin	spike-privileged	ADMIT	
+10-root-sysadmin-unconfined	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": forbidden AppArmor profile (pod must not set AppArmor profile type to "
+10-root-sysadmin-unconfined	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": forbidden AppArmor profile (pod must not set AppArmor profile type to "Un
+10-root-sysadmin-unconfined	spike-privileged	ADMIT	
+11-privileged	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": privileged (container "probe" must not set securityContext.privileged=t
+11-privileged	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": privileged (container "probe" must not set securityContext.privileged=tru
+11-privileged	spike-privileged	ADMIT	
+12-apparmor-userns	spike-restricted	ADMIT	
+12-apparmor-userns	spike-baseline	ADMIT	
+12-apparmor-userns	spike-privileged	ADMIT	
+13-apparmor-userns-seccomp-localhost	spike-restricted	ADMIT	
+13-apparmor-userns-seccomp-localhost	spike-baseline	ADMIT	
+13-apparmor-userns-seccomp-localhost	spike-privileged	ADMIT	
+14-apparmor-userns-seccomp-unconfined	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": seccompProfile (pod must not set securityContext.seccompProfile.type to
+14-apparmor-userns-seccomp-unconfined	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": seccompProfile (pod must not set securityContext.seccompProfile.type to "
+14-apparmor-userns-seccomp-unconfined	spike-privileged	ADMIT	
+15-userns-apparmor-seccomp-localhost-unmasked	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": procMount (container "probe" must not set securityContext.procMount to 
+15-userns-apparmor-seccomp-localhost-unmasked	spike-baseline	ADMIT	
+15-userns-apparmor-seccomp-localhost-unmasked	spike-privileged	ADMIT	
+16-userns-root-sysadmin-unmasked	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": unrestricted capabilities (container "probe" must not include "NET_ADMI
+16-userns-root-sysadmin-unmasked	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": non-default capabilities (container "probe" must not include "NET_ADMIN",
+16-userns-root-sysadmin-unmasked	spike-privileged	ADMIT	
+17-userns-root-sysadmin-unmasked-apparmor	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": unrestricted capabilities (container "probe" must not include "NET_ADMI
+17-userns-root-sysadmin-unmasked-apparmor	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": non-default capabilities (container "probe" must not include "NET_ADMIN",
+17-userns-root-sysadmin-unmasked-apparmor	spike-privileged	ADMIT	
+18-userns-root-sysadmin-localhost-unmasked-apparmor	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": unrestricted capabilities (container "probe" must not include "NET_ADMI
+18-userns-root-sysadmin-localhost-unmasked-apparmor	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": non-default capabilities (container "probe" must not include "NET_ADMIN",
+18-userns-root-sysadmin-localhost-unmasked-apparmor	spike-privileged	ADMIT	
+19-root-sysadmin-localhost-apparmor	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": unrestricted capabilities (container "probe" must not include "SETFCAP"
+19-root-sysadmin-localhost-apparmor	spike-baseline	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "baseline:latest": non-default capabilities (container "probe" must not include "SYS_ADMIN" 
+19-root-sysadmin-localhost-apparmor	spike-privileged	ADMIT	
+20-tight-apparmor-seccomp-localhost	spike-restricted	ADMIT	
+20-tight-apparmor-seccomp-localhost	spike-baseline	ADMIT	
+20-tight-apparmor-seccomp-localhost	spike-privileged	ADMIT	
+21-userns-tight-apparmor-seccomp-localhost-unmasked	spike-restricted	REJECT	Error from server (Forbidden): error when creating "STDIN": pods "probe" is forbidden: violates PodSecurity "restricted:latest": procMount (container "probe" must not set securityContext.procMount to 
+21-userns-tight-apparmor-seccomp-localhost-unmasked	spike-baseline	ADMIT	
+21-userns-tight-apparmor-seccomp-localhost-unmasked	spike-privileged	ADMIT	

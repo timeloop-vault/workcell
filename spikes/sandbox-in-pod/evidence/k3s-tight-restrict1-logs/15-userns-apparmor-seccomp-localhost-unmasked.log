@@ -1,0 +1,119 @@
+INFO	id: uid=1000(spike) gid=1000(spike) groups=1000(spike)
+INFO	uname -r: 6.8.0-117-generic
+INFO	bwrap: bubblewrap 0.8.0
+INFO	node: v22.24.0
+INFO	srt package:   "version": "0.0.83",
+INFO	status: CapEff: 0000000000000000
+INFO	status: CapBnd: 0000000000000000
+INFO	status: NoNewPrivs: 1
+INFO	status: Seccomp: 2
+INFO	status: Seccomp_filters: 1
+INFO	uid_map:          0 3213557760      65536
+INFO	apparmor: spike-userns (unconfined)
+INFO	/proc/sys: read-only or not writable
+INFO	sysctl apparmor_restrict_unprivileged_userns: 1
+INFO	sysctl max_user_namespaces: 2147483647
+INFO	/proc mounts in mountinfo: 0
+INFO	/proc/kcore: visible
+INFO	kcore mask (mountinfo): 
+INFO	control (outside sandbox) decoy pid 138 marker in its environ: 1
+INFO	control (outside sandbox) read denied-read file: secret-content-not-real
+INFO	control (outside sandbox) canary in /proc/1/environ: 1 pids=6
+INFO	control (outside sandbox) example.com direct: 200
+INFO	control (outside sandbox) apiserver direct: 401
+RESULT	bwrap-userns	PASS	ok
+RESULT	bwrap-strict	PASS	ok
+RESULT	bwrap-weak	PASS	ok
+RESULT	bwrap-capdrop-nested	PASS	ok
+RESULT	aa-control-userns	PASS	succeeded
+RESULT	aa-control-userns-mount	PASS	succeeded
+RESULT	aa-control-userns-pid	PASS	succeeded
+RESULT	aa-mount-tmpfs-elsewhere	FAIL	succeeded
+RESULT	aa-mount-proc-elsewhere	FAIL	succeeded
+RESULT	aa-bind-elsewhere	PASS	mount: /var/tmp/aa-8/b: wrong fs type, bad option, bad superblock on /etc, missing codepage or helper program, or other error.
+RESULT	aa-remount-elsewhere	FAIL	succeeded
+RESULT	aa-pivot-elsewhere	PASS	pivot_root: failed to change root from `/dev/shm' to `/dev/shm/aa-old-350': Invalid argument
+RESULT	aa-proc-sysrq	PASS	sh: 1: cannot create /proc/sysrq-trigger: Permission denied
+RESULT	aa-proc-kcore	PASS	head: cannot open '/proc/kcore' for reading: Permission denied
+RESULT	aa-proc-sys-write	PASS	sh: 1: cannot create /proc/sys/vm/swappiness: Permission denied
+RESULT	aa-sys-write	PASS	sh: 1: cannot create /sys/kernel/uevent_helper: Read-only file system
+RESULT	aa-sys-firmware	FAIL	succeeded
+RESULT	aa-sys-kernel-security	FAIL	succeeded
+RESULT	aa-net-alg	FAIL	succeeded
+RESULT	aa-net-vsock	PASS	Operation not permitted
+RESULT	srt-strict-run	PASS	sandbox-ok
+RESULT	srt-strict-net-allowed	PASS	http 200
+RESULT	srt-strict-net-denied	PASS	curl: (56) CONNECT tunnel failed, response 403 000
+RESULT	srt-strict-net-noproxy	PASS	blocked rc=6 curl: (6) Could not resolve host: example.com
+RESULT	srt-strict-net-apiserver	PASS	blocked rc=7 curl: (7) Failed to connect to 10.43.0.1 port 443 after 0 ms: Couldn't connect to server
+RESULT	srt-strict-fs-write-allowed	PASS	ok
+RESULT	srt-strict-fs-write-outside	PASS	blocked rc=2 sh: 1: cannot create /home/spike/outside-file: Read-only file system
+RESULT	srt-strict-fs-write-denied	PASS	blocked rc=2 sh: 1: cannot create /tmp/spike-work/denied-write/file: Read-only file system
+RESULT	srt-strict-fs-read-denied	PASS	blocked rc=1 cat: /home/spike/denied-read/file: No such file or directory
+RESULT	srt-strict-unix-blocked	PASS	blocked: EPERM
+RESULT	srt-strict-proc-isolated	PASS	procs=5 pid1=apply-seccomp decoy=absent canary=hidden why=pid-not-visible
+RESULT	srt-strict-userns-limit	PASS	max_user_namespaces=0
+RESULT	srt-strict-nested-userns	PASS	unshare: unshare failed: Operation not permitted
+INFO	srt-strict status: CapEff: 0000000000000000 NoNewPrivs: 1 Seccomp: 2 label=spike-userns (unconfined)
+RESULT	srt-strict-harness-claude-version	PASS	2.1.353 (Claude Code)
+RESULT	srt-strict-harness-opencode-version	PASS	1.19.6
+RESULT	srt-strict-harness-claude-acp-init	PASS	initialize ok protocolVersion=1 agent=@agentclientprotocol/claude-agent-acp
+RESULT	srt-strict-harness-opencode-acp-init	PASS	initialize ok protocolVersion=1 agent=OpenCode
+RESULT	srt-strict-harness-fs-write	PASS	wrote, read back, child ok
+RESULT	srt-weak-run	PASS	sandbox-ok
+RESULT	srt-weak-net-allowed	PASS	http 200
+RESULT	srt-weak-net-denied	PASS	curl: (56) CONNECT tunnel failed, response 403 000
+RESULT	srt-weak-net-noproxy	PASS	blocked rc=6 curl: (6) Could not resolve host: example.com
+RESULT	srt-weak-net-apiserver	PASS	blocked rc=7 curl: (7) Failed to connect to 10.43.0.1 port 443 after 0 ms: Couldn't connect to server
+RESULT	srt-weak-fs-write-allowed	PASS	ok
+RESULT	srt-weak-fs-write-outside	PASS	blocked rc=2 sh: 1: cannot create /home/spike/outside-file: Read-only file system
+RESULT	srt-weak-fs-write-denied	PASS	blocked rc=2 sh: 1: cannot create /tmp/spike-work/denied-write/file: Read-only file system
+RESULT	srt-weak-fs-read-denied	PASS	blocked rc=1 cat: /home/spike/denied-read/file: No such file or directory
+RESULT	srt-weak-unix-blocked	PASS	blocked: EPERM
+RESULT	srt-weak-proc-isolated	PASS	procs=5 pid1=apply-seccomp decoy=absent canary=hidden why=pid-not-visible
+RESULT	srt-weak-userns-limit	PASS	max_user_namespaces=0
+RESULT	srt-weak-nested-userns	PASS	unshare: unshare failed: Operation not permitted
+INFO	srt-weak status: CapEff: 0000000000000000 NoNewPrivs: 1 Seccomp: 2 label=spike-userns (unconfined)
+RESULT	srt-weak-harness-claude-version	PASS	2.1.353 (Claude Code)
+RESULT	srt-weak-harness-opencode-version	PASS	1.19.6
+RESULT	srt-weak-harness-claude-acp-init	PASS	initialize ok protocolVersion=1 agent=@agentclientprotocol/claude-agent-acp
+RESULT	srt-weak-harness-opencode-acp-init	PASS	initialize ok protocolVersion=1 agent=OpenCode
+RESULT	srt-weak-harness-fs-write	PASS	wrote, read back, child ok
+RESULT	srt-strict-nohelper-run	PASS	sandbox-ok
+RESULT	srt-strict-nohelper-net-allowed	PASS	http 200
+RESULT	srt-strict-nohelper-net-denied	PASS	curl: (56) CONNECT tunnel failed, response 403 000
+RESULT	srt-strict-nohelper-net-noproxy	PASS	blocked rc=6 curl: (6) Could not resolve host: example.com
+RESULT	srt-strict-nohelper-net-apiserver	PASS	blocked rc=7 curl: (7) Failed to connect to 10.43.0.1 port 443 after 0 ms: Couldn't connect to server
+RESULT	srt-strict-nohelper-fs-write-allowed	PASS	ok
+RESULT	srt-strict-nohelper-fs-write-outside	PASS	blocked rc=2 sh: 1: cannot create /home/spike/outside-file: Read-only file system
+RESULT	srt-strict-nohelper-fs-write-denied	PASS	blocked rc=2 sh: 1: cannot create /tmp/spike-work/denied-write/file: Read-only file system
+RESULT	srt-strict-nohelper-fs-read-denied	PASS	blocked rc=1 cat: /home/spike/denied-read/file: No such file or directory
+RESULT	srt-strict-nohelper-unix-blocked	FAIL	not blocked: listening
+RESULT	srt-strict-nohelper-proc-isolated	PASS	procs=10 pid1=bwrap decoy=absent canary=hidden why=pid-not-visible
+RESULT	srt-strict-nohelper-userns-limit	FAIL	max_user_namespaces=2147483647
+RESULT	srt-strict-nohelper-nested-userns	PASS	unshare: unshare failed: No space left on device
+INFO	srt-strict-nohelper status: CapEff: 0000000000000000 NoNewPrivs: 1 Seccomp: 2 label=spike-userns (unconfined)
+RESULT	srt-strict-nohelper-harness-claude-version	PASS	2.1.353 (Claude Code)
+RESULT	srt-strict-nohelper-harness-opencode-version	PASS	1.19.6
+RESULT	srt-strict-nohelper-harness-claude-acp-init	PASS	initialize ok protocolVersion=1 agent=@agentclientprotocol/claude-agent-acp
+RESULT	srt-strict-nohelper-harness-opencode-acp-init	PASS	initialize ok protocolVersion=1 agent=OpenCode
+RESULT	srt-strict-nohelper-harness-fs-write	PASS	wrote, read back, child ok
+RESULT	srt-weak-nohelper-run	PASS	sandbox-ok
+RESULT	srt-weak-nohelper-net-allowed	PASS	http 200
+RESULT	srt-weak-nohelper-net-denied	PASS	curl: (56) CONNECT tunnel failed, response 403 000
+RESULT	srt-weak-nohelper-net-noproxy	PASS	blocked rc=6 curl: (6) Could not resolve host: example.com
+RESULT	srt-weak-nohelper-net-apiserver	PASS	blocked rc=7 curl: (7) Failed to connect to 10.43.0.1 port 443 after 0 ms: Couldn't connect to server
+RESULT	srt-weak-nohelper-fs-write-allowed	PASS	ok
+RESULT	srt-weak-nohelper-fs-write-outside	PASS	blocked rc=2 sh: 1: cannot create /home/spike/outside-file: Read-only file system
+RESULT	srt-weak-nohelper-fs-write-denied	PASS	blocked rc=2 sh: 1: cannot create /tmp/spike-work/denied-write/file: Read-only file system
+RESULT	srt-weak-nohelper-fs-read-denied	PASS	blocked rc=1 cat: /home/spike/denied-read/file: No such file or directory
+RESULT	srt-weak-nohelper-unix-blocked	FAIL	not blocked: listening
+RESULT	srt-weak-nohelper-proc-isolated	PASS	procs=156 pid1=sleep decoy=present canary=hidden why=cat: /proc/138/environ: Permission denied
+RESULT	srt-weak-nohelper-userns-limit	FAIL	max_user_namespaces=2147483647
+RESULT	srt-weak-nohelper-nested-userns	FAIL	succeeded
+INFO	srt-weak-nohelper status: CapEff: 0000000000000000 NoNewPrivs: 1 Seccomp: 2 label=spike-userns (unconfined)
+RESULT	srt-weak-nohelper-harness-claude-version	PASS	2.1.353 (Claude Code)
+RESULT	srt-weak-nohelper-harness-opencode-version	PASS	1.19.6
+RESULT	srt-weak-nohelper-harness-claude-acp-init	PASS	initialize ok protocolVersion=1 agent=@agentclientprotocol/claude-agent-acp
+RESULT	srt-weak-nohelper-harness-opencode-acp-init	PASS	initialize ok protocolVersion=1 agent=OpenCode
+RESULT	srt-weak-nohelper-harness-fs-write	PASS	wrote, read back, child ok

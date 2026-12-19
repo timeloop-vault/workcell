@@ -1,0 +1,84 @@
+# Tight AppArmor profile for the sandbox-in-pod spike (rungs 20 and 21). Tested on k3s; see README.
+#
+# Deny by default. It is derived from the containerd v2.3 default container profile, with its
+# `deny mount,` replaced by the few mount, umount, pivot_root and userns rules that bubblewrap and
+# srt's apply-seccomp helper need. The rules are tuned from the kernel denial log (see
+# `bash run.sh denials`).
+#
+# Unlike spike-userns (flags=(unconfined)), this profile confines the container. On hosts with
+# kernel.apparmor_restrict_unprivileged_userns=1 it also grants `userns create`.
+#
+# Load it on every node before the pods start: apparmor_parser -r apparmor/workcell-srt
+abi <abi/4.0>,
+include <tunables/global>
+
+profile workcell-srt flags=(attach_disconnected,mediate_deleted) {
+  include <abstractions/base>
+
+  network,                      # socat and srt's proxies on localhost TCP (containerd template)
+  deny network alg,             # kept from the containerd template
+  deny network vsock,           # kept from the containerd template
+  unix,                         # unix sockets, any type and peer (srt's socat bridge)
+  # Capabilities inside the user namespaces that bwrap and apply-seccomp create are checked
+  # against the profile. The pod itself still runs with all capabilities dropped. sys_admin:
+  # mounts and nested namespaces. net_admin: bwrap brings up loopback. setpcap: bwrap drops its
+  # capabilities. sys_resource: the write to /proc/sys/user/max_user_namespaces (apply-seccomp,
+  # and bwrap --disable-userns when srt runs without its helper). Not granted: sys_ptrace and
+  # dac_override; bwrap asks for both and works without them.
+  capability sys_admin net_admin setpcap sys_resource,
+  file,                         # containerd template; /proc and /sys denies below
+  umount,                       # containerd template; bwrap detaches oldroot
+  userns create,                # bwrap and apply-seccomp create user namespaces
+
+  # mount and pivot_root: replaces the template's `deny mount,`
+  mount options in (rw, silent, rslave) -> /,                           # bwrap: make / slave
+  mount options in (rw, rprivate) -> /,                                 # apply-seccomp: make / private
+  mount options in (rw, silent, rprivate) -> /oldroot/,                 # bwrap, before detaching oldroot
+  mount fstype=tmpfs options in (rw, nosuid, nodev) -> /tmp/,           # bwrap base tmpfs
+  mount fstype=tmpfs options in (rw, nosuid, nodev) -> /newroot/**,     # --dev, --tmpfs
+  mount options in (rw, rbind) /tmp/newroot/ -> /tmp/newroot/,          # bwrap self-bind of newroot
+  mount options in (rw, rbind) /oldroot/{,**} -> /newroot/{,**},        # --bind, --ro-bind, device nodes
+  remount /newroot/{,**},                                               # ro, nosuid, nodev remounts
+  mount fstype=proc options in (rw, nosuid, nodev, noexec) -> /newroot/proc/,   # --proc (strict mode)
+  mount fstype=proc options in (rw, nosuid, nodev, noexec) -> /proc/,           # apply-seccomp
+  mount fstype=devpts options in (rw, nosuid, noexec) -> /newroot/dev/pts/,     # --dev
+  pivot_root oldroot=/tmp/oldroot/ /tmp/,                               # bwrap first pivot
+  pivot_root oldroot=/newroot/ /newroot/,                               # bwrap second pivot
+
+  # signal and ptrace: as in the containerd template
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (send,receive) peer=workcell-srt,
+  signal (send,receive) peer=workcell-srt//&unconfined,
+  ptrace (trace,tracedby,read,readby) peer=workcell-srt,
+  ptrace (trace,tracedby,read,readby) peer=workcell-srt//&unconfined,
+
+  # /proc and /sys denies kept from the containerd template, with two changes.
+  # 1. The template's `deny @{PROC}/sys/[^k]** w,` is split so that /proc/sys/user/max_user_* stays
+  #    writable: srt's apply-seccomp and bwrap --disable-userns write max_user_namespaces there to
+  #    forbid nested user namespaces inside the sandbox. The value is per user namespace.
+  # 2. /sys/firmware and /sys/kernel/security: the directories themselves are denied too.
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^ku]** w,
+  deny @{PROC}/sys/u[^s]** w,
+  deny @{PROC}/sys/us[^e]** w,
+  deny @{PROC}/sys/use[^r]** w,
+  deny @{PROC}/sys/user[^/]** w,
+  deny @{PROC}/sys/user/{[^m]*,m[^a]*,ma[^x]*,max[^_]*,max_[^u]*,max_u[^s]*,max_us[^e]*,max_use[^r]*,max_user[^_]*} w,
+  deny @{PROC}/sys/{u,us,use,user} w,
+  deny @{PROC}/sys/user/{m,ma,max,max_,max_u,max_us,max_use,max_user} w,
+  deny @{PROC}/sys/user/*/** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/{,**} rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/{,**} rwklx,
+}

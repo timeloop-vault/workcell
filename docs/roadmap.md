@@ -14,8 +14,8 @@ the design is in [`architecture.md`](architecture.md).
 Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
 
 - Spike A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
-  [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Proposed. It is accepted once a tight
-  AppArmor profile is written and tested.
+  [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted (tight AppArmor profile
+  written and tested).
 - Spike B, `spikes/acp-drive/`: drive opencode and Claude Code over ACP from Rust. Result:
   [ADR-0010](adr/0010-drive-harnesses-over-acp.md), Accepted.
 - Spike C, `spikes/secret-proxies/`: validate agentgateway as MCP proxy, model proxy and edge
@@ -26,7 +26,9 @@ Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed
 
 ## Next
 
-- Write and test the AppArmor profile so ADR-0012 can be accepted.
+- Investigate narrowing the seccomp profile: it allows eight extra syscalls to every process in
+  the container (see ADR-0012).
+- Test what ADR-0012 leaves untested: arm64, SELinux hosts, a model round trip in a harness.
 - The project owner decides on the amended ADR-0009.
 - Work through the open questions in [`architecture.md`](architecture.md).
 

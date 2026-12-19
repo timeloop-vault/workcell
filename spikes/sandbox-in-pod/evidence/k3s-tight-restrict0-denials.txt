@@ -1,0 +1,23 @@
+# rung 13-apparmor-userns-seccomp-localhost
+# no AppArmor denials
+# rung 15-userns-apparmor-seccomp-localhost-unmasked
+# no AppArmor denials
+# rung 20-tight-apparmor-seccomp-localhost
+     24 operation="unlink" class="posix_mqueue" profile="workcell-srt" name="/" comm="findmnt" requested="getattr" denied="getattr"class="posix_mqueue"
+      1 operation="pivotroot" class="mount" profile="workcell-srt" name="/dev/shm/" comm="pivot_root" srcname="/dev/shm/aa-old-N/"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/t/" comm="mount" fstype="tmpfs" srcname="tmpfs" flags="ro"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/t/" comm="mount" fstype="tmpfs" srcname="tmpfs"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/p/" comm="mount" fstype="proc" srcname="proc" flags="ro"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/p/" comm="mount" fstype="proc" srcname="proc"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/b/" comm="mount" srcname="/etc/" flags="rw, bind"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/dev/shm/" comm="mount" flags="ro, remount, bind, relatime"
+# rung 21-userns-tight-apparmor-seccomp-localhost-unmasked
+     24 operation="unlink" class="posix_mqueue" profile="workcell-srt" name="/" comm="findmnt" requested="getattr" denied="getattr"class="posix_mqueue"
+      1 operation="pivotroot" class="mount" profile="workcell-srt" name="/dev/shm/" comm="pivot_root" srcname="/dev/shm/aa-old-N/"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/t/" comm="mount" fstype="tmpfs" srcname="tmpfs" flags="ro"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/t/" comm="mount" fstype="tmpfs" srcname="tmpfs"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/p/" comm="mount" fstype="proc" srcname="proc" flags="ro"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/p/" comm="mount" fstype="proc" srcname="proc"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/var/tmp/aa-N/b/" comm="mount" srcname="/etc/" flags="rw, bind"
+      1 operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="workcell-srt" name="/dev/shm/" comm="mount" flags="ro, nosuid, nodev, noexec, remount, bind, relatime"
+      1 operation="capable" class="cap" profile="workcell-srt" comm="head" capability=2  capname="dac_read_search"

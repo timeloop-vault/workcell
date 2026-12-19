@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runner for the sandbox-in-pod spike. Run from spikes/sandbox-in-pod/ with: bash run.sh <cmd>
-# Commands: build, seccomp, apparmor, admission, ladder [rung...], bwrap-only [rung...], all, clean
+# Commands: build, seccomp, apparmor, denials [since], admission, ladder [rung...],
+#   bwrap-only [rung...], all, clean
+# On TARGET=colima-k3s, ladder and bwrap-only also write <rung>.denials.log (AppArmor denials per rung).
 set -euo pipefail
 
 KIND="${KIND:-kind}"
@@ -72,8 +74,10 @@ install_apparmor() {
       echo "install_apparmor: not supported for TARGET=kind, load $1 on the kind host yourself" \
         "(apparmor_parser -r)" ;;
     colima-k3s)
-      colima ssh -p "$COLIMA_PROFILE" -- tee /tmp/spike-userns < "$1" >/dev/null
-      colima ssh -p "$COLIMA_PROFILE" -- sudo apparmor_parser -r /tmp/spike-userns
+      local name
+      name="$(basename "$1")"
+      colima ssh -p "$COLIMA_PROFILE" -- tee "/tmp/$name" < "$1" >/dev/null
+      colima ssh -p "$COLIMA_PROFILE" -- sudo apparmor_parser -r "/tmp/$name"
       echo "loaded apparmor profile on colima profile $COLIMA_PROFILE" ;;
     *) unknown_target ;;
   esac
@@ -101,6 +105,46 @@ cmd_seccomp() {
 
 cmd_apparmor() {
   install_apparmor apparmor/spike-userns
+  install_apparmor apparmor/workcell-srt
+}
+
+# node_denials SINCE: print the node kernel log lines with AppArmor denials since SINCE.
+# Never fails. A failed read prints "# denial log read failed"; no denials prints
+# "# no AppArmor denials".
+node_denials() {
+  local log hits
+  case "$TARGET" in
+    colima-k3s)
+      if ! log="$(colima ssh -p "$COLIMA_PROFILE" -- sudo journalctl -k --no-pager --since "$1" 2>/dev/null)"; then
+        echo "# denial log read failed"
+        return 0
+      fi
+      hits="$(printf '%s\n' "$log" | grep 'apparmor="DENIED"' || true)"
+      if [ -n "$hits" ]; then printf '%s\n' "$hits"; else echo "# no AppArmor denials"; fi ;;
+    *) ;;
+  esac
+}
+
+# node_now: the current time on the node, in the format journalctl --since takes. The VM clock
+# and timezone can differ from this host, so ask the VM.
+node_now() {
+  case "$TARGET" in
+    colima-k3s) colima ssh -p "$COLIMA_PROFILE" -- date '+%Y-%m-%d %H:%M:%S' 2>/dev/null | tr -d '\r' ;;
+    *) date '+%Y-%m-%d %H:%M:%S' ;;
+  esac
+}
+
+cmd_denials() {
+  local since="${1:-10 minutes ago}"
+  case "$TARGET" in
+    kind)
+      echo "denials: not supported for TARGET=kind, read the kind host kernel log yourself" \
+        "(journalctl -k | grep apparmor)" ;;
+    colima-k3s)
+      mkdir -p "$RESULTS"
+      node_denials "$since" | tee "$RESULTS/apparmor-denials.log" ;;
+    *) unknown_target ;;
+  esac
 }
 
 cmd_admission() {
@@ -135,7 +179,7 @@ pod_failure() {
 run_rungs() {
   local prefix="$1" use_bwrap="$2"
   shift 2
-  local rungs=("$@") rung log manifest
+  local rungs=("$@") rung log manifest since
   [ ${#rungs[@]} -gt 0 ] || read -r -a rungs <<< "$(all_rungs | tr '\n' ' ')"
   mkdir -p "$RESULTS"
   "$KUBECTL" apply -f manifests/namespaces.yaml >/dev/null || true
@@ -145,6 +189,8 @@ run_rungs() {
     echo "== $prefix$rung"
     : > "$log"
     "$KUBECTL" delete pod probe -n "$RUN_NS" --ignore-not-found --wait=true >/dev/null 2>&1 || true
+    since="$(node_now || true)"
+    [ -n "$since" ] || since="$(date '+%Y-%m-%d %H:%M:%S')"
     if [ ! -f "$manifest" ]; then
       printf 'RESULT\tpod-start\tFAIL\tno such rung\n' >> "$log"
       continue
@@ -159,6 +205,9 @@ run_rungs() {
       "$KUBECTL" exec -n "$RUN_NS" probe -- bash /opt/spike/probe.sh > "$log" 2>&1 || true
     else
       printf 'RESULT\tpod-start\tFAIL\t%s\n' "$(pod_failure)" > "$log"
+    fi
+    if [ "$TARGET" = colima-k3s ]; then
+      node_denials "$since" > "$RESULTS/${prefix}${rung}.denials.log" || true
     fi
     "$KUBECTL" delete pod probe -n "$RUN_NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   done
@@ -202,7 +251,7 @@ cmd_clean() {
 }
 
 usage() {
-  echo "usage: bash run.sh build|seccomp|apparmor|admission|ladder [rung...]|bwrap-only [rung...]|all|clean" >&2
+  echo "usage: bash run.sh build|seccomp|apparmor|denials [since]|admission|ladder [rung...]|bwrap-only [rung...]|all|clean" >&2
   exit 2
 }
 
@@ -212,6 +261,7 @@ case "$sub" in
   build) cmd_build ;;
   seccomp) cmd_seccomp ;;
   apparmor) cmd_apparmor ;;
+  denials) cmd_denials "$@" ;;
   admission) cmd_admission ;;
   ladder) run_rungs "" 0 "$@" ;;
   bwrap-only) run_rungs "bwrap-only-" 1 "$@" ;;

@@ -35,8 +35,7 @@ Linux) wrapping a coding agent such as opencode or Claude Code through its ACP a
 harness holds no secrets and has no direct path out of the pod
 ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). Inside a pod, the sandbox runs in strict mode
 (the target) or a weak-mode fallback, under a tight AppArmor profile; Node stays in the image for
-now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Proposed: acceptance waits on that
-profile being written and tested).
+now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted).
 
 **MCP proxy.** The harness reaches MCP servers only through this proxy. It receives secret
 references, adds the real credentials on the way out, and forwards the call. Proposed: agentgateway
@@ -107,7 +106,7 @@ through the allowlisting egress.*
 3. For an `agent-session` step the engine starts the harness inside the sandbox and drives it over
    ACP on stdio ([ADR-0010](adr/0010-drive-harnesses-over-acp.md)). The sandbox runs in strict mode
    (the target) or a weak-mode fallback under a tight AppArmor profile
-   ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Proposed).
+   ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted).
 4. The harness calls tools through the MCP proxy. It sends only secret references, never values.
 5. The harness calls models through the model proxy. For Claude subscription auth it sends only a
    placeholder token; the proxy holds the real one
@@ -170,7 +169,7 @@ Renders: "Generator" and "Open questions" in this document
 - Egress is an allowlist, to be enforced twice: by the sandbox runtime inside the sandbox, and, if
   proposed ADR-0009 is accepted, by agentgateway at the container edge. The harness's own
   HTTPS traffic leaves the pod only through the controlled egress to listed hosts.
-- The sandbox privileges inside a pod are proposed in
+- The sandbox privileges inside a pod are decided in
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md). The agentgateway hardening baseline is
   mandatory once ADR-0009 is accepted
   ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)). Not yet decided: how
@@ -183,7 +182,7 @@ Four spikes are done. Each is throwaway code in its own directory under `spikes/
 an ADR.
 
 - **Spike A, sandbox in a pod** (`spikes/sandbox-in-pod/`): sandbox-runtime runs in a pod. See
-  [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md) (Proposed).
+  [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md) (Accepted).
 - **Spike B, ACP drive** (`spikes/acp-drive/`): the Rust engine drives opencode and Claude Code
   over stdio ACP. See [ADR-0010](adr/0010-drive-harnesses-over-acp.md).
 - **Spike C, secret-injecting proxies** (`spikes/secret-proxies/`): agentgateway checked as MCP
@@ -204,8 +203,9 @@ Answered by the spikes: sandbox in a pod and whether Node stays (ADR-0012), driv
   client-credentials path once a stable agentgateway release has it.
 - **ACP adapter auth path.** How the Claude Code ACP adapter takes its token and base URL, so the
   placeholder and the proxy hold end to end.
-- **srt fit.** Does sandbox-runtime stay the right wrapper (Node, AppArmor profile, weak mode)
-  once ADR-0012 profile testing is done?
+- **srt in the loop.** ADR-0012 tested srt start-up only. A model round trip and model-driven
+  tool use inside srt are untested, as are arm64 and SELinux hosts. The seccomp profile still
+  allows eight extra syscalls to every process in the container; narrowing it is open.
 - **Who holds the session key.** agentgateway needs a session key for MCP sessions. Which
   component generates and holds it, and where it is stored.
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)

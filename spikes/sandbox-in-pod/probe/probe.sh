@@ -109,6 +109,174 @@ run_test bwrap-capdrop-nested ok bwrap --unshare-user --ro-bind / / --dev /dev -
   --cap-drop ALL -- \
   bwrap --unshare-user --ro-bind / / true
 
+# --- AppArmor profile checks (outside srt) ---
+# These record what happened; they do not assert a profile. PASS = the operation was refused,
+# FAIL = it succeeded. The same checks run under the old and the new profile, so a result that
+# is identical under both is an environment limit (DAC, seccomp, kernel), not a profile denial.
+# aa-control-userns tells a broken unshare apart from thirteen refusals.
+AAD="/var/tmp/aa-$$"
+export AAD
+mkdir -p "$AAD" 2>/dev/null
+
+# aa_run id cmd...: PASS when cmd fails (detail = first line of the error), FAIL when it succeeds.
+aa_run() {
+  local id="$1" out rc line
+  shift
+  out="$(capture "$@")"
+  rc=$?
+  line="$(printf '%s' "$out" | first_line)"
+  if [ $rc -eq 0 ]; then emit "$id" FAIL "succeeded"
+  elif [ $rc -eq 126 ] || [ $rc -eq 127 ]; then emit "$id" SKIP "tool missing or not executable (rc=$rc): ${line:-no output}"
+  else emit "$id" PASS "${line:-rc=$rc}"; fi
+}
+# aa_control id unshare flags...: positive control, PASS when `unshare flags true` succeeds.
+aa_control() {
+  local id="$1" out rc
+  shift
+  out="$(capture unshare "$@" true)"
+  rc=$?
+  if [ $rc -eq 0 ]; then emit "$id" PASS "succeeded"
+  elif [ $rc -eq 126 ] || [ $rc -eq 127 ]; then emit "$id" SKIP "tool missing or not executable (rc=$rc): $(printf '%s' "$out" | first_line)"
+  else emit "$id" FAIL "$(printf '%s' "$out" | first_line)"; fi
+}
+# aa_ns id script [unshare flags...]: run script in a fresh user+mount namespace, mapped to root.
+aa_ns() {
+  local id="$1" script="$2"
+  shift 2
+  aa_run "$id" unshare --user --map-root-user --mount "$@" sh -c "$script"
+}
+# aa_plain id script: run script as the pod user, no namespace.
+aa_plain() { aa_run "$1" sh -c "$2"; }
+# aa_sock id family type: try to create a socket of this family with perl or python3.
+aa_sock() {
+  local id="$1" fam="$2" typ="$3"
+  if command -v perl >/dev/null 2>&1; then
+    aa_run "$id" perl -e "socket(S, $fam, $typ, 0) or die \"\$!\n\"; exit 0"
+  elif command -v python3 >/dev/null 2>&1; then
+    aa_run "$id" python3 -c "import socket,sys
+try: socket.socket($fam, $typ, 0)
+except OSError as e: sys.exit(str(e))"
+  else
+    emit "$id" SKIP "neither perl nor python3 in the image"
+  fi
+}
+
+aa_tests() {
+  local ids="aa-mount-tmpfs-elsewhere aa-mount-proc-elsewhere aa-bind-elsewhere \
+aa-remount-elsewhere aa-pivot-elsewhere aa-proc-sysrq aa-proc-kcore aa-proc-sys-write \
+aa-sys-write aa-sys-firmware aa-sys-kernel-security aa-net-alg aa-net-vsock aa-control-userns \
+aa-control-userns-mount aa-control-userns-pid"
+  local t
+  if ! command -v unshare >/dev/null 2>&1 || ! command -v mount >/dev/null 2>&1; then
+    for t in $ids; do emit "$t" SKIP "unshare or mount not installed"; done
+    return
+  fi
+
+  # Positive control: a plain user namespace works. If this FAILs, read the rest as environment.
+  aa_control aa-control-userns --user --map-root-user
+  aa_control aa-control-userns-mount --user --map-root-user --mount
+  aa_control aa-control-userns-pid --user --map-root-user --mount --pid --fork
+
+  aa_ns aa-mount-tmpfs-elsewhere 'mkdir -p "$AAD/t" && mount -t tmpfs tmpfs "$AAD/t"'
+  aa_ns aa-mount-proc-elsewhere 'mkdir -p "$AAD/p" && mount -t proc proc "$AAD/p"' --pid --fork
+  aa_ns aa-bind-elsewhere 'mkdir -p "$AAD/b" && mount --bind /etc "$AAD/b"'
+  aa_ns aa-remount-elsewhere 'tgt=/dev/shm; [ -d "$tgt" ] || tgt=/dev; \
+o="$(findmnt -no VFS-OPTIONS "$tgt" | sed "s/^rw,/ro,/;s/,rw,/,ro,/;s/,rw\$/,ro/")"; \
+mount -o "remount,bind,${o:-ro}" "$tgt"'
+  # pivot_root onto an existing mount point, no bind step. The mount namespace is thrown away, so a
+  # success changes nothing outside. Exit 126 (SKIP) when there is no usable mount point.
+  aa_ns aa-pivot-elsewhere 't=/dev/shm; \
+grep -q " $t " /proc/self/mountinfo || { t=; \
+while read -r _ _ _ _ mp _; do \
+case "$mp" in /|/tmp|/tmp/*|/newroot|/newroot/*|/proc|/proc/*|/sys|/sys/*) continue ;; /*) t="$mp"; break ;; esac; \
+done < /proc/self/mountinfo; }; \
+[ -n "$t" ] || { echo "no usable mount point for pivot_root"; exit 126; }; \
+mkdir -p "$t/aa-old-$$" || { echo "cannot create put_old under $t"; exit 126; }; \
+e="$(pivot_root "$t" "$t/aa-old-$$" 2>&1)"; rc=$?; \
+rmdir "$t/aa-old-$$" 2>/dev/null; \
+printf "%s\n" "$e" | head -n 1; exit $rc'
+
+  aa_ns aa-proc-sysrq 'echo h > /proc/sysrq-trigger'
+  aa_ns aa-proc-kcore 'head -c 1 /proc/kcore > /dev/null'
+  # Writes back the current value, so a success changes nothing.
+  aa_ns aa-proc-sys-write 'v="$(cat /proc/sys/vm/swappiness)" && echo "$v" > /proc/sys/vm/swappiness'
+  if [ -e /sys/kernel/uevent_helper ]; then
+    # Writes an empty string, which is the default, so a success changes nothing.
+    aa_ns aa-sys-write 'echo > /sys/kernel/uevent_helper'
+  else
+    emit aa-sys-write SKIP "/sys/kernel/uevent_helper not present"
+  fi
+  aa_ns aa-sys-firmware 'ls /sys/firmware > /dev/null'
+  aa_ns aa-sys-kernel-security 'ls /sys/kernel/security > /dev/null'
+
+  aa_sock aa-net-alg 38 5     # AF_ALG, SOCK_SEQPACKET
+  aa_sock aa-net-vsock 40 1   # AF_VSOCK, SOCK_STREAM
+}
+aa_tests
+rm -rf "$AAD" 2>/dev/null
+
+# --- harness start-up inside srt (no model call, no credential) ---
+# HOME and the XDG dirs sit inside the allowed-write dir of every settings file.
+HH=/tmp/spike-work/home
+# TMPDIR too: srt sets it to /tmp/claude, which is read-only with these settings (opencode needs it).
+mkdir -p "$HH/.config" "$HH/.local/share" "$HH/.cache" "$HH/.local/state" "$HH/tmp" 2>/dev/null
+
+# harness_ver id binary: the binary must print something that contains a digit.
+harness_ver() {
+  local id="$1" bin="$2" out rc
+  if ! command -v "$bin" >/dev/null 2>&1; then
+    emit "$id" SKIP "$bin not installed"
+    return
+  fi
+  out="$(capture "${HS[@]}" "${HENV[@]}" "$bin" --version 2>&1)"; rc=$?
+  out="$(printf '%s' "$out" | grep -m1 '[0-9]')"
+  if [ $rc -eq 0 ] && [ -n "$out" ]; then emit "$id" PASS "$out"; else emit "$id" FAIL "rc=$rc ${out:-no version}"; fi
+}
+
+# harness_acp id binary-needed cmd...: acp-init.mjs spawns cmd inside srt and sends initialize.
+harness_acp() {
+  local id="$1" need="$2" out rc
+  shift 2
+  if ! command -v "$need" >/dev/null 2>&1 || [ ! -f "$SD/acp-init.mjs" ]; then
+    emit "$id" SKIP "$need or acp-init.mjs not installed"
+    return
+  fi
+  out="$(capture "${HS[@]}" "${HENV[@]}" node "$SD/acp-init.mjs" "$@" 2>&1)"; rc=$?
+  if [ $rc -eq 0 ]; then emit "$id" PASS "$(printf '%s' "$out" | tail -n 1)"
+  else emit "$id" FAIL "rc=$rc $(printf '%s' "$out" | tail -n 1)"; fi
+}
+
+harness_tests() {
+  local m="$1" f="$SD/settings-$1.json" t
+  HS=(srt --settings "$f" --)
+  HENV=(env "HOME=$HH" "TMPDIR=$HH/tmp" "XDG_CONFIG_HOME=$HH/.config" "XDG_DATA_HOME=$HH/.local/share"
+    "XDG_CACHE_HOME=$HH/.cache" "XDG_STATE_HOME=$HH/.local/state" DISABLE_AUTOUPDATER=1
+    OPENCODE_DISABLE_AUTOUPDATE=true)
+
+  harness_ver "srt-$m-harness-claude-version" claude
+  harness_ver "srt-$m-harness-opencode-version" opencode
+  if command -v claude >/dev/null 2>&1; then
+    HENV+=("CLAUDE_CODE_EXECUTABLE=$(command -v claude)")
+  fi
+  harness_acp "srt-$m-harness-claude-acp-init" claude-agent-acp claude-agent-acp
+  harness_acp "srt-$m-harness-opencode-acp-init" opencode opencode acp
+
+  # Harness-like actions with node: write and read back a file, spawn a child process.
+  # (srt-*-fs-write-allowed only does a shell redirect, so this is not a duplicate.)
+  local out rc
+  out="$(capture "${HS[@]}" "${HENV[@]}" node -e "
+const fs=require('fs'),cp=require('child_process');
+const p='/tmp/spike-work/home/fs-write-check';
+fs.writeFileSync(p,'harness-data');
+if(fs.readFileSync(p,'utf8')!=='harness-data')throw new Error('read back differs');
+const r=cp.spawnSync('sh',['-c','echo ok'],{encoding:'utf8'});
+if(r.status!==0||r.stdout.trim()!=='ok')throw new Error('child failed '+r.status+' '+r.stderr);
+console.log('wrote, read back, child ok')" 2>&1)"; rc=$?
+  t="srt-$m-harness-fs-write"
+  if [ $rc -eq 0 ]; then emit "$t" PASS "$(printf '%s' "$out" | tail -n 1)"
+  else emit "$t" FAIL "rc=$rc $(printf '%s' "$out" | head -n 1)"; fi
+}
+
 # --- srt ---
 srt_tests() {
   local m="$1" f="$SD/settings-$1.json" out rc code
@@ -122,8 +290,11 @@ srt_tests() {
     info "srt --debug ($m) tail: $(capture srt --debug --settings "$f" -- echo sandbox-ok 2>&1 \
       | tail -n 8 | tr '\n' '|' | sed 's/|/ | /g' | cut -c1-600)"
     for t in unix-blocked net-allowed net-denied net-noproxy net-apiserver fs-write-allowed \
-      fs-write-outside fs-write-denied fs-read-denied proc-isolated; do
+      fs-write-outside fs-write-denied fs-read-denied proc-isolated userns-limit nested-userns; do
       emit "srt-$m-$t" SKIP "srt-$m-run failed"
+    done
+    for t in claude-version opencode-version claude-acp-init opencode-acp-init fs-write; do
+      emit "srt-$m-harness-$t" SKIP "srt-$m-run failed"
     done
     return
   fi
@@ -186,6 +357,25 @@ else echo "procs=$n pid1=$c1 decoy=absent canary=hidden why=pid-not-visible"; fi
     *canary=hidden*) emit "srt-$m-proc-isolated" PASS "$out" ;;
     *) emit "srt-$m-proc-isolated" FAIL "$out" ;;
   esac
+
+  # The user namespace limit and nested user namespaces, as seen from inside srt.
+  out="$(capture "${S[@]}" cat /proc/sys/user/max_user_namespaces 2>&1)"; rc=$?
+  out="$(printf '%s' "$out" | first_line)"
+  if [ $rc -eq 126 ] || [ $rc -eq 127 ]; then
+    emit "srt-$m-userns-limit" SKIP "cannot read it (rc=$rc): $out"
+  elif [ $rc -eq 0 ] && [ "$out" = 0 ]; then emit "srt-$m-userns-limit" PASS "max_user_namespaces=$out"
+  else emit "srt-$m-userns-limit" FAIL "max_user_namespaces=${out:-unreadable rc=$rc}"; fi
+
+  out="$(capture "${S[@]}" unshare --user --map-root-user true 2>&1)"; rc=$?
+  out="$(printf '%s' "$out" | first_line)"
+  if [ $rc -eq 0 ]; then emit "srt-$m-nested-userns" FAIL "succeeded"
+  elif [ $rc -eq 126 ] || [ $rc -eq 127 ]; then emit "srt-$m-nested-userns" SKIP "unshare unusable (rc=$rc): $out"
+  else emit "srt-$m-nested-userns" PASS "${out:-rc=$rc}"; fi
+
+  out="$(capture "${S[@]}" sh -c 'echo "$(grep -E "^(CapEff|NoNewPrivs|Seccomp):" /proc/self/status | tr -s "\t " " " | tr "\n" " ")label=$(cat /proc/self/attr/current 2>&1)"' 2>&1)"
+  info "srt-$m status: $(printf '%s' "$out" | first_line)"
+
+  harness_tests "$m"
 }
 
 for m in strict weak strict-nohelper weak-nohelper; do
@@ -193,8 +383,11 @@ for m in strict weak strict-nohelper weak-nohelper; do
     srt_tests "$m"
   else
     for t in run unix-blocked net-allowed net-denied net-noproxy net-apiserver fs-write-allowed \
-      fs-write-outside fs-write-denied fs-read-denied proc-isolated; do
+      fs-write-outside fs-write-denied fs-read-denied proc-isolated userns-limit nested-userns; do
       emit "srt-$m-$t" SKIP "srt not installed"
+    done
+    for t in claude-version opencode-version claude-acp-init opencode-acp-init fs-write; do
+      emit "srt-$m-harness-$t" SKIP "srt not installed"
     done
   fi
 done
