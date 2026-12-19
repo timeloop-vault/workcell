@@ -1,6 +1,6 @@
 # 0013. Harness permission policy: the engine decides, by tool kind
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context

@@ -1,6 +1,6 @@
 # 0009. MCP proxy, model proxy and egress: reuse agentgateway
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-17
 - Amended: 2026-12-19 (Spike C findings)
 

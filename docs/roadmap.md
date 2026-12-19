@@ -20,7 +20,7 @@ Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed
   [ADR-0010](adr/0010-drive-harnesses-over-acp.md), Accepted.
 - Spike C, `spikes/secret-proxies/`: validate agentgateway as MCP proxy, model proxy and edge
   egress. Result: an amendment of
-  [ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Proposed.
+  [ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted.
 - Spike D, `spikes/subscription-auth/`: subscription auth for Claude Code. Result:
   [ADR-0011](adr/0011-claude-subscription-auth.md), Accepted.
 
@@ -29,7 +29,6 @@ Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed
 - Investigate narrowing the seccomp profile: it allows eight extra syscalls to every process in
   the container (see ADR-0012).
 - Test what ADR-0012 leaves untested: arm64, SELinux hosts, a model round trip in a harness.
-- The project owner decides on the amended ADR-0009.
 - Work through the open questions in [`architecture.md`](architecture.md).
 
 ## Then: first end-to-end prototype

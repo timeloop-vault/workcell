@@ -27,10 +27,9 @@ to them over ACP on stdio ([ADR-0010](adr/0010-drive-harnesses-over-acp.md),
 [ADR-0005](adr/0005-concurrency-is-the-workflows-concern.md)). Workflows are YAML, a subset of
 Serverless Workflow ([ADR-0008](adr/0008-workflow-format-serverless-workflow-subset.md)). An agent
 step is the custom call `agent-session:<version>@default`; a session lives inside one task, and a
-later step can continue it. Proposed: the engine is the single decision point for harness
-permission requests and answers each one from the step's policy
-([ADR-0013](adr/0013-harness-permission-policy.md), Proposed). Planned
-crate: [`crates/workcell-engine`](../crates/workcell-engine).
+later step can continue it. The engine is the single decision point for harness permission requests
+and answers each one from the step's policy ([ADR-0013](adr/0013-harness-permission-policy.md),
+Accepted). Planned crate: [`crates/workcell-engine`](../crates/workcell-engine).
 
 **Sandboxed harness.** A sandbox runtime (Anthropic sandbox-runtime, which uses bubblewrap on
 Linux) wrapping a coding agent such as opencode or Claude Code through its ACP adapter. The
@@ -40,15 +39,14 @@ harness holds no secrets and has no direct path out of the pod
 now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted).
 
 **MCP proxy.** The harness reaches MCP servers only through this proxy. It receives secret
-references, adds the real credentials on the way out, and forwards the call. Proposed: agentgateway
+references, adds the real credentials on the way out, and forwards the call. It is agentgateway
 as a separate process in the same container (not a sidecar container), run under a mandatory
-hardening baseline ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Proposed).
+hardening baseline ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted).
 Per-tool MCP rules would be enforced here, not in the engine
-([ADR-0013](adr/0013-harness-permission-policy.md), Proposed).
+([ADR-0013](adr/0013-harness-permission-policy.md), Accepted).
 
-**Model proxy.** Same idea for model APIs, including streamed (SSE) responses. Proposed:
-agentgateway as a separate process
-([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Proposed)
+**Model proxy.** Same idea for model APIs, including streamed (SSE) responses. It is agentgateway
+as a separate process ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted)
 ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). For Claude subscription auth, the model proxy
 holds the token and attaches it as a bearer header; the sandbox holds only a placeholder. This is
 a normal supported mode ([ADR-0011](adr/0011-claude-subscription-auth.md)). A credential inside
@@ -56,18 +54,17 @@ the sandbox would need its own ADR amending ADR-0003.
 
 **Controlled egress.** The route out for the harness's own HTTPS traffic. It allows CONNECT to
 listed hosts and refuses the rest, and it holds no secret. The two proxies call the upstreams
-directly, with secrets injected. Proposed: agentgateway as a separate process
-([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Proposed). Egress has two
-layers: the sandbox runtime enforces an allowlist inside the sandbox, and agentgateway would
-enforce an allowlist at the container edge (proposed, ADR-0009). Known gaps: the egress is
-CONNECT-only, and it is open which agentgateway artifact goes into the image (its release binary
-is static musl, upstream's container image is glibc-based) and whether the musl binary behaves the
-same there.
+directly, with secrets injected. It is agentgateway as a separate process
+([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Egress has two
+layers: the sandbox runtime enforces an allowlist inside the sandbox, and agentgateway enforces
+an allowlist at the container edge (ADR-0009). Known gaps: the egress is CONNECT-only, and it is
+open which agentgateway artifact goes into the image (its release binary is static musl, upstream's
+container image is glibc-based) and whether the musl binary behaves the same there.
 
 **Generator.** Turns the generic config into the files a specific harness needs, plus the engine
-config ([ADR-0004](adr/0004-generic-config-and-generator.md)). Proposed: it writes the same
+config ([ADR-0004](adr/0004-generic-config-and-generator.md)). It writes the same
 ask-for-everything permission config for every harness and carries the agents' permission ceilings
-to the engine config ([ADR-0013](adr/0013-harness-permission-policy.md), Proposed). Planned crate:
+to the engine config ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). Planned crate:
 [`crates/workcell-config`](../crates/workcell-config).
 
 Everything above except the external clients and upstreams lives in one container
@@ -86,7 +83,7 @@ flowchart LR
         subgraph SBX["srt sandbox: strict mode (target), weak mode (fallback), AppArmor (ADR-0012)"]
             HARN["Harness: coding agent, placeholder token only"]
         end
-        subgraph AGW["agentgateway (proposed, ADR-0009), hardening baseline"]
+        subgraph AGW["agentgateway (ADR-0009), hardening baseline"]
             MCPP["MCP proxy"]
             MODP["Model proxy: holds subscription token"]
             EGR["Controlled egress: HTTPS CONNECT only, holds no secret"]
@@ -125,7 +122,7 @@ through the allowlisting egress.*
    allowlist inside the sandbox, to the edge egress.
 9. The egress lets the connection through only if the host is on the allowlist, on port 443, and
    only as HTTPS CONNECT. It holds no secret. agentgateway runs under a hardening baseline
-   ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Proposed). The upstreams
+   ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). The upstreams
    (model APIs, MCP servers) are outside the pod.
 
 The harness's only routes out are the ACP link to the engine, the two proxies, and HTTPS through
@@ -190,7 +187,7 @@ do.*
 
 1. Every tool call makes the harness send a permission request over ACP to the engine, which runs
    outside the sandbox. The harness config asks for everything, and it is the same for every
-   workflow and step ([ADR-0013](adr/0013-harness-permission-policy.md), Proposed).
+   workflow and step ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted).
 2. The engine looks up the effective policy by ACP tool-call kind (read, search, edit, delete,
    move, execute, fetch, think, other). Unlisted kinds are denied.
 3. The policy is the agent definition's ceiling, narrowed by the step. A step may only narrow it,
@@ -209,7 +206,7 @@ do.*
     MCP calls by the MCP proxy, which is where per-tool MCP rules would be enforced.
 
 Renders: "Workflow engine", "Generator" and "Security model in brief" in this document
-([ADR-0013](adr/0013-harness-permission-policy.md), Proposed). Non-normative: the text is
+([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). Non-normative: the text is
 authoritative.
 
 ## Security model in brief
@@ -225,17 +222,16 @@ authoritative.
   - The proxy layer: holds secret values and injects them on egress.
   - The control plane and workflow engine: allowed to hold secrets, but the goal is that they
     carry references only. How far we get is still open; see the open questions.
-- Egress is an allowlist, to be enforced twice: by the sandbox runtime inside the sandbox, and, if
-  proposed ADR-0009 is accepted, by agentgateway at the container edge. The harness's own
-  HTTPS traffic leaves the pod only through the controlled egress to listed hosts.
+- Egress is an allowlist, enforced twice: by the sandbox runtime inside the sandbox, and by
+  agentgateway at the container edge (ADR-0009). The harness's own HTTPS traffic leaves the pod
+  only through the controlled egress to listed hosts.
 - The sandbox privileges inside a pod are decided in
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md). The agentgateway hardening baseline is
-  mandatory once ADR-0009 is accepted
-  ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)). Not yet decided: how
-  references are expressed and resolved, and how the allowlist is configured and audited. Threat
-  modelling and logging are not yet written down.
-- The sandbox stays the security boundary. The proposed permission policy
-  ([ADR-0013](adr/0013-harness-permission-policy.md), Proposed) is a least-privilege and audit
+  mandatory ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)). Not yet decided:
+  how references are expressed and resolved, and how the allowlist is configured and audited.
+  Threat modelling and logging are not yet written down.
+- The sandbox stays the security boundary. The permission policy
+  ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted) is a least-privilege and audit
   layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
   human a say. It must never be relied on to contain a compromised or misbehaving harness, to limit
   paths or hosts, to protect secrets, or to limit what an allowed shell command does.
@@ -256,13 +252,13 @@ an ADR.
   through the model proxy. See [ADR-0011](adr/0011-claude-subscription-auth.md).
 - **Spike E, permission policy** (`spikes/permission-policy/`): with an ask-for-everything config,
   the engine can decide harness tool calls over ACP. See
-  [ADR-0013](adr/0013-harness-permission-policy.md) (Proposed).
+  [ADR-0013](adr/0013-harness-permission-policy.md) (Accepted).
 
 ## Open questions
 
 Answered by the spikes: sandbox in a pod and whether Node stays (ADR-0012), driving harnesses
 (ADR-0010), proxy fit and hardening (ADR-0009), subscription auth (ADR-0011), harness permission
-policy (ADR-0013, proposed).
+policy (ADR-0013).
 
 - **MCP rules per agent and step.** Per-tool MCP rules would be enforced at the MCP proxy. How the
   proxy learns the rules for each agent and each step is open.
@@ -278,7 +274,7 @@ policy (ADR-0013, proposed).
   component generates and holds it, and where it is stored.
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
   and which do not (MCP config differs across harnesses)? Permissions now have a generic form
-  ([ADR-0013](adr/0013-harness-permission-policy.md), Proposed). How does the generator map the
+  ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). How does the generator map the
   rest of the generic config to each harness?
 
 ## Placeholders
