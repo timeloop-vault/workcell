@@ -12,6 +12,9 @@ use thiserror::Error;
 /// The schema version this build writes and accepts.
 const SCHEMA_VERSION: i64 = 1;
 
+/// How long a statement waits for a lock held by another connection.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 const SCHEMA: &str = "
 CREATE TABLE events (
     seq       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -198,8 +201,16 @@ pub struct EventLog {
 
 impl EventLog {
     /// Open the log at `path`, creating the file and schema when the database is fresh.
+    ///
+    /// The connection uses the write-ahead log, full synchronous writes and a busy timeout of
+    /// five seconds, so status reads can run while a run writes. If the file system cannot do
+    /// WAL, SQLite keeps its own journal mode and the other settings still apply.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, EventLogError> {
-        Self::init(Connection::open(path)?)
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        Self::init(conn)
     }
 
     /// Open a log that lives only in memory.
@@ -269,6 +280,26 @@ impl EventLog {
         )?;
         u64::try_from(conn.last_insert_rowid())
             .map_err(|_| EventLogError::OutOfRange { column: "seq" })
+    }
+
+    /// The ids of all runs in the log, ordered by their first event.
+    pub fn run_ids(&self) -> Result<Vec<String>, EventLogError> {
+        let conn = self.lock()?;
+        let mut stmt =
+            conn.prepare("SELECT run_id FROM events GROUP BY run_id ORDER BY MIN(seq)")?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Whether the log holds any event of `run_id`.
+    pub fn run_exists(&self, run_id: &str) -> Result<bool, EventLogError> {
+        let conn = self.lock()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE run_id = ?1)",
+            [run_id],
+            |row| row.get(0),
+        )?)
     }
 
     /// All events of one run, in `seq` order.
@@ -539,5 +570,92 @@ mod tests {
         let other = log.clone();
         other.append(run_event("a", EventKind::RunStarted)).unwrap();
         assert_eq!(log.events("a").unwrap().len(), 1);
+    }
+
+    /// A database path that is removed, with its WAL side files, on drop.
+    struct TempFile(std::path::PathBuf);
+
+    impl TempFile {
+        fn new(test: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "workcell-event-log-{test}-{}.sqlite3",
+                std::process::id()
+            ));
+            let file = Self(path);
+            file.remove();
+            file
+        }
+
+        fn remove(&self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = self.0.clone().into_os_string();
+                name.push(suffix);
+                let _ = std::fs::remove_file(name);
+            }
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            self.remove();
+        }
+    }
+
+    fn pragma<T: rusqlite::types::FromSql>(log: &EventLog, name: &str) -> T {
+        log.conn
+            .lock()
+            .unwrap()
+            .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn file_log_uses_wal_full_sync_and_a_busy_timeout() {
+        let file = TempFile::new("pragmas");
+        let log = EventLog::open(&file.0).unwrap();
+        assert_eq!(pragma::<String>(&log, "journal_mode"), "wal");
+        assert_eq!(pragma::<i64>(&log, "synchronous"), 2);
+        assert_eq!(pragma::<i64>(&log, "busy_timeout"), 5000);
+        log.append(run_event("a", EventKind::RunStarted)).unwrap();
+        drop(log);
+
+        // Reopening a log that is already in WAL mode works and keeps the data.
+        let log = EventLog::open(&file.0).unwrap();
+        assert_eq!(pragma::<String>(&log, "journal_mode"), "wal");
+        assert_eq!(log.events("a").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn in_memory_log_still_opens_and_works() {
+        let log = EventLog::open_in_memory().unwrap();
+        log.append(run_event("a", EventKind::RunStarted)).unwrap();
+        assert!(log.run_exists("a").unwrap());
+    }
+
+    #[test]
+    fn run_ids_are_ordered_by_first_event() {
+        let log = EventLog::open_in_memory().unwrap();
+        assert!(log.run_ids().unwrap().is_empty());
+        log.append(run_event("second", EventKind::RunStarted))
+            .unwrap();
+        log.append(run_event("first", EventKind::RunStarted))
+            .unwrap();
+        log.append(run_event("second", EventKind::RunCompleted))
+            .unwrap();
+        log.append(run_event("third", EventKind::RunStarted))
+            .unwrap();
+        log.append(run_event("first", EventKind::RunFailed))
+            .unwrap();
+        assert_eq!(log.run_ids().unwrap(), ["second", "first", "third"]);
+    }
+
+    #[test]
+    fn run_exists_is_true_only_for_runs_with_events() {
+        let log = EventLog::open_in_memory().unwrap();
+        assert!(!log.run_exists("a").unwrap());
+        log.append(run_event("a", EventKind::RunStarted)).unwrap();
+        assert!(log.run_exists("a").unwrap());
+        assert!(!log.run_exists("b").unwrap());
+        assert!(!log.run_exists("").unwrap());
     }
 }

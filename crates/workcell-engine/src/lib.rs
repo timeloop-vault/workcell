@@ -17,6 +17,8 @@ pub mod executor;
 pub mod model;
 mod parse;
 pub mod policy;
+pub mod registry;
+pub mod status;
 
 pub use config::{
     AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, HarnessEnvironment,
@@ -35,3 +37,5 @@ pub use model::{
 };
 pub use parse::parse_workflow;
 pub use policy::{Decision, PolicyError, SetBy, check_narrowing, effective};
+pub use registry::{ResumeFailure, ResumeReport, RunRegistry, StartError};
+pub use status::{RunFailure, RunPhase, RunStatus, StepPhase, StepStatus};

@@ -88,6 +88,11 @@ pub enum EngineError {
 
 /// The thin engine interface of ADR-0007.
 pub trait Engine: Send + Sync {
+    /// The checks `run` makes before it writes anything: constructs the engine cannot execute and
+    /// workflows the step executor rejects. Writes nothing. [`Engine::run`] calls it first, so a
+    /// caller can use it to refuse a workflow before it admits a run.
+    fn preflight(&self, workflow: &Workflow) -> Result<(), EngineError>;
+
     /// Drive the run until it reaches an outcome. Calling again with the same `run_id` resumes
     /// the run: completed steps are not run again.
     fn run(
@@ -103,8 +108,8 @@ pub trait Engine: Send + Sync {
 /// It executes agent steps and nested `do` lists. Every other construct is rejected with
 /// [`EngineError::NotExecutableYet`] before anything is written.
 ///
-/// There is no guard against two concurrent `run` calls for the same run id. The caller must not
-/// make them.
+/// There is no guard against two concurrent `run` calls for the same run id here. The caller must
+/// not make them; [`crate::RunRegistry`] is the guard for the control plane.
 #[derive(Debug)]
 pub struct LocalEngine<X> {
     log: EventLog,
@@ -138,16 +143,20 @@ impl<X: StepExecutor> LocalEngine<X> {
 }
 
 impl<X: StepExecutor> Engine for LocalEngine<X> {
+    fn preflight(&self, workflow: &Workflow) -> Result<(), EngineError> {
+        validate(&workflow.tasks, "/do")?;
+        self.executor
+            .validate(workflow)
+            .map_err(EngineError::ExecutorRejected)
+    }
+
     async fn run(
         &self,
         run_id: &str,
         workflow: &Workflow,
         input: Value,
     ) -> Result<RunOutcome, EngineError> {
-        validate(&workflow.tasks, "/do")?;
-        self.executor
-            .validate(workflow)
-            .map_err(EngineError::ExecutorRejected)?;
+        self.preflight(workflow)?;
         let mut steps = Vec::new();
         plan(&workflow.tasks, "/do", &mut steps);
 
@@ -301,17 +310,55 @@ fn step_event(run_id: &str, path: &str, attempt: u32, kind: EventKind, payload: 
     }
 }
 
-/// What the engine derives from a run's events.
+/// What is derived from a run's events. The engine resumes from it and the status view reports it.
 #[derive(Default)]
-struct RunState {
+pub(crate) struct RunState {
     /// The stored workflow and input, once `run_started` is logged.
-    started: Option<(Value, Value)>,
+    pub(crate) started: Option<(Value, Value)>,
     /// The recorded output when the last run-level event is `run_completed`.
-    finished: Option<Value>,
+    pub(crate) finished: Option<Value>,
     /// Output of each completed step, by step path.
-    completed: BTreeMap<String, Value>,
+    pub(crate) completed: BTreeMap<String, Value>,
     /// Number of `step_started` events per step path.
-    attempts: BTreeMap<String, u32>,
+    pub(crate) attempts: BTreeMap<String, u32>,
+    /// The workflow name stored in `run_started`, when there is one.
+    pub(crate) workflow_name: Option<String>,
+    /// When `run_started` was logged.
+    pub(crate) started_at: Option<String>,
+    /// When the last run-level event was logged, if it is `run_completed` or `run_failed`.
+    pub(crate) ended_at: Option<String>,
+    /// The step path (if any) and message of the last run-level event when it is `run_failed`.
+    /// A later `step_started` (a re-run) clears it.
+    pub(crate) failure: Option<(Option<String>, String)>,
+    /// Every step seen, in order of first appearance.
+    pub(crate) steps: Vec<StepTrace>,
+}
+
+/// What the events say about one step.
+pub(crate) struct StepTrace {
+    pub(crate) path: String,
+    /// State after the latest step event.
+    pub(crate) phase: StepOutcome,
+    pub(crate) attempts: u32,
+    /// The message of the latest `step_failed`, kept while the step is failed.
+    pub(crate) error: Option<String>,
+}
+
+/// The latest step event for a step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepOutcome {
+    Started,
+    Completed,
+    Failed,
+}
+
+fn message_of(event: &Event) -> String {
+    event
+        .payload
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn field(event: &Event, name: &'static str) -> Result<Value, EngineError> {
@@ -326,16 +373,37 @@ fn field(event: &Event, name: &'static str) -> Result<Value, EngineError> {
         })
 }
 
-fn fold(events: &[Event]) -> Result<RunState, EngineError> {
+pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
     let mut state = RunState::default();
     for event in events {
         match event.kind {
             EventKind::RunStarted => {
-                state.started = Some((field(event, "workflow")?, field(event, "input")?));
+                let workflow = field(event, "workflow")?;
+                state.workflow_name = workflow
+                    .pointer("/document/name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                state.started = Some((workflow, field(event, "input")?));
+                state.started_at = Some(event.at.clone());
                 state.finished = None;
+                state.failure = None;
+                state.ended_at = None;
             }
-            EventKind::RunCompleted => state.finished = Some(field(event, "output")?),
-            EventKind::RunFailed => state.finished = None,
+            EventKind::RunCompleted => {
+                state.finished = Some(field(event, "output")?);
+                state.failure = None;
+                state.ended_at = Some(event.at.clone());
+            }
+            EventKind::RunFailed => {
+                state.finished = None;
+                let step_path = event
+                    .payload
+                    .get("step_path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                state.failure = Some((step_path, message_of(event)));
+                state.ended_at = Some(event.at.clone());
+            }
             EventKind::StepStarted | EventKind::StepCompleted | EventKind::StepFailed => {
                 // The log refuses step events without a path, so a missing one means a foreign
                 // writer; treat it as corrupt rather than guess.
@@ -344,12 +412,38 @@ fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                     kind: event.kind,
                     field: "step_path",
                 })?;
+                let index = match state.steps.iter().position(|s| s.path == path) {
+                    Some(index) => index,
+                    None => {
+                        state.steps.push(StepTrace {
+                            path: path.clone(),
+                            phase: StepOutcome::Started,
+                            attempts: 0,
+                            error: None,
+                        });
+                        state.steps.len() - 1
+                    }
+                };
+                let trace = &mut state.steps[index];
                 match event.kind {
-                    EventKind::StepStarted => *state.attempts.entry(path).or_insert(0) += 1,
+                    EventKind::StepStarted => {
+                        trace.phase = StepOutcome::Started;
+                        trace.attempts += 1;
+                        trace.error = None;
+                        // A re-run after a failure has begun.
+                        state.failure = None;
+                        state.ended_at = None;
+                        *state.attempts.entry(path).or_insert(0) += 1;
+                    }
                     EventKind::StepCompleted => {
+                        trace.phase = StepOutcome::Completed;
+                        trace.error = None;
                         state.completed.insert(path, field(event, "output")?);
                     }
-                    _ => {}
+                    _ => {
+                        trace.phase = StepOutcome::Failed;
+                        trace.error = Some(message_of(event));
+                    }
                 }
             }
             // ACP activity is audit data; it does not change run or step state.

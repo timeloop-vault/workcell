@@ -28,7 +28,7 @@ tokio = { workspace = true, features = ["rt", "time"] }
 rustix.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
 
 # A scriptable ACP agent for the integration tests. Cargo builds it for `cargo test` and sets
 # `CARGO_BIN_EXE_fake-acp-agent` for the tests in `tests/`.
