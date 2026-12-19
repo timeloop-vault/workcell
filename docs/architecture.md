@@ -37,7 +37,7 @@ executes sequential `do` and agent steps through a pluggable `StepExecutor`. The
 executable yet.
 
 The ACP step executor `AcpExecutor` is built too
-([ADR-0015](adr/0015-acp-step-executor.md), Proposed). It starts a harness as a child process with
+([ADR-0015](adr/0015-acp-step-executor.md)). It starts a harness as a child process with
 a cleared environment, drives it over ACP on stdio and answers its permission requests from the
 policy. How it fits:
 
@@ -290,7 +290,7 @@ runs agent steps through a pluggable executor, and records everything in the eve
 5. The engine runs each agent step in order, through the `StepExecutor` trait. Tests also use a
    fake. A failed step ends the run as `Failed`; the caller gets an outcome, not an error.
 6. The real executor is the ACP driver of [ADR-0010](adr/0010-drive-harnesses-over-acp.md), built
-   as `AcpExecutor` ([ADR-0015](adr/0015-acp-step-executor.md), Proposed). Figure 5 shows it.
+   as `AcpExecutor` ([ADR-0015](adr/0015-acp-step-executor.md)). Figure 5 shows it.
 7. The engine appends `run_started`, `step_started`, `step_completed`, `step_failed`,
    `run_completed` and `run_failed` events, and writes the five ACP kinds that an executor emits
    through its step sink. State is derived by folding a run's events, with no state table. Calling
@@ -299,7 +299,7 @@ runs agent steps through a pluggable executor, and records everything in the eve
 
 Renders: "Workflow engine" in this document
 ([ADR-0014](adr/0014-workflow-engine-skeleton.md) and
-[ADR-0015](adr/0015-acp-step-executor.md), Proposed). Non-normative: the text is authoritative.
+[ADR-0015](adr/0015-acp-step-executor.md)). Non-normative: the text is authoritative.
 
 ## Figure 5: one ACP agent step
 
@@ -402,7 +402,7 @@ request is answered in its own task. Not shown: the executor never sends `sessio
 because the engine has no cancel API yet.
 
 Renders: "Workflow engine" and Figure 3 in this document
-([ADR-0015](adr/0015-acp-step-executor.md), Proposed). Non-normative: the text is authoritative.
+([ADR-0015](adr/0015-acp-step-executor.md)). Non-normative: the text is authoritative.
 
 ## Security model in brief
 

@@ -1,6 +1,6 @@
 # 0015. ACP step executor: event sink, agent table, approver seam, resume order
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context
