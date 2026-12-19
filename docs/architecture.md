@@ -81,7 +81,7 @@ policy. How it fits:
   passes the same text in `OPENCODE_CONFIG_CONTENT`. It builds the child's cleared environment from
   engine-owned variables and checked name rules, and wraps the harness in srt with a per-session
   settings file. It deletes the run's directory when the run completes, and only if the marker is
-  there. See [ADR-0017](adr/0017-harness-environment-contract.md) (Proposed).
+  there. See [ADR-0017](adr/0017-harness-environment-contract.md) (Accepted).
 
 It has been tested against a fake ACP agent. One live run exists: real Claude Code under real srt,
 with a stub model and no credentials, asked the engine before a tool call
@@ -98,7 +98,7 @@ now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted). The engine l
 `srt --settings <file> -- env TMPDIR=<session tmp> <harness command>`. It writes the settings
 file for each session, and the file names only that session's writable paths. The harness gets the engine-built session
 environment, with its home and scratch directories inside the session directory
-([ADR-0017](adr/0017-harness-environment-contract.md), Proposed).
+([ADR-0017](adr/0017-harness-environment-contract.md), Accepted).
 
 **MCP proxy.** The harness reaches MCP servers only through this proxy. It receives secret
 references, adds the real credentials on the way out, and forwards the call. It is agentgateway
@@ -143,7 +143,7 @@ pairs and the proxy host to the sandbox's allowed domains; for opencode it emits
 [ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). It writes a fixed output tree
 only, and its harness files are reference copies that nothing reads. The engine writes the Claude
 Code settings itself, into the session's Claude config directory
-([ADR-0017](adr/0017-harness-environment-contract.md), Proposed). The generator writes no proxy
+([ADR-0017](adr/0017-harness-environment-contract.md), Accepted). The generator writes no proxy
 config yet. The `workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand
 runs it. Crate:
 [`crates/workcell-config`](../crates/workcell-config), which depends on `workcell-engine` for the
@@ -276,7 +276,7 @@ harness files in the tree are reference copies.*
    ([ADR-0017](adr/0017-harness-environment-contract.md)).
 9. For a Claude Code agent the engine writes the same settings text into `.claude/settings.json`
    under the session home, which it sets as the Claude config directory, at every session start
-   ([ADR-0017](adr/0017-harness-environment-contract.md), Proposed). It never writes into the
+   ([ADR-0017](adr/0017-harness-environment-contract.md), Accepted). It never writes into the
    step's working directory. The live run under srt confirmed that Claude Code reads it there and
    asks the engine; with the file removed it did not ask. A repo's own `.claude/settings.json` in
    the working directory did not override it.
@@ -625,7 +625,7 @@ Renders: Figure 5 and the harness environment contract
   not a model or service secret. The name list can miss a name, so the sandbox and the proxies
   stay the boundary. Real harness auth goes through the proxies, not the environment
   ([ADR-0015](adr/0015-acp-step-executor.md),
-  [ADR-0017](adr/0017-harness-environment-contract.md), Proposed).
+  [ADR-0017](adr/0017-harness-environment-contract.md), Accepted).
 - The engine wraps the harness in srt with a settings file it writes for each session. srt lets a
   harness read anywhere outside the paths listed as unreadable, so other sessions' directories
   and generated config are readable and must never hold a secret. This is a recorded limit: one

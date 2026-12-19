@@ -1,6 +1,6 @@
 # 0017. Harness environment contract: session directory, settings placement, srt launch, environment rules
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context
