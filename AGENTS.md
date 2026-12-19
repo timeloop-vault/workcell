@@ -8,8 +8,8 @@ you start.
 Workcell is a general-purpose, self-contained unit that takes a task and works through it with a
 designable workflow and agent definitions, inside one container, with security built in. It is
 early design with a first implementation: a Rust workspace with a workflow engine, an ACP step
-executor and a config generator, plus an ADR log and an architecture doc. The control plane,
-proxies and harness environment are not built yet.
+executor, a config generator and a harness environment (srt launch, session directories), plus an
+ADR log and an architecture doc. The control plane and the proxies are not built yet.
 
 - Architecture: [docs/architecture.md](docs/architecture.md)
 - Decisions: [docs/adr/README.md](docs/adr/README.md)
@@ -24,14 +24,16 @@ README.md
 Cargo.toml                workspace root (edition 2024, resolver 3)
 rustfmt.toml  justfile  .gitignore
 crates/workcell/          binary crate `workcell` (`generate` only; will host the control plane)
-crates/workcell-engine/   lib: workflow engine, ACP step executor, engine config loader
-crates/workcell-config/   lib: generic config loader + generator
+crates/workcell-engine/   lib: workflow engine, SQLite event log, permission policy, ACP step
+                          executor, harness environment (session dirs, srt launch), engine config
+                          loader
+crates/workcell-config/   lib: generic config loader, validation and generator
 docs/architecture.md      components, data flows, Mermaid diagram, open questions, spikes
 docs/roadmap.md
 docs/adr/README.md        index + how to add an ADR
 docs/adr/template.md
 docs/adr/NNNN-title.md
-spikes/<name>/            throwaway; each ends with a proposed ADR
+spikes/<name>/            throwaway; each ends with a proposed ADR (five done, see Spikes)
 ```
 
 ## Build, test, lint
@@ -93,13 +95,18 @@ Spikes answer open questions. They are throwaway code.
 - `crates/` never imports code from `spikes/`.
 - Each spike ends with a proposed ADR that records what it found.
 
-Planned spikes:
+Completed spikes:
 
-- `spikes/sandbox-in-pod/`: can the sandbox runtime run inside a kind/k8s pod, and with what
-  privileges.
-- `spikes/acp-drive/`: the Rust engine driving opencode and Claude Code over stdio ACP.
-- `spikes/secret-proxies/`: validate ADR-0009 (agentgateway as MCP proxy, model proxy and edge
-  egress); fallback is our own small Rust proxy.
+- `spikes/sandbox-in-pod/`: the sandbox runtime inside a kind/k8s pod.
+  [ADR-0012](docs/adr/0012-sandbox-runtime-in-the-pod.md).
+- `spikes/acp-drive/`: a Rust engine driving opencode and Claude Code over stdio ACP.
+  [ADR-0010](docs/adr/0010-drive-harnesses-over-acp.md).
+- `spikes/secret-proxies/`: agentgateway as MCP proxy, model proxy and edge egress. Amendment of
+  [ADR-0009](docs/adr/0009-reuse-agentgateway-for-proxies-and-egress.md).
+- `spikes/subscription-auth/`: subscription auth for Claude Code.
+  [ADR-0011](docs/adr/0011-claude-subscription-auth.md).
+- `spikes/permission-policy/`: a generic permission policy answering ACP permission requests.
+  [ADR-0013](docs/adr/0013-harness-permission-policy.md).
 
 ## Docs and diagrams
 

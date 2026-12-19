@@ -3,36 +3,62 @@
 The order of work, not a schedule. There are no dates. Decisions live in [`adr/`](adr/README.md);
 the design is in [`architecture.md`](architecture.md).
 
-## Now: foundation
+## Done
 
-- Repository guidelines (`AGENTS.md`) and the Rust workspace skeleton with placeholder crates.
-- ADR-0001 to ADR-0014 for the decisions made so far (see the [index](adr/README.md)).
-- Architecture and roadmap documents.
+- Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
+  roadmap documents.
+- ADR-0001 to ADR-0017 (see the [index](adr/README.md)). All are Accepted except ADR-0014,
+  which is still Proposed.
+- Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
+  - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
+    [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
+    profile narrowed to the resolved default plus five syscalls.
+  - B, `spikes/acp-drive/`: drive opencode and Claude Code over ACP from Rust. Result:
+    [ADR-0010](adr/0010-drive-harnesses-over-acp.md).
+  - C, `spikes/secret-proxies/`: agentgateway as MCP proxy, model proxy and edge egress. Result:
+    an amendment of [ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md).
+  - D, `spikes/subscription-auth/`: subscription auth for Claude Code. Result:
+    [ADR-0011](adr/0011-claude-subscription-auth.md).
+  - E, `spikes/permission-policy/`: a generic permission policy for ACP requests. Result:
+    [ADR-0013](adr/0013-harness-permission-policy.md).
+- First implementation slices:
+  - Engine skeleton: [ADR-0014](adr/0014-workflow-engine-skeleton.md).
+  - ACP step executor: [ADR-0015](adr/0015-acp-step-executor.md).
+  - Config generator and `workcell generate`:
+    [ADR-0016](adr/0016-workcell-config-and-generator.md).
+  - Harness environment (session directories, Claude Code settings placement, srt launch,
+    run-end clean-up): [ADR-0017](adr/0017-harness-environment-contract.md).
 
-## Done: four spikes
+## Now: proxy slice (in progress)
 
-Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
-
-- Spike A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
-  [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted (tight AppArmor profile
-  written and tested). The seccomp profile was narrowed to the resolved default plus five
-  syscalls, see ADR-0012.
-- Spike B, `spikes/acp-drive/`: drive opencode and Claude Code over ACP from Rust. Result:
-  [ADR-0010](adr/0010-drive-harnesses-over-acp.md), Accepted.
-- Spike C, `spikes/secret-proxies/`: validate agentgateway as MCP proxy, model proxy and edge
-  egress. Result: an amendment of
-  [ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted.
-- Spike D, `spikes/subscription-auth/`: subscription auth for Claude Code. Result:
-  [ADR-0011](adr/0011-claude-subscription-auth.md), Accepted.
-
-## Built on the branch: first implementation slices
-
-- The generator, first version
-  ([ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted): config model, validation,
-  harness permission files, engine config, and the `workcell generate` subcommand.
+- The model proxy cannot be reached through srt's proxy when it runs in the same container. This
+  is measured. Solve it first. It touches ADR-0001 and ADR-0009
+  ([ADR-0017](adr/0017-harness-environment-contract.md), known gaps).
+- agentgateway config generation, and a consumer for the named secrets in the generator
+  ([ADR-0016](adr/0016-workcell-config-and-generator.md)).
+- Secret injection on the way out, so the sandbox never sees a secret.
 
 ## Next
 
+- Control plane: a REST call starts a run, with the engine config loader wired in.
+- Open items from the engine slices:
+  - Cancel API and `session/cancel`
+    ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
+    [ADR-0015](adr/0015-acp-step-executor.md),
+    [ADR-0017](adr/0017-harness-environment-contract.md)).
+  - Approval API and the `Waiting` outcome
+    ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
+    [ADR-0015](adr/0015-acp-step-executor.md)).
+  - The `session` step field: what it means
+    ([ADR-0015](adr/0015-acp-step-executor.md)).
+  - A time limit for ACP `initialize` ([ADR-0017](adr/0017-harness-environment-contract.md)).
+  - Clean-up of failed sessions' directories
+    ([ADR-0017](adr/0017-harness-environment-contract.md)).
+  - opencode 2.x under srt ([ADR-0017](adr/0017-harness-environment-contract.md)).
+  - Data flow between steps and the expression language
+    ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
+  - A guard against concurrent runs of one run id
+    ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
 - Test what ADR-0012 leaves untested: arm64, SELinux hosts, a model round trip in a harness, and a
   comparison against containerd's own default profile.
 - Tighten the seccomp profile further: argument filters for the `clone` and `unshare` flags, or a
@@ -56,10 +82,7 @@ One path through the whole design. It must show:
 
 - A2A and MCP on the control plane, beyond the first REST call.
 - Generator follow-ups (see ADR-0016):
-  - Place the Claude Code settings file in each session directory (harness-environment slice).
-  - agentgateway config for the proxies, and a consumer for the named secrets.
   - Instruction files and skills, MCP servers and model choice in the config.
-  - Wire the engine config loader into the control plane.
 - A visual editor as a view over the workflow YAML.
 - An outer orchestrator that starts Workcells.
 - Dockerfile and Kubernetes manifests, shaped by the spike results.
