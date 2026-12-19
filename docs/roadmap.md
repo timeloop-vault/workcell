@@ -6,20 +6,29 @@ the design is in [`architecture.md`](architecture.md).
 ## Now: foundation
 
 - Repository guidelines (`AGENTS.md`) and the Rust workspace skeleton with placeholder crates.
-- ADRs 0001 to 0008 for the decisions made so far.
-- Architecture and roadmap documents (this change).
+- ADR-0001 to ADR-0012 for the decisions made so far (see the [index](adr/README.md)).
+- Architecture and roadmap documents.
 
-## Next: three spikes
+## Done: four spikes
 
-The spikes are independent and can run in parallel. Each lives in `spikes/<name>/` as throwaway
-code and ends with a proposed ADR.
+Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
 
-- Spike A, `spikes/sandbox-in-pod/`: run the sandbox runtime inside a pod, find the needed
-  privileges, and decide whether Node stays in the image.
-- Spike B, `spikes/acp-drive/`: drive opencode and Claude Code over ACP from Rust.
-- Spike C, `spikes/secret-proxies/`: validate
-  [ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md) (agentgateway as MCP proxy,
-  model proxy and edge egress). The fallback is our own small Rust proxy.
+- Spike A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
+  [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Proposed. It is accepted once a tight
+  AppArmor profile is written and tested.
+- Spike B, `spikes/acp-drive/`: drive opencode and Claude Code over ACP from Rust. Result:
+  [ADR-0010](adr/0010-drive-harnesses-over-acp.md), Accepted.
+- Spike C, `spikes/secret-proxies/`: validate agentgateway as MCP proxy, model proxy and edge
+  egress. Result: an amendment of
+  [ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Proposed.
+- Spike D, `spikes/subscription-auth/`: subscription auth for Claude Code. Result:
+  [ADR-0011](adr/0011-claude-subscription-auth.md), Accepted.
+
+## Next
+
+- Write and test the AppArmor profile so ADR-0012 can be accepted.
+- The project owner decides on the amended ADR-0009.
+- Work through the open questions in [`architecture.md`](architecture.md).
 
 ## Then: first end-to-end prototype
 

@@ -26,6 +26,9 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0007 | [Build our own minimal workflow engine](0007-own-minimal-workflow-engine.md) | Accepted | 2026-12-17 |
 | 0008 | [Workflow format: YAML subset of Serverless Workflow](0008-workflow-format-serverless-workflow-subset.md) | Accepted | 2026-12-17 |
 | 0009 | [MCP proxy, model proxy and egress: reuse agentgateway](0009-reuse-agentgateway-for-proxies-and-egress.md) | Proposed | 2026-12-17 |
+| 0010 | [Drive harnesses over ACP; an agent step is a custom call task](0010-drive-harnesses-over-acp.md) | Accepted | 2026-12-18 |
+| 0011 | [Claude subscription auth: proxy-held token first, in-sandbox credential by exception](0011-claude-subscription-auth.md) | Accepted | 2026-12-18 |
+| 0012 | [Sandbox runtime in the pod: srt with custom seccomp and AppArmor profiles](0012-sandbox-runtime-in-the-pod.md) | Proposed | 2026-12-18 |
 
 ## Status vocabulary
 
