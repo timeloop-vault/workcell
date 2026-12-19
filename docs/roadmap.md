@@ -25,6 +25,12 @@ Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed
 - Spike D, `spikes/subscription-auth/`: subscription auth for Claude Code. Result:
   [ADR-0011](adr/0011-claude-subscription-auth.md), Accepted.
 
+## Built on the branch: first implementation slices
+
+- The generator, first version
+  ([ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed): config model, validation,
+  harness permission files, engine config, and the `workcell generate` subcommand.
+
 ## Next
 
 - Test what ADR-0012 leaves untested: arm64, SELinux hosts, a model round trip in a harness, and a
@@ -49,7 +55,11 @@ One path through the whole design. It must show:
 ## Later, unscheduled
 
 - A2A and MCP on the control plane, beyond the first REST call.
-- The generator: generic config to harness-specific files and engine config.
+- Generator follow-ups (see ADR-0016):
+  - Place the Claude Code settings file in each session directory (harness-environment slice).
+  - agentgateway config for the proxies, and a consumer for the named secrets.
+  - Instruction files and skills, MCP servers and model choice in the config.
+  - Wire the engine config loader into the control plane.
 - A visual editor as a view over the workflow YAML.
 - An outer orchestrator that starts Workcells.
 - Dockerfile and Kubernetes manifests, shaped by the spike results.

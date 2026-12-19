@@ -7,7 +7,9 @@ you start.
 
 Workcell is a general-purpose, self-contained unit that takes a task and works through it with a
 designable workflow and agent definitions, inside one container, with security built in. It is
-early design: a Rust workspace skeleton, an ADR log and an architecture doc, no implementation yet.
+early design with a first implementation: a Rust workspace with a workflow engine, an ACP step
+executor and a config generator, plus an ADR log and an architecture doc. The control plane,
+proxies and harness environment are not built yet.
 
 - Architecture: [docs/architecture.md](docs/architecture.md)
 - Decisions: [docs/adr/README.md](docs/adr/README.md)
@@ -21,9 +23,9 @@ CLAUDE.md                 short; points to AGENTS.md
 README.md
 Cargo.toml                workspace root (edition 2024, resolver 3)
 rustfmt.toml  justfile  .gitignore
-crates/workcell/          binary crate `workcell` (will host the control plane)
-crates/workcell-engine/   lib: workflow engine (placeholder)
-crates/workcell-config/   lib: generic config + generator (placeholder)
+crates/workcell/          binary crate `workcell` (`generate` only; will host the control plane)
+crates/workcell-engine/   lib: workflow engine, ACP step executor, engine config loader
+crates/workcell-config/   lib: generic config loader + generator
 docs/architecture.md      components, data flows, Mermaid diagram, open questions, spikes
 docs/roadmap.md
 docs/adr/README.md        index + how to add an ADR

@@ -45,10 +45,14 @@ policy. How it fits:
   engine stays the only writer of the log. The executor may emit five ACP event kinds:
   `session_started`, `prompt_sent`, `permission_decided`, `tool_call_unasked` and `turn_ended`.
   Message text chunks and raw tool input are not logged, and environment values never are.
-- **Agents and validation.** The executor holds an agent table (name to harness and permission
-  ceiling) built in code, because the config crate does not exist yet. Before anything is logged,
-  the engine asks the executor to validate the workflow. It refuses an unknown agent, a step that
-  widens the ceiling, and a step that sets `session`.
+- **Agents and validation.** The executor holds an agent table (name to harness, launch data and
+  permission ceiling). The engine can load it from the engine config that the generator writes
+  ([ADR-0016](adr/0016-workcell-config-and-generator.md)). The loader is built and tested but not
+  yet wired into a running engine; the control plane will do that. ADR-0015 built the table in
+  code. Before anything is logged, the engine asks the executor to validate the workflow. It
+  refuses an unknown agent, a step that widens the ceiling, and a step that sets `session`.
+  Separately, at load, it refuses an engine config in which an opencode agent has no
+  `OPENCODE_CONFIG_CONTENT` that parses as a JSON object, because that opencode would not ask.
 - **Policy.** The effective action for a tool-call kind is the lower of the ceiling and the step
   entry. An unlisted kind, or a request with no kind, is denied.
 - **Approver.** `ask` goes to an `Approver` trait object under a timeout (300 s by default). With
@@ -64,8 +68,7 @@ policy. How it fits:
   and a group kill on Unix. The child's stderr is kept as a bounded tail and never logged.
 
 It has been tested only against a fake ACP agent, not a real harness and not under srt. Approvals
-through the control plane, cancel, and the generator-fed agent table are still to build. Figure 5
-shows one agent step.
+through the control plane and cancel are still to build. Figure 5 shows one agent step.
 
 **Sandboxed harness.** A sandbox runtime (Anthropic sandbox-runtime, which uses bubblewrap on
 Linux) wrapping a coding agent such as opencode or Claude Code through its ACP adapter. The
@@ -98,10 +101,17 @@ open which agentgateway artifact goes into the image (its release binary is stat
 container image is glibc-based) and whether the musl binary behaves the same there.
 
 **Generator.** Turns the generic config into the files a specific harness needs, plus the engine
-config ([ADR-0004](adr/0004-generic-config-and-generator.md)). It writes the same
+config ([ADR-0004](adr/0004-generic-config-and-generator.md)). The config is a directory with a
+small root `workcell.yaml`: agents (harness, launch overrides, permission ceiling) and named
+secrets. Instruction files and skills will sit beside it later. The generator writes the same
 ask-for-everything permission config for every harness and carries the agents' permission ceilings
-to the engine config ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). Planned crate:
-[`crates/workcell-config`](../crates/workcell-config).
+and launch data to `engine.json`, which the engine loads
+([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
+[ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed). It writes a fixed output tree
+only. It does not place the Claude Code settings file in a session directory, and it writes no
+proxy config yet. The `workcell generate <config-dir> <out-dir>` subcommand runs it. Crate:
+[`crates/workcell-config`](../crates/workcell-config), which depends on `workcell-engine` for the
+shared types.
 
 Everything above except the external clients and upstreams lives in one container
 ([ADR-0001](adr/0001-one-container.md)). The implementation language is Rust
@@ -171,26 +181,56 @@ authoritative.
 
 ```mermaid
 flowchart LR
-    GEN["Generic config in the repo"]
-    GENR["Generator"]
-    HF["Harness files, one set per harness"]
-    EC["Engine config"]
-    GEN -->|"1. read"| GENR
-    GENR -->|"2. write per harness"| HF
-    GENR -->|"3. write for the engine"| EC
+    CFG["Config directory: workcell.yaml"]
+    LATER["Instruction files and skills: later"]
+    GENR["Generator: crates/workcell-config"]
+    EJ["engine.json"]
+    CCS["claude-code/.claude/settings.json"]
+    OCJ["opencode/opencode.json"]
+    PXY["Proxy config: later, not built"]
+    ENG["Workflow engine"]
+    SESS["Claude Code session directory: later slice"]
+    OC["opencode child process"]
+    CFG -->|"1. read"| GENR
+    LATER -.->|"referenced by path"| CFG
+    GENR -->|"2. write"| EJ
+    GENR -->|"3. write"| CCS
+    GENR -->|"4. write"| OCJ
+    GENR -.->|"5. later"| PXY
+    EJ -->|"6. loader built, not wired yet"| ENG
+    ENG -->|"7. env pair OPENCODE_CONFIG_CONTENT"| OC
+    CCS -.->|"8. placed by the harness environment slice"| SESS
 ```
 
-*Figure 2: one generic config in the repo is turned into harness-specific files and engine
-config.*
+*Figure 2: the generator reads the config directory and writes a fixed output tree. The engine
+can load `engine.json` (loader built, not wired yet); the opencode config reaches opencode through
+the engine's environment; the Claude Code file waits for a later slice.*
 
-1. The generator reads the generic config: AGENTS.md, Agent Skills, MCP servers, settings,
-   permissions and the workflow YAML.
-2. For each harness it writes the files that harness expects (for example opencode or Claude
-   Code).
-3. It also writes the configuration for the workflow engine.
+1. The generator reads `workcell.yaml` in the config directory. It holds agents (harness, launch
+   overrides, permission ceiling) and named secrets. Instruction files and skills are later; this
+   slice does not read them.
+2. It writes `engine.json`, always: the agent table with commands, arguments, environment names and
+   permission ceilings. Secrets never appear in it.
+3. It writes `claude-code/.claude/settings.json` when some agent uses Claude Code. The content is
+   the ask-for-everything form of ADR-0013.
+4. It writes `opencode/opencode.json` when some agent uses opencode, with the same idea. This file
+   is a reference copy for review. opencode receives the same text through the
+   `OPENCODE_CONFIG_CONTENT` environment pair in `engine.json` (step 7), and nothing reads the file.
+5. A proxy config output (agentgateway) is a later slice and is not built. Named secrets have no
+   consumer until then.
+6. The engine can load `engine.json` as its agent table. The loader is built and tested, but no
+   running engine uses it yet; the control plane will wire it. At load, it refuses an opencode
+   agent whose `OPENCODE_CONFIG_CONTENT` is missing or does not parse as a JSON object.
+7. For an opencode agent the engine puts the ask-everything text in the child's environment as
+   `OPENCODE_CONFIG_CONTENT`. This is how opencode asks today.
+8. Putting the Claude Code file in a session's working directory is a later slice (the harness
+   environment). Until then a real Claude Code session does not ask.
+
+The output is deterministic: no timestamps, no absolute paths, files sorted by path.
 
 Renders: "Generator" and "Open questions" in this document
-([ADR-0004](adr/0004-generic-config-and-generator.md)). Non-normative: the text is authoritative.
+([ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed;
+[ADR-0004](adr/0004-generic-config-and-generator.md)). Non-normative: the text is authoritative.
 
 ## Figure 3: permission flow
 
@@ -224,8 +264,9 @@ do.*
 1. Every tool call makes the harness send a permission request over ACP to the engine, which runs
    outside the sandbox. The harness config asks for everything, and it is the same for every
    workflow and step ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). The generator
-   is meant to write it. Today the opencode harness sets its form through the environment, and
-   nothing writes the Claude Code form.
+   writes both forms (Figure 2). The opencode form reaches opencode through the engine's
+   environment. The Claude Code file is generated but not yet placed in a session directory, so a
+   real Claude Code session does not ask until the harness-environment slice.
 2. The engine looks up the effective policy by ACP tool-call kind (read, search, edit, delete,
    move, execute, fetch, think, other). Unlisted kinds are denied.
 3. The policy is the agent definition's ceiling, narrowed by the step. A step may only narrow it,
@@ -428,9 +469,11 @@ Renders: "Workflow engine" and Figure 3 in this document
   only through the controlled egress to listed hosts.
 - The sandbox privileges inside a pod are decided in
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md). The agentgateway hardening baseline is
-  mandatory ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)). Not yet decided:
-  how references are expressed and resolved, and how the allowlist is configured and audited.
-  Threat modelling and logging are not yet written down.
+  mandatory ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)). References are
+  expressed as named secrets in the config, each with one source, `file` or `env`, and no field for
+  a value ([ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed). They appear in no
+  generated file yet. Not yet decided: how references are resolved, and how the allowlist is
+  configured and audited. Threat modelling and logging are not yet written down.
 - The sandbox stays the security boundary. The permission policy
   ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted) is a least-privilege and audit
   layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
@@ -487,12 +530,17 @@ policy (ADR-0013).
   references, what srt adds) needs its own ADR in the srt slice. Tests used a fake agent only, so
   a real Claude Code and opencode, and srt, are unchecked.
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
-  and which do not (MCP config differs across harnesses)? Permissions now have a generic form
-  ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). How does the generator map the
-  rest of the generic config to each harness?
+  and which do not (MCP config differs across harnesses)? Permissions and launch now have a
+  generic form ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
+  [ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed). How the generator maps
+  referenced instruction files, skills, MCP servers and model choice to each harness is open.
+- **Harness environment and the proxy config.** Who places the Claude Code settings file in a
+  session directory, and where harness home and config directories live. How the proxy slice
+  consumes the named secrets (ADR-0016).
 
 ## Placeholders
 
-The engine crate holds the first slice described above; the control plane and generator crates are
-still placeholders. No Dockerfile or Kubernetes manifests exist yet. They follow the spikes,
-because the spikes decided what the image contains and which privileges the pod needs.
+The engine crate holds the first slice described above. The generator crate reads the config
+directory and writes the output tree of Figure 2. The control plane binary has only the `generate`
+subcommand so far. No Dockerfile or Kubernetes manifests exist yet. They follow the spikes, because
+the spikes decided what the image contains and which privileges the pod needs.
