@@ -1,0 +1,19 @@
+document:
+  dsl: 1.0.0
+  namespace: example
+  name: two-steps
+  version: 0.1.0
+do:
+  - plan:
+      call: agent-session:1.0.0@default
+      with:
+        agent: planner
+        prompt: "Write a plan for the task."
+        cwd: /work
+  - build:
+      call: agent-session:1.0.0@default
+      with:
+        agent: builder
+        prompt: "Carry out the plan."
+        cwd: /work
+        session: plan

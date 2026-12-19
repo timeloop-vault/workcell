@@ -1,0 +1,516 @@
+//! The engine: runs a workflow to an outcome and records it in the event log. See
+//! docs/adr/0007-own-minimal-workflow-engine.md.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+
+use serde_json::{Value, json};
+use thiserror::Error;
+
+use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
+use crate::executor::{StepExecutor, StepRequest};
+use crate::model::{AgentSession, FlowDirective, Task, TaskKind, Workflow};
+
+/// How a run ended. A `Waiting` variant for human approval comes in a later slice.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum RunOutcome {
+    /// Every step finished.
+    Completed {
+        /// The output of the last agent step, or `null` when there was none.
+        output: Value,
+    },
+    /// A step failed. Running again with the same run id retries it.
+    Failed {
+        /// The path of the failed step.
+        step_path: String,
+        /// The executor's failure message.
+        message: String,
+    },
+}
+
+/// Why the engine could not drive a run. A failed step is a [`RunOutcome::Failed`], not an error.
+#[derive(Debug, Error)]
+pub enum EngineError {
+    /// The event log failed.
+    #[error(transparent)]
+    EventLog(#[from] EventLogError),
+
+    /// The workflow uses a construct this engine slice cannot execute yet.
+    #[error("{path}: {construct} is not executable yet")]
+    NotExecutableYet {
+        /// Path of the offending task.
+        path: String,
+        /// The construct, such as `wait` or `if`.
+        construct: String,
+    },
+
+    /// The run exists but was started with a different workflow.
+    #[error("run `{run_id}` was started with a different workflow")]
+    WorkflowChanged {
+        /// The run id.
+        run_id: String,
+    },
+
+    /// The run exists but was started with a different input.
+    #[error("run `{run_id}` was started with a different input")]
+    InputChanged {
+        /// The run id.
+        run_id: String,
+    },
+
+    /// A logged event lacks a field the engine wrote.
+    #[error("corrupt event log: {kind} event {seq} has no `{field}` in its payload", kind = .kind.as_str())]
+    CorruptLog {
+        /// Position of the event in the log.
+        seq: u64,
+        /// The kind of the event.
+        kind: EventKind,
+        /// The missing payload field.
+        field: &'static str,
+    },
+
+    /// A blocking event log call did not finish.
+    #[error("event log task failed: {0}")]
+    Join(#[from] tokio::task::JoinError),
+
+    /// A value could not be encoded as JSON.
+    #[error("serialization failed: {0}")]
+    Serialize(#[from] serde_json::Error),
+}
+
+/// The thin engine interface of ADR-0007.
+pub trait Engine: Send + Sync {
+    /// Drive the run until it reaches an outcome. Calling again with the same `run_id` resumes
+    /// the run: completed steps are not run again.
+    fn run(
+        &self,
+        run_id: &str,
+        workflow: &Workflow,
+        input: Value,
+    ) -> impl Future<Output = Result<RunOutcome, EngineError>> + Send;
+}
+
+/// An in-process engine that runs sequential steps through a [`StepExecutor`].
+///
+/// It executes agent steps and nested `do` lists. Every other construct is rejected with
+/// [`EngineError::NotExecutableYet`] before anything is written.
+///
+/// There is no guard against two concurrent `run` calls for the same run id. The caller must not
+/// make them.
+#[derive(Debug)]
+pub struct LocalEngine<X> {
+    log: EventLog,
+    executor: X,
+}
+
+impl<X: StepExecutor> LocalEngine<X> {
+    /// Create an engine that records to `log` and runs steps with `executor`.
+    pub fn new(log: EventLog, executor: X) -> Self {
+        Self { log, executor }
+    }
+
+    async fn load(&self, run_id: &str) -> Result<Vec<Event>, EngineError> {
+        let log = self.log.clone();
+        let run_id = run_id.to_owned();
+        Ok(tokio::task::spawn_blocking(move || log.events(&run_id)).await??)
+    }
+
+    async fn append(&self, event: NewEvent) -> Result<(), EngineError> {
+        let log = self.log.clone();
+        tokio::task::spawn_blocking(move || log.append(event)).await??;
+        Ok(())
+    }
+}
+
+impl<X: StepExecutor> Engine for LocalEngine<X> {
+    async fn run(
+        &self,
+        run_id: &str,
+        workflow: &Workflow,
+        input: Value,
+    ) -> Result<RunOutcome, EngineError> {
+        validate(&workflow.tasks, "/do")?;
+        let mut steps = Vec::new();
+        plan(&workflow.tasks, "/do", &mut steps);
+
+        let workflow_json = serde_json::to_value(workflow)?;
+        let mut state = fold(&self.load(run_id).await?)?;
+        match &state.started {
+            None => {
+                let payload = json!({ "workflow": workflow_json, "input": input });
+                self.append(run_event(run_id, EventKind::RunStarted, payload))
+                    .await?;
+            }
+            Some((stored_workflow, stored_input)) => {
+                if *stored_workflow != workflow_json {
+                    return Err(EngineError::WorkflowChanged {
+                        run_id: run_id.to_owned(),
+                    });
+                }
+                if *stored_input != input {
+                    return Err(EngineError::InputChanged {
+                        run_id: run_id.to_owned(),
+                    });
+                }
+            }
+        }
+        if let Some(output) = state.finished.take() {
+            return Ok(RunOutcome::Completed { output });
+        }
+
+        let mut last_output = Value::Null;
+        for step in steps {
+            if let Some(output) = state.completed.get(&step.path) {
+                last_output = output.clone();
+                continue;
+            }
+            let attempt = state.attempts.get(&step.path).copied().unwrap_or(0) + 1;
+            state.attempts.insert(step.path.clone(), attempt);
+            self.append(step_event(
+                run_id,
+                &step.path,
+                attempt,
+                EventKind::StepStarted,
+                serde_json::to_value(step.call)?,
+            ))
+            .await?;
+            let request = StepRequest {
+                run_id: run_id.to_owned(),
+                step_path: step.path.clone(),
+                name: step.name.to_owned(),
+                attempt,
+                call: step.call.clone(),
+                run_input: input.clone(),
+                prior_outputs: state.completed.clone(),
+            };
+            match self.executor.execute(request).await {
+                Ok(done) => {
+                    self.append(step_event(
+                        run_id,
+                        &step.path,
+                        attempt,
+                        EventKind::StepCompleted,
+                        json!({ "output": done.output }),
+                    ))
+                    .await?;
+                    last_output = done.output.clone();
+                    state.completed.insert(step.path, done.output);
+                }
+                Err(failure) => {
+                    let message = failure.message;
+                    self.append(step_event(
+                        run_id,
+                        &step.path,
+                        attempt,
+                        EventKind::StepFailed,
+                        json!({ "message": message }),
+                    ))
+                    .await?;
+                    let payload = json!({ "step_path": step.path, "message": message });
+                    self.append(run_event(run_id, EventKind::RunFailed, payload))
+                        .await?;
+                    return Ok(RunOutcome::Failed {
+                        step_path: step.path,
+                        message,
+                    });
+                }
+            }
+        }
+
+        let payload = json!({ "output": last_output });
+        self.append(run_event(run_id, EventKind::RunCompleted, payload))
+            .await?;
+        Ok(RunOutcome::Completed {
+            output: last_output,
+        })
+    }
+}
+
+fn run_event(run_id: &str, kind: EventKind, payload: Value) -> NewEvent {
+    NewEvent {
+        run_id: run_id.to_owned(),
+        step_path: None,
+        attempt: None,
+        kind,
+        payload,
+    }
+}
+
+fn step_event(run_id: &str, path: &str, attempt: u32, kind: EventKind, payload: Value) -> NewEvent {
+    NewEvent {
+        run_id: run_id.to_owned(),
+        step_path: Some(path.to_owned()),
+        attempt: Some(attempt),
+        kind,
+        payload,
+    }
+}
+
+/// What the engine derives from a run's events.
+#[derive(Default)]
+struct RunState {
+    /// The stored workflow and input, once `run_started` is logged.
+    started: Option<(Value, Value)>,
+    /// The recorded output when the last run-level event is `run_completed`.
+    finished: Option<Value>,
+    /// Output of each completed step, by step path.
+    completed: BTreeMap<String, Value>,
+    /// Number of `step_started` events per step path.
+    attempts: BTreeMap<String, u32>,
+}
+
+fn field(event: &Event, name: &'static str) -> Result<Value, EngineError> {
+    event
+        .payload
+        .get(name)
+        .cloned()
+        .ok_or(EngineError::CorruptLog {
+            seq: event.seq,
+            kind: event.kind,
+            field: name,
+        })
+}
+
+fn fold(events: &[Event]) -> Result<RunState, EngineError> {
+    let mut state = RunState::default();
+    for event in events {
+        match event.kind {
+            EventKind::RunStarted => {
+                state.started = Some((field(event, "workflow")?, field(event, "input")?));
+                state.finished = None;
+            }
+            EventKind::RunCompleted => state.finished = Some(field(event, "output")?),
+            EventKind::RunFailed => state.finished = None,
+            EventKind::StepStarted | EventKind::StepCompleted | EventKind::StepFailed => {
+                // The log refuses step events without a path, so a missing one means a foreign
+                // writer; treat it as corrupt rather than guess.
+                let path = event.step_path.clone().ok_or(EngineError::CorruptLog {
+                    seq: event.seq,
+                    kind: event.kind,
+                    field: "step_path",
+                })?;
+                match event.kind {
+                    EventKind::StepStarted => *state.attempts.entry(path).or_insert(0) += 1,
+                    EventKind::StepCompleted => {
+                        state.completed.insert(path, field(event, "output")?);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(state)
+}
+
+/// An agent step in execution order.
+struct Step<'a> {
+    path: String,
+    name: &'a str,
+    call: &'a AgentSession,
+}
+
+/// Reject, anywhere in the tree, what this slice cannot execute.
+fn validate(tasks: &[Task], list_path: &str) -> Result<(), EngineError> {
+    for (index, task) in tasks.iter().enumerate() {
+        let path = format!("{list_path}/{index}/{}", task.name);
+        let unsupported = |construct: String| EngineError::NotExecutableYet {
+            path: path.clone(),
+            construct,
+        };
+        if task.condition.is_some() {
+            return Err(unsupported("`if` condition".to_owned()));
+        }
+        if let Some(FlowDirective::Task(target)) = &task.then {
+            return Err(unsupported(format!("`then: {target}`")));
+        }
+        let construct = match &task.kind {
+            TaskKind::AgentSession(_) => continue,
+            TaskKind::Do(inner) => {
+                validate(inner, &format!("{path}/do"))?;
+                continue;
+            }
+            TaskKind::Fork(_) => "fork",
+            TaskKind::For(_) => "for",
+            TaskKind::Switch(_) => "switch",
+            TaskKind::Listen(_) => "listen",
+            TaskKind::Wait(_) => "wait",
+            TaskKind::Try(_) => "try",
+        };
+        return Err(unsupported(format!("`{construct}`")));
+    }
+    Ok(())
+}
+
+/// Whether the walk goes on after a task list.
+#[derive(PartialEq)]
+enum Flow {
+    Continue,
+    End,
+}
+
+/// Flatten a validated task list into the agent steps that run, in order, honouring `then`.
+fn plan<'a>(tasks: &'a [Task], list_path: &str, out: &mut Vec<Step<'a>>) -> Flow {
+    for (index, task) in tasks.iter().enumerate() {
+        let path = format!("{list_path}/{index}/{}", task.name);
+        match &task.kind {
+            TaskKind::AgentSession(call) => out.push(Step {
+                path,
+                name: &task.name,
+                call,
+            }),
+            TaskKind::Do(inner) => {
+                let flow = plan(inner, &format!("{path}/do"), out);
+                if flow == Flow::End {
+                    return Flow::End;
+                }
+            }
+            // `validate` rejected every other kind before planning.
+            _ => {}
+        }
+        match task.then {
+            Some(FlowDirective::Exit) => return Flow::Continue,
+            Some(FlowDirective::End) => return Flow::End,
+            _ => {}
+        }
+    }
+    Flow::Continue
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::executor::{StepError, StepOutput};
+    use crate::parse_workflow;
+
+    /// Records every request; fails the listed `(path, attempt)` pairs.
+    #[derive(Default)]
+    struct Fake {
+        calls: Mutex<Vec<(String, u32)>>,
+        fail: Mutex<BTreeSet<(String, u32)>>,
+    }
+
+    impl StepExecutor for &Fake {
+        async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {
+            let key = (request.step_path.clone(), request.attempt);
+            self.calls.lock().unwrap().push(key.clone());
+            if self.fail.lock().unwrap().contains(&key) {
+                return Err(StepError {
+                    message: "boom".to_owned(),
+                });
+            }
+            Ok(StepOutput {
+                output: json!(format!("out:{}", request.name)),
+            })
+        }
+    }
+
+    const HEAD: &str =
+        "document:\n  dsl: 1.0.0\n  namespace: e\n  name: n\n  version: \"1\"\ndo:\n";
+
+    fn agent(name: &str) -> String {
+        format!(
+            "  - {name}:\n      call: agent-session:1.0.0@default\n      with: {{ agent: a, prompt: p, cwd: /work }}\n"
+        )
+    }
+
+    fn two_steps() -> Workflow {
+        parse_workflow(&format!("{HEAD}{}{}", agent("one"), agent("two"))).unwrap()
+    }
+
+    fn kinds(log: &EventLog) -> Vec<EventKind> {
+        log.events("r").unwrap().iter().map(|e| e.kind).collect()
+    }
+
+    #[tokio::test]
+    async fn two_steps_complete_and_are_logged() {
+        let log = EventLog::open_in_memory().unwrap();
+        let fake = Fake::default();
+        let engine = LocalEngine::new(log.clone(), &fake);
+        let outcome = engine.run("r", &two_steps(), json!({})).await.unwrap();
+        assert_eq!(
+            outcome,
+            RunOutcome::Completed {
+                output: json!("out:two")
+            }
+        );
+        use EventKind::*;
+        assert_eq!(
+            kinds(&log),
+            [
+                RunStarted,
+                StepStarted,
+                StepCompleted,
+                StepStarted,
+                StepCompleted,
+                RunCompleted
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn unexecutable_construct_is_rejected_without_writing() {
+        let yaml = format!("{HEAD}{}  - w:\n      wait: PT1S\n", agent("one"));
+        let workflow = parse_workflow(&yaml).unwrap();
+        let log = EventLog::open_in_memory().unwrap();
+        let fake = Fake::default();
+        let engine = LocalEngine::new(log.clone(), &fake);
+        let err = engine.run("r", &workflow, json!({})).await.unwrap_err();
+        assert!(
+            matches!(&err, EngineError::NotExecutableYet { path, .. } if path == "/do/1/w"),
+            "{err:?}"
+        );
+        assert!(log.events("r").unwrap().is_empty());
+        assert!(fake.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failing_step_yields_failed_outcome() {
+        let log = EventLog::open_in_memory().unwrap();
+        let fake = Fake::default();
+        fake.fail
+            .lock()
+            .unwrap()
+            .insert(("/do/1/two".to_owned(), 1));
+        let engine = LocalEngine::new(log.clone(), &fake);
+        let outcome = engine.run("r", &two_steps(), json!({})).await.unwrap();
+        assert_eq!(
+            outcome,
+            RunOutcome::Failed {
+                step_path: "/do/1/two".to_owned(),
+                message: "boom".to_owned()
+            }
+        );
+        let kinds = kinds(&log);
+        assert_eq!(
+            &kinds[kinds.len() - 2..],
+            [EventKind::StepFailed, EventKind::RunFailed]
+        );
+    }
+
+    #[tokio::test]
+    async fn rerun_skips_completed_step_and_retries_failed_one() {
+        let log = EventLog::open_in_memory().unwrap();
+        let fake = Fake::default();
+        fake.fail
+            .lock()
+            .unwrap()
+            .insert(("/do/1/two".to_owned(), 1));
+        let engine = LocalEngine::new(log.clone(), &fake);
+        let workflow = two_steps();
+        engine.run("r", &workflow, json!({})).await.unwrap();
+        fake.calls.lock().unwrap().clear();
+
+        let outcome = engine.run("r", &workflow, json!({})).await.unwrap();
+        assert_eq!(
+            outcome,
+            RunOutcome::Completed {
+                output: json!("out:two")
+            }
+        );
+        assert_eq!(*fake.calls.lock().unwrap(), [("/do/1/two".to_owned(), 2)]);
+    }
+}

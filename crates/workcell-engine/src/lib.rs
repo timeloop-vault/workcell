@@ -1,16 +1,26 @@
 //! The in-process workflow engine. See docs/adr/0007-own-minimal-workflow-engine.md.
 //!
-//! This crate is a placeholder and holds no logic yet.
+//! This crate holds the typed workflow model ([`model`]) and a strict parser and validator
+//! ([`parse_workflow`]) for the Workcell subset of Serverless Workflow
+//! (docs/adr/0008-workflow-format-serverless-workflow-subset.md). It also holds the append-only
+//! SQLite [`EventLog`], the thin [`Engine`] trait with its in-process [`LocalEngine`], and the
+//! [`StepExecutor`] trait that runs one agent step. The engine runs `do` lists of agent steps
+//! and resumes a run from the log; the other constructs parse but are not executable yet
+//! (docs/adr/0014-workflow-engine-skeleton.md).
 
-/// Name of this crate, from Cargo metadata.
-pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
+pub mod engine;
+pub mod error;
+pub mod event_log;
+pub mod executor;
+pub mod model;
+mod parse;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crate_name_is_set() {
-        assert_eq!(CRATE_NAME, "workcell-engine");
-    }
-}
+pub use engine::{Engine, EngineError, LocalEngine, RunOutcome};
+pub use error::WorkflowError;
+pub use event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
+pub use executor::{StepError, StepExecutor, StepOutput, StepRequest};
+pub use model::{
+    AgentSession, Catch, Document, Duration, DurationParts, FlowDirective, ForTask, Listen,
+    PermissionAction, PermissionKind, Retry, SemVer, SwitchCase, Task, TaskKind, TryTask, Workflow,
+};
+pub use parse::parse_workflow;

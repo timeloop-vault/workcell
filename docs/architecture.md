@@ -29,7 +29,13 @@ Serverless Workflow ([ADR-0008](adr/0008-workflow-format-serverless-workflow-sub
 step is the custom call `agent-session:<version>@default`; a session lives inside one task, and a
 later step can continue it. The engine is the single decision point for harness permission requests
 and answers each one from the step's policy ([ADR-0013](adr/0013-harness-permission-policy.md),
-Accepted). Planned crate: [`crates/workcell-engine`](../crates/workcell-engine).
+Accepted). Crate: [`crates/workcell-engine`](../crates/workcell-engine). A first slice exists
+([ADR-0014](adr/0014-workflow-engine-skeleton.md), Proposed): a strict parser and typed model for
+the whole workflow subset, an append-only SQLite event log, and a run-to-outcome `Engine` that
+executes sequential `do` and agent steps through a pluggable `StepExecutor`. The other constructs
+(`fork`, `for`, `switch`, `listen`, `wait`, `try`/`catch`) are parsed but fail up front as not
+executable yet. No real executor exists yet, so nothing starts a harness; the ACP driver, approvals
+and the permission policy are still to build. The rest of this paragraph is the design target.
 
 **Sandboxed harness.** A sandbox runtime (Anthropic sandbox-runtime, which uses bubblewrap on
 Linux) wrapping a coding agent such as opencode or Claude Code through its ACP adapter. The
@@ -209,6 +215,56 @@ Renders: "Workflow engine", "Generator" and "Security model in brief" in this do
 ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). Non-normative: the text is
 authoritative.
 
+## Figure 4: inside the workflow engine
+
+```mermaid
+flowchart LR
+    YAML["Workflow YAML"]
+    PAR["Parser and validator"]
+    ERR["Typed error: outside the subset"]
+    MOD["Typed model"]
+    ENG["LocalEngine, behind the Engine trait"]
+    NEX["Check: not executable yet"]
+    EXE["StepExecutor: fake in tests"]
+    ACP["ACP driver: not built yet"]
+    LOG["Event log: SQLite events table"]
+    YAML -->|"1. read"| PAR
+    PAR -->|"2a. accepted"| MOD
+    PAR -.->|"2b. rejected"| ERR
+    MOD -->|"3. run(run_id, workflow, input)"| ENG
+    ENG -->|"4. check the whole tree first"| NEX
+    ENG -->|"5. run each agent step"| EXE
+    EXE -.->|"6. later"| ACP
+    ENG -->|"7. append events, fold to resume"| LOG
+```
+
+*Figure 4: workflow YAML is parsed into a typed model, the engine refuses what it cannot run yet,
+runs agent steps through a pluggable executor, and records everything in the event log.*
+
+1. The parser reads the YAML. It rejects a repeated key, and an unquoted `no` or `on` stays a
+   string.
+2. Every key is checked against the accepted subset
+   ([ADR-0014](adr/0014-workflow-engine-skeleton.md)). 2a: a valid document becomes the typed
+   model. 2b: anything outside the subset, unknown or malformed gives a typed error with a path
+   into the document. Nothing is ignored.
+3. The caller gives `LocalEngine` a run id, the workflow and an input. It decides the run id and
+   whether to spawn the call.
+4. Before it writes anything, the engine walks the whole tree. `fork`, `for`, `switch`, `listen`,
+   `wait`, `try`, an `if`, and a `then` that names a task fail with a typed "not executable yet"
+   error.
+5. The engine runs each agent step in order, through the `StepExecutor` trait. Tests use a fake.
+   A failed step ends the run as `Failed`; the caller gets an outcome, not an error.
+6. The real executor is the ACP driver of [ADR-0010](adr/0010-drive-harnesses-over-acp.md). It is
+   not built yet.
+7. The engine appends `run_started`, `step_started`, `step_completed`, `step_failed`,
+   `run_completed` and `run_failed` events. State is derived by folding a run's events, with no
+   state table. Calling `run` again with the same run id skips completed steps. A step can run
+   twice after a crash, so executors must tolerate it.
+
+Renders: "Workflow engine" in this document
+([ADR-0014](adr/0014-workflow-engine-skeleton.md), Proposed). Non-normative: the text is
+authoritative.
+
 ## Security model in brief
 
 - "Sandbox" means one srt (sandbox-runtime) instance and everything inside it: the harness, the
@@ -272,6 +328,9 @@ policy (ADR-0013).
   allows eight extra syscalls to every process in the container; narrowing it is open.
 - **Who holds the session key.** agentgateway needs a session key for MCP sessions. Which
   component generates and holds it, and where it is stored.
+- **Engine data flow.** The first engine slice stores expressions as opaque strings and rejects
+  `input`, `output` and `export`. How data moves between steps, and the expression language, are
+  open ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
   and which do not (MCP config differs across harnesses)? Permissions now have a generic form
   ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). How does the generator map the
@@ -279,5 +338,6 @@ policy (ADR-0013).
 
 ## Placeholders
 
-No Dockerfile or Kubernetes manifests exist yet. They follow the spikes, because the spikes decided
-what the image contains and which privileges the pod needs.
+The engine crate holds the first slice described above; the control plane and generator crates are
+still placeholders. No Dockerfile or Kubernetes manifests exist yet. They follow the spikes,
+because the spikes decided what the image contains and which privileges the pod needs.

@@ -1,0 +1,76 @@
+document:
+  dsl: 1.0.0
+  namespace: example
+  name: every-construct
+  version: 0.1.0
+  title: Every construct
+  summary: Uses each accepted construct once.
+do:
+  - review:
+      call: agent-session:1.2.3@default
+      if: ${ .needs_review }
+      with:
+        agent: reviewer
+        prompt: "Review the change."
+        cwd: /work
+        permissions:
+          edit: deny
+          execute: ask
+          read: allow
+      then: gate
+  - gate:
+      listen:
+        to:
+          one:
+            with:
+              type: example.com.approval
+  - pause:
+      wait: PT30S
+  - short-pause:
+      wait:
+        minutes: 1
+        seconds: 5
+  - group:
+      do:
+        - inner:
+            call: agent-session:1.0.0@default
+            with: { agent: a, prompt: p, cwd: /work }
+  - parallel:
+      fork:
+        branches:
+          - left:
+              call: agent-session:1.0.0@default
+              with: { agent: a, prompt: p, cwd: /work }
+          - right:
+              wait: { seconds: 1 }
+  - each-file:
+      for:
+        each: file
+        in: ${ .files }
+        at: idx
+      do:
+        - check:
+            call: agent-session:1.0.0@default
+            with: { agent: a, prompt: p, cwd: /work }
+  - route:
+      switch:
+        - failed:
+            when: ${ .failed }
+            then: retrying
+        - other:
+            then: continue
+  - retrying:
+      try:
+        - flaky:
+            call: agent-session:1.0.0@default
+            with: { agent: a, prompt: p, cwd: /work }
+      catch:
+        retry:
+          limit:
+            attempt:
+              count: 3
+          delay: PT5S
+        do:
+          - give-up:
+              wait: { milliseconds: 10 }
+      then: exit
