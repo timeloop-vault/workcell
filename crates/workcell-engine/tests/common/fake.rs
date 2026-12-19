@@ -5,20 +5,21 @@
 //! the fake agent with a scenario. The fake writes a journal of what it received; the rig reads
 //! it back.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use workcell_engine::acp::{
     AcpExecutor, AgentDefinition, AgentTable, Approval, ApprovalFuture, ApprovalRequest, Approver,
-    Harness, LaunchSpec,
+    ClaudeCode, Harness, HarnessEnvironment, LaunchSpec, SessionFile,
 };
 use workcell_engine::{
-    Event, EventKind, EventLog, LocalEngine, PermissionAction, PermissionKind, Workflow,
-    parse_workflow,
+    Event, EventKind, EventLog, LocalEngine, PermissionAction, PermissionKind, SandboxConfig,
+    StepError, StepExecutor, StepOutput, StepRequest, Workflow, parse_workflow,
 };
 
 /// The agent name the test workflows use.
@@ -36,9 +37,15 @@ pub struct FakeHarness {
     scenario: Mutex<Value>,
     pass_through: Mutex<Vec<String>>,
     fixed: Mutex<Vec<(String, String)>>,
+    claude_session: AtomicBool,
 }
 
 impl FakeHarness {
+    /// Make this harness declare the session files and variables of Claude Code.
+    pub fn use_claude_session(&self) {
+        self.claude_session.store(true, Ordering::Relaxed);
+    }
+
     fn scenario_path(&self) -> PathBuf {
         self.dir.join("scenario.json")
     }
@@ -82,6 +89,35 @@ impl Harness for FakeHarness {
         }
         spec
     }
+
+    fn session_files(&self) -> Vec<SessionFile> {
+        if self.claude_session.load(Ordering::Relaxed) {
+            ClaudeCode::new().session_files()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn session_env(&self, home: &Path) -> BTreeMap<String, String> {
+        if self.claude_session.load(Ordering::Relaxed) {
+            ClaudeCode::new().session_env(home)
+        } else {
+            BTreeMap::new()
+        }
+    }
+}
+
+/// An `AcpExecutor` that keeps its session directories after a run completes.
+pub struct KeepSessions(pub AcpExecutor);
+
+impl StepExecutor for KeepSessions {
+    fn validate(&self, workflow: &Workflow) -> Result<(), StepError> {
+        self.0.validate(workflow)
+    }
+
+    async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {
+        self.0.execute(request).await
+    }
 }
 
 /// One test's world: state directory, event log and fake harness.
@@ -89,6 +125,7 @@ pub struct Rig {
     pub dir: PathBuf,
     pub harness: Arc<FakeHarness>,
     pub log: EventLog,
+    sandbox: Mutex<SandboxConfig>,
 }
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -107,12 +144,25 @@ impl Rig {
             scenario: Mutex::new(scenario),
             pass_through: Mutex::default(),
             fixed: Mutex::default(),
+            claude_session: AtomicBool::new(false),
         });
         Self {
             dir,
             harness,
             log: EventLog::open_in_memory().unwrap(),
+            sandbox: Mutex::new(SandboxConfig::None {}),
         }
+    }
+
+    /// Wrap harnesses in the stand-in `fake-srt` program with these allowed domains and
+    /// unreadable paths.
+    pub fn use_fake_srt(&self, allowed_domains: &[&str], deny_read: &[&str]) {
+        *self.sandbox.lock().unwrap() = SandboxConfig::Srt {
+            command: env!("CARGO_BIN_EXE_fake-srt").to_owned(),
+            weaker_nested: false,
+            allowed_domains: allowed_domains.iter().map(|s| (*s).to_owned()).collect(),
+            deny_read: deny_read.iter().map(|s| (*s).to_owned()).collect(),
+        };
     }
 
     /// An executor with agent `coder` on the fake harness and the given ceiling.
@@ -128,7 +178,19 @@ impl Rig {
         }
         let mut agents = AgentTable::new();
         agents.insert(AGENT.to_owned(), definition);
-        AcpExecutor::new(agents, approver, ask_timeout)
+        AcpExecutor::new(agents, self.environment(), approver, ask_timeout)
+    }
+
+    /// Where session directories go for this rig, and no sandbox.
+    pub fn environment(&self) -> HarnessEnvironment {
+        HarnessEnvironment {
+            sessions_root: self.sessions_root(),
+            sandbox: self.sandbox.lock().unwrap().clone(),
+        }
+    }
+
+    pub fn sessions_root(&self) -> PathBuf {
+        self.dir.join("sessions")
     }
 
     /// An engine over this rig's log with no approver and a long ask timeout.
@@ -137,6 +199,15 @@ impl Rig {
         ceiling: &[(PermissionKind, PermissionAction)],
     ) -> LocalEngine<AcpExecutor> {
         self.engine_with(ceiling, None, Duration::from_secs(300))
+    }
+
+    /// An engine whose executor does not delete the run's session directories when the run
+    /// completes, for tests that look into them afterwards.
+    pub fn engine_keeping_sessions(&self) -> LocalEngine<KeepSessions> {
+        LocalEngine::new(
+            self.log.clone(),
+            KeepSessions(self.executor(&[], None, Duration::from_secs(300))),
+        )
     }
 
     pub fn engine_with(
@@ -169,6 +240,16 @@ impl Rig {
             .filter(|line| line["ev"] == "start")
             .collect();
         serde_json::from_value(starts[n]["env"].clone()).unwrap()
+    }
+
+    /// The `start` journal line of launch `n` (0-based): the names and session values the fake
+    /// started with.
+    pub fn launch_start(&self, n: usize) -> Value {
+        self.journal()
+            .into_iter()
+            .filter(|line| line["ev"] == "start")
+            .nth(n)
+            .unwrap()
     }
 
     /// The journal lines of launch `n` (0-based), without its `start` and `exit` lines.
@@ -271,9 +352,21 @@ impl Drop for Rig {
     }
 }
 
+/// The working directory the default workflows use: one that exists everywhere.
+pub fn default_cwd() -> PathBuf {
+    std::env::temp_dir()
+}
+
 /// A one-step workflow that runs `agent` with `permissions` (a YAML flow mapping body such as
-/// `edit: deny, read: ask`; empty for none) and `extra` lines under `with`.
+/// `edit: deny, read: ask`; empty for none) and `extra` lines under `with`, in [`default_cwd`].
 pub fn workflow_yaml(agent: &str, permissions: &str, extra: &str) -> Workflow {
+    workflow_in(&default_cwd(), agent, permissions, extra)
+}
+
+/// Like [`workflow_yaml`], with the step's working directory `cwd`.
+pub fn workflow_in(cwd: &Path, agent: &str, permissions: &str, extra: &str) -> Workflow {
+    // A JSON string is a valid double-quoted YAML scalar, so Windows backslashes survive.
+    let cwd = serde_json::to_string(&cwd.to_string_lossy()).unwrap();
     let permissions = if permissions.is_empty() {
         String::new()
     } else {
@@ -282,7 +375,7 @@ pub fn workflow_yaml(agent: &str, permissions: &str, extra: &str) -> Workflow {
     let text = format!(
         "document:\n  dsl: 1.0.0\n  namespace: example\n  name: t\n  version: 0.1.0\n\
          do:\n  - work:\n      call: agent-session:1.0.0@default\n      with:\n        \
-         agent: {agent}\n        prompt: do the thing\n        cwd: /work\n{permissions}{extra}"
+         agent: {agent}\n        prompt: do the thing\n        cwd: {cwd}\n{permissions}{extra}"
     );
     parse_workflow(&text).unwrap()
 }

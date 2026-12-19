@@ -37,3 +37,11 @@ name = "fake-acp-agent"
 path = "tests/fake_agent/fake_acp_agent.rs"
 test = false
 doc = false
+
+# A stand-in for `srt` (`--settings <file> -- <command...>`) that records what it was given and
+# runs the wrapped command. Cargo sets `CARGO_BIN_EXE_fake-srt` for the tests in `tests/`.
+[[bin]]
+name = "fake-srt"
+path = "tests/fake_srt/fake_srt.rs"
+test = false
+doc = false

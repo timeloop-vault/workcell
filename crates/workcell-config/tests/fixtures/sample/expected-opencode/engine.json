@@ -1,5 +1,13 @@
 {
   "version": 1,
+  "sessions_root": "/var/lib/workcell/sessions",
+  "sandbox": {
+    "kind": "srt",
+    "command": "srt",
+    "weaker_nested": false,
+    "allowed_domains": [],
+    "deny_read": []
+  },
   "agents": {
     "coder": {
       "harness": "opencode",

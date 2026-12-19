@@ -1,5 +1,13 @@
 {
   "version": 1,
+  "sessions_root": "/var/lib/workcell/sessions",
+  "sandbox": {
+    "kind": "srt",
+    "command": "srt",
+    "weaker_nested": false,
+    "allowed_domains": [],
+    "deny_read": []
+  },
   "agents": {
     "coder": {
       "harness": "claude-code",
@@ -9,7 +17,9 @@
         "CLAUDE_CODE_EXECUTABLE",
         "EXAMPLE_FLAG"
       ],
-      "env_fixed": {},
+      "env_fixed": {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+      },
       "permissions": {
         "read": "allow",
         "search": "allow",
@@ -25,7 +35,9 @@
         "CLAUDE_CODE_EXECUTABLE",
         "EXAMPLE_FLAG"
       ],
-      "env_fixed": {},
+      "env_fixed": {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+      },
       "permissions": {
         "read": "allow",
         "search": "allow"

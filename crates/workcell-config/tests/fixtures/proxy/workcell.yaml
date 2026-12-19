@@ -1,0 +1,22 @@
+version: 1
+harness: claude-code
+harnesses:
+  claude-code:
+    command: claude-agent-acp
+  opencode:
+    command: opencode
+    args: [acp]
+agents:
+  coder:
+    permissions:
+      read: allow
+      edit: ask
+sessions_root: /srv/workcell/sessions
+sandbox:
+  kind: srt
+  command: srt
+  weaker_nested: true
+  allowed_domains: [registry.example.com]
+  deny_read: [/run/secrets]
+model_proxy:
+  url: http://model-proxy.example.com:8080

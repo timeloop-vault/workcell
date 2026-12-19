@@ -62,20 +62,43 @@ policy. How it fits:
   the executor tries `session/resume`, then `session/load`, then a new session, and sends the
   prompt again.
 - **Harnesses.** A `Harness` trait with Claude Code and opencode implementations gives the launch
-  command and environment. It writes no config files. The engine spawns the child itself, not
-  through the ACP crate's launcher, and connects to its pipes with the crate's byte-stream
-  transport. It owns the child's lifetime: kill on drop, a short grace period after stdin closes,
-  and a group kill on Unix. The child's stderr is kept as a bounded tail and never logged.
+  command and environment. The engine spawns the child itself, not through the ACP crate's
+  launcher, and connects to its pipes with the crate's byte-stream transport. It owns the child's
+  lifetime. On Unix it watches for the leader's exit without reaping it. On a normal finish it
+  closes stdin, waits a short grace period, then sends SIGTERM to the process group and waits
+  again. On every path, including a leader that exited by itself, it then sends SIGKILL to the
+  whole group while the leader is still unreaped, and only then reaps the leader. So no helper
+  outlives the harness, and the group id cannot belong to anything else. A dropped step sends
+  SIGKILL to the group at once. An exit caused by the engine's own signal is not reported as
+  abnormal. On Windows only the direct child is killed. The child's stderr is kept as a bounded
+  tail and never logged.
+- **Session directory and environment.** For each run and agent the engine owns a session
+  directory with a home, a scratch directory and, under srt, a settings file. The run directory
+  holds an empty marker file, `.workcell-run`. The step working directory must be absolute and
+  must exist, or the launch fails before anything is created. Placing a file in the session never
+  follows links, because a harness can write inside its home. For Claude Code it writes the
+  ask-everything settings into the Claude config directory inside that home. For opencode it
+  passes the same text in `OPENCODE_CONFIG_CONTENT`. It builds the child's cleared environment from
+  engine-owned variables and checked name rules, and wraps the harness in srt with a per-session
+  settings file. It deletes the run's directory when the run completes, and only if the marker is
+  there. See [ADR-0017](adr/0017-harness-environment-contract.md) (Proposed).
 
-It has been tested only against a fake ACP agent, not a real harness and not under srt. Approvals
-through the control plane and cancel are still to build. Figure 5 shows one agent step.
+It has been tested against a fake ACP agent. One live run exists: real Claude Code under real srt,
+with a stub model and no credentials, asked the engine before a tool call
+(ADR-0017, "Live run"). A real model round trip, opencode 2.x and the proxies are untested.
+Approvals through the control plane and cancel are still to build. Figure 5 shows one agent
+step.
 
 **Sandboxed harness.** A sandbox runtime (Anthropic sandbox-runtime, which uses bubblewrap on
 Linux) wrapping a coding agent such as opencode or Claude Code through its ACP adapter. The
 harness holds no secrets and has no direct path out of the pod
 ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). Inside a pod, the sandbox runs in strict mode
 (the target) or a weak-mode fallback, under a tight AppArmor profile; Node stays in the image for
-now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted).
+now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted). The engine launches it as
+`srt --settings <file> -- env TMPDIR=<session tmp> <harness command>`. It writes the settings
+file for each session, and the file names only that session's writable paths. The harness gets the engine-built session
+environment, with its home and scratch directories inside the session directory
+([ADR-0017](adr/0017-harness-environment-contract.md), Proposed).
 
 **MCP proxy.** The harness reaches MCP servers only through this proxy. It receives secret
 references, adds the real credentials on the way out, and forwards the call. It is agentgateway
@@ -89,7 +112,10 @@ as a separate process ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-eg
 ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). For Claude subscription auth, the model proxy
 holds the token and attaches it as a bearer header; the sandbox holds only a placeholder. This is
 a normal supported mode ([ADR-0011](adr/0011-claude-subscription-auth.md)). A credential inside
-the sandbox would need its own ADR amending ADR-0003.
+the sandbox would need its own ADR amending ADR-0003. Measured limit: srt's proxy refuses a target
+that resolves to loopback or to the container's own addresses, so a model proxy in the same
+container is not reachable through srt's proxy as measured. Solving it is the first job of the
+proxy slice (see the open questions).
 
 **Controlled egress.** The route out for the harness's own HTTPS traffic. It allows CONNECT to
 listed hosts and refuses the rest, and it holds no secret. The two proxies call the upstreams
@@ -103,15 +129,22 @@ container image is glibc-based) and whether the musl binary behaves the same the
 **Generator.** Turns the generic config into the files a specific harness needs, plus the engine
 config ([ADR-0004](adr/0004-generic-config-and-generator.md)). The config is a directory with a
 small root `workcell.yaml`: harness-neutral agents (the permission ceiling for now), a `harnesses`
-section with each harness's settings side by side, the selected `harness` and named secrets.
+section with each harness's settings side by side, the selected `harness` and named secrets. Three
+optional sections cover the harness environment: `sessions_root`, `sandbox` (`kind` of `srt` or
+`none`, `command`, `weaker_nested`, `allowed_domains`, `deny_read`) and `model_proxy` (`url`).
 Instruction files and skills will sit beside it later. One harness is selected per config, in the
 file or with `--harness`, so switching harness needs no edit to any agent. The generator writes the
 same ask-for-everything permission config for the selected harness only and carries the agents'
-permission ceilings and launch data to `engine.json`, which the engine loads
+permission ceilings and launch data to `engine.json`, which the engine loads. That file also
+carries `sessions_root` and a `sandbox` block. With a model proxy configured and Claude Code
+selected, the generator adds the model base URL and the placeholder token to the agent's fixed
+pairs and the proxy host to the sandbox's allowed domains; for opencode it emits no model settings
 ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
 [ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). It writes a fixed output tree
-only. It does not place the Claude Code settings file in a session directory, and it writes no
-proxy config yet. The `workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand
+only, and its harness files are reference copies that nothing reads. The engine writes the Claude
+Code settings itself, into the session's Claude config directory
+([ADR-0017](adr/0017-harness-environment-contract.md), Proposed). The generator writes no proxy
+config yet. The `workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand
 runs it. Crate:
 [`crates/workcell-config`](../crates/workcell-config), which depends on `workcell-engine` for the
 shared types.
@@ -162,7 +195,9 @@ through the allowlisting egress.*
 4. The harness calls tools through the MCP proxy. It sends only secret references, never values.
 5. The harness calls models through the model proxy. For Claude subscription auth it sends only a
    placeholder token; the proxy holds the real one
-   ([ADR-0011](adr/0011-claude-subscription-auth.md)).
+   ([ADR-0011](adr/0011-claude-subscription-auth.md)). This is the design. As measured, srt's proxy
+   refuses targets that resolve to loopback or to the container's own addresses, so the in-container
+   model proxy is not yet reachable this way.
 6. The MCP proxy replaces the secret references with real secrets and sends the call straight to
    the MCP server upstream.
 7. The model proxy replaces the placeholder with the real token (an `Authorization: Bearer`
@@ -184,16 +219,16 @@ authoritative.
 
 ```mermaid
 flowchart LR
-    CFG["Config directory: workcell.yaml (agents, harnesses, selected harness)"]
+    CFG["Config directory: workcell.yaml (agents, harnesses, selected harness, sessions_root, sandbox, model_proxy)"]
     FLAG["Command flag: --harness name"]
     LATER["Instruction files and skills: later"]
     GENR["Generator: crates/workcell-config"]
-    EJ["engine.json"]
-    CCS["claude-code/.claude/settings.json"]
-    OCJ["opencode/opencode.json"]
+    EJ["engine.json: agent table, sessions_root, sandbox"]
+    CCS["claude-code/.claude/settings.json: reference copy"]
+    OCJ["opencode/opencode.json: reference copy"]
     PXY["Proxy config: later, not built"]
     ENG["Workflow engine"]
-    SESS["Claude Code session directory: later slice"]
+    SESS["Session home: .claude/settings.json, written by the engine"]
     OC["opencode child process"]
     CFG -->|"1. read"| GENR
     LATER -.->|"referenced by path"| CFG
@@ -204,25 +239,29 @@ flowchart LR
     GENR -.->|"6. later"| PXY
     EJ -->|"7. loader built, not wired yet"| ENG
     ENG -->|"8. env pair OPENCODE_CONFIG_CONTENT"| OC
-    CCS -.->|"9. placed by the harness environment slice"| SESS
+    ENG -->|"9. writes the same settings at session start"| SESS
 ```
 
 *Figure 2: the generator reads the config directory, takes the selected harness from the file or
 the `--harness` flag, and writes a fixed output tree with one harness file, not both. The engine
 can load `engine.json` (loader built, not wired yet); the opencode config reaches opencode through
-the engine's environment; the Claude Code file waits for a later slice.*
+the engine's environment; the engine writes the Claude Code settings into the session home. The
+harness files in the tree are reference copies.*
 
 1. The generator reads `workcell.yaml` in the config directory. It holds harness-neutral agents
    (the permission ceiling for now), a `harnesses` section with each harness's settings side by
-   side, the selected `harness`, and named secrets. Instruction files and skills are later; this
-   slice does not read them.
+   side, the selected `harness`, and named secrets. It may also hold `sessions_root`, `sandbox`
+   and `model_proxy`. Instruction files and skills are later; this slice does not read them.
 2. `workcell generate --harness <name>` overrides the selected harness for one run. Without the
    flag the file's `harness` is used. The command prints the harness it used.
 3. It writes `engine.json`, always: the agent table, with every agent bound to the selected
-   harness, its command, arguments, environment names and the agent's permission ceiling. Secrets
-   never appear in it.
+   harness, its command, arguments, environment names and the agent's permission ceiling. It also
+   carries `sessions_root` and the `sandbox` block. With a model proxy and Claude Code selected, it
+   adds the model base URL and placeholder token to the agent's pairs and the proxy host to the
+   allowed domains. Secrets never appear in it.
 4. It writes `claude-code/.claude/settings.json` only if Claude Code is the selected harness. The
-   content is the ask-for-everything form of ADR-0013.
+   content is the ask-for-everything form of ADR-0013. This file is a reference copy for review
+   (step 9); nothing reads it.
 5. It writes `opencode/opencode.json` only if opencode is the selected harness, with the same idea.
    This file is a reference copy for review. opencode receives the same text through the
    `OPENCODE_CONFIG_CONTENT` environment pair in `engine.json` (step 8), and nothing reads the file.
@@ -232,9 +271,18 @@ the engine's environment; the Claude Code file waits for a later slice.*
    running engine uses it yet; the control plane will wire it. At load, it refuses an opencode
    agent whose `OPENCODE_CONFIG_CONTENT` is missing or does not parse as a JSON object.
 8. For an opencode agent the engine puts the ask-everything text in the child's environment as
-   `OPENCODE_CONFIG_CONTENT`. This is how opencode asks today.
-9. Putting the Claude Code file in a session's working directory is a later slice (the harness
-   environment). Until then a real Claude Code session does not ask.
+   `OPENCODE_CONFIG_CONTENT`. This is how opencode asks today. Only opencode 2.x is supported.
+   opencode under srt was run only with 1.19.6, which rejects the 2.x config form
+   ([ADR-0017](adr/0017-harness-environment-contract.md)).
+9. For a Claude Code agent the engine writes the same settings text into `.claude/settings.json`
+   under the session home, which it sets as the Claude config directory, at every session start
+   ([ADR-0017](adr/0017-harness-environment-contract.md), Proposed). It never writes into the
+   step's working directory. The live run under srt confirmed that Claude Code reads it there and
+   asks the engine; with the file removed it did not ask. A repo's own `.claude/settings.json` in
+   the working directory did not override it.
+10. The generator emits model settings (base URL and placeholder token) for Claude Code only. For
+    opencode it emits only the ask-everything config, until its model settings are tested with
+    opencode 2.x.
 
 The output is deterministic: no timestamps, no absolute paths, files sorted by path. The same config
 with the other harness selected gives a different, equally deterministic tree.
@@ -277,8 +325,9 @@ do.*
    workflow and step ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). The generator
    writes the form for the selected harness (Figure 2). The opencode form reaches opencode through
    the engine's
-   environment. The Claude Code file is generated but not yet placed in a session directory, so a
-   real Claude Code session does not ask until the harness-environment slice.
+   environment. The Claude Code form is written by the engine into the session's Claude config
+   directory ([ADR-0017](adr/0017-harness-environment-contract.md)); the live run under srt
+   confirmed that Claude Code then asks the engine. opencode 2.x under srt is untested.
 2. The engine looks up the effective policy by ACP tool-call kind (read, search, edit, delete,
    move, execute, fetch, think, other). Unlisted kinds are denied.
 3. The policy is the agent definition's ceiling, narrowed by the step. A step may only narrow it,
@@ -372,7 +421,7 @@ sequenceDiagram
     alt a logged turn ended with end_turn
         EXE-->>ENG: finish from the log, no harness launched
     else no finished turn
-        EXE->>HAR: launch the child, cleared environment, names only
+        EXE->>HAR: launch the child, cleared environment, in its session directory
         EXE->>HAR: initialize
         EXE->>HAR: session/resume, else session/load, else session/new
         EXE->>LOG: session_started and prompt_sent, through the sink
@@ -411,9 +460,13 @@ logs the turn; the engine then records the step result.*
 4. The executor reads the resume plan from those earlier events.
 5. If the latest logged turn ended with `end_turn`, the step finishes from that record. No harness
    is launched and nothing is sent. The run goes to message 24.
-6. Otherwise the executor launches the harness as a child process with a cleared environment. The
-   child gets only the variables the harness lists by name, its fixed non-secret pairs and a small
-   per-platform base (`PATH` and the like). Nothing else of the engine's environment reaches it.
+6. Otherwise the executor creates or reuses the session directory for this run and agent, writes
+   the harness settings into it, and launches the harness as a child process, wrapped in srt with
+   a per-session settings file. The environment is cleared. The child gets only the variables the
+   harness lists by name, its fixed pairs, a small per-platform base (`PATH` and the like) and
+   engine-owned variables that point `HOME` and the scratch directory into the session directory.
+   Nothing else of the engine's environment reaches it
+   ([ADR-0017](adr/0017-harness-environment-contract.md)).
 7. It sends `initialize` and reads the advertised capabilities.
 8. With a stored session id it tries `session/resume`, then `session/load`. If neither works, or
    there is no stored id, it starts a new session.
@@ -441,8 +494,11 @@ logs the turn; the engine then records the step result.*
 20. The prompt response gives the stop reason.
 21. The executor logs `turn_ended` with the stop reason, the full text and the denied requests.
 22. It closes the session if the harness advertised `session/close`, then closes the connection.
-    The child gets a short grace period to exit, then the engine kills it. A dropped step kills it
-    at once.
+    On a normal finish the engine closes stdin and waits a short grace period. On Unix, if the
+    leader is still running it sends SIGTERM to the process group and waits again. On every path
+    it then sends SIGKILL to the whole group while the leader is still unreaped, and only then
+    reaps the leader. On Windows only the direct child is killed. A dropped step kills at once.
+    The session directory stays until the run completes.
 23. It returns the step output, or a step error whose kind is `failed`, `permission_denied` or
     `cancelled`. A `cancelled` turn after a deny is `permission_denied`. Its message names only
     the count and the tool kinds, never titles.
@@ -456,6 +512,93 @@ because the engine has no cancel API yet.
 
 Renders: "Workflow engine" and Figure 3 in this document
 ([ADR-0015](adr/0015-acp-step-executor.md)). Non-normative: the text is authoritative.
+
+## Figure 6: the harness environment
+
+```mermaid
+flowchart LR
+    subgraph ENGS["Engine, outside the sandbox"]
+        ENG["Workflow engine"]
+        SESS["Session dir: sessions_root, run_id, agent. Holds home, tmp, srt-settings.json"]
+        MARK["Run marker: .workcell-run in the run_id directory"]
+    end
+    subgraph SBX["srt sandbox"]
+        subgraph HENV["Harness environment, cleared first"]
+            E1["1 base: PATH, LANG"]
+            E2["2 pass-through names, never credential names"]
+            E3["3 fixed pairs: Claude Code only gets placeholder token and model base URL"]
+            E4["4 engine-owned: HOME, TMPDIR, CLAUDE_CONFIG_DIR for Claude Code"]
+            E4B["4 opencode: OPENCODE_CONFIG_CONTENT, ask-everything config, no settings file"]
+            E5["5 added by srt: proxy and tool variables"]
+        end
+        HARN["Harness"]
+        FS["Writable: step cwd, home, tmp. Elsewhere read-only. deny_read paths unreadable"]
+    end
+    SPX["srt proxy: allowed domains only"]
+    MODP["agentgateway model proxy: injects the real credential"]
+    EGR["agentgateway egress: HTTPS CONNECT only"]
+    UP["Upstreams"]
+    NEVER["Never inside: secret values, credentials files, user or global harness config"]
+    ENG -->|"1. create"| SESS
+    SESS -->|"2. home, tmp and settings file become paths and the env"| HENV
+    HENV --> HARN
+    ENG <-->|"3. ACP over stdio, permission requests go to the engine"| HARN
+    HARN --- FS
+    HARN -->|"4. all network traffic"| SPX
+    SPX -->|"5. model calls"| MODP
+    SPX -->|"6. other HTTPS"| EGR
+    MODP --> UP
+    EGR --> UP
+    ENG -->|"7. run completed: delete run_id directory only if marked"| SESS
+    MARK -.- SESS
+    NEVER -.- HARN
+```
+
+*Figure 6: the engine builds a session directory and a cleared environment, runs the harness under
+srt with writable paths limited to that session, and deletes the marked directory when the run
+completes. Edge 5 is the design; as measured, srt's proxy refuses the in-container model proxy.*
+
+1. The engine creates `<sessions_root>/<run_id>/<agent>/` on the first step of that run and agent,
+   and an empty marker file `.workcell-run` in the run directory. The step working directory must
+   be absolute and must exist, or the launch fails first. The session holds `home/` (for Claude
+   Code, `home/.claude/settings.json`), `tmp/` and, under srt, `srt-settings.json`. Placing a file
+   never follows links, since the harness can write in `home/`: a link or non-directory where a
+   directory is needed is replaced, and a `home`, `tmp` or run directory that is a link is
+   refused. Later steps and retries reuse the session, so resume finds its history.
+2. The engine builds the child's environment in groups, and a later group wins. Group 1 is a small
+   base copied from the engine (`PATH`, `LANG`, plus a few names on Windows). Group 2 is the
+   harness's pass-through names. Group 3 is its fixed pairs. Model settings (the placeholder token
+   and the model proxy base URL, when one is configured) are emitted for Claude Code only; for
+   opencode they wait until tested with opencode 2.x. Group 4 is `HOME` and `TMPDIR`, set to
+   session paths, plus `CLAUDE_CONFIG_DIR` for Claude Code. opencode has no settings file. Its
+   ask-everything config travels in the fixed variable `OPENCODE_CONFIG_CONTENT`. Config load
+   refuses a credential name as a pass-through name, and allows a credential-named fixed pair only
+   with the placeholder value. Names the engine owns and proxy names cannot be set by config.
+   Group 5 is what srt itself adds inside the sandbox: proxy variables and some tool variables.
+   srt also sets `TMPDIR` to a path that is not writable, so the engine re-asserts its own.
+3. The engine drives the harness over ACP on stdio. Every tool call arrives as a permission
+   request that goes to the engine (Figure 3).
+4. The harness has no network interface. All traffic leaves through srt's proxy, which enforces
+   `allowed_domains`. srt may write only to the step's working directory, the session `home/` and
+   `tmp/`. It may read everywhere except the `deny_read` paths.
+5. Model calls go to the agentgateway model proxy, which injects the real credential
+   ([ADR-0011](adr/0011-claude-subscription-auth.md)).
+6. The harness's other HTTPS goes to the agentgateway CONNECT egress
+   ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)).
+7. When the run completes, the engine deletes `<sessions_root>/<run_id>/`, only if the marker is
+   there. An absent directory is success. A directory without the marker, or a link, is refused
+   and nothing is deleted. A failed run keeps its directory so a retry can reattach. Removing
+   abandoned ones is a later control-plane job.
+
+Never inside the sandbox: secret values, credentials files such as `.credentials.json`, and any
+user or global harness config. The credential-name list can miss a name, so the sandbox and the
+proxies remain the boundary ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). As measured, the
+in-container model proxy is not reachable through srt's proxy (see the open questions), and the
+agentgateway side is not built yet. A harness can read another session's directory; this is a
+recorded limit.
+
+Renders: Figure 5 and the harness environment contract
+([ADR-0017](adr/0017-harness-environment-contract.md)). Non-normative: the text is authoritative.
 
 ## Security model in brief
 
@@ -473,9 +616,21 @@ Renders: "Workflow engine" and Figure 3 in this document
 - The harness child that the engine starts has a cleared environment. The engine's own
   environment may hold secrets (the third zone above), so inheriting it would break the first
   zone's rule. The child gets only an allow-list: variables the harness lists by name, its fixed
-  non-secret pairs and a small per-platform base. The event log records names only, never values.
-  A variable that is passed by name still passes its value, so real harness auth goes through the
-  proxies, not the environment ([ADR-0015](adr/0015-acp-step-executor.md)).
+  pairs, a small per-platform base and engine-owned variables that point its home and scratch
+  directories into a per-run, per-agent session directory. The event log records names only, never
+  values. A variable that is passed by name still passes its value, so the engine config loader
+  refuses credential names as pass-through names, and allows a credential-named fixed pair only
+  with the fake placeholder value. Engine-owned and proxy names cannot be set by config. srt itself
+  adds proxy and tool variables inside the sandbox; they carry srt's own per-session proxy login,
+  not a model or service secret. The name list can miss a name, so the sandbox and the proxies
+  stay the boundary. Real harness auth goes through the proxies, not the environment
+  ([ADR-0015](adr/0015-acp-step-executor.md),
+  [ADR-0017](adr/0017-harness-environment-contract.md), Proposed).
+- The engine wraps the harness in srt with a settings file it writes for each session. srt lets a
+  harness read anywhere outside the paths listed as unreadable, so other sessions' directories
+  and generated config are readable and must never hold a secret. This is a recorded limit: one
+  agent can read another agent's history. Writes are limited to the step's working directory and
+  the session's own home and scratch directory.
 - Egress is an allowlist, enforced twice: by the sandbox runtime inside the sandbox, and by
   agentgateway at the container edge (ADR-0009). The harness's own HTTPS traffic leaves the pod
   only through the controlled egress to listed hosts.
@@ -523,8 +678,17 @@ policy (ADR-0013).
   client-credentials path once a stable agentgateway release has it.
 - **ACP adapter auth path.** How the Claude Code ACP adapter takes its token and base URL, so the
   placeholder and the proxy hold end to end.
-- **srt in the loop.** ADR-0012 tested srt start-up only. A model round trip and model-driven
-  tool use inside srt are untested, as are arm64 and SELinux hosts. The seccomp profile has been
+- **Model proxy reachable through srt.** Open for the proxy slice. srt's proxy refuses a target
+  that resolves to loopback or to the container's own addresses, and its allow-list rejects
+  single-label names. An address that bypasses the proxy leaves the harness hanging with no
+  network interface. Only a model endpoint in a separate pod behind a service name worked. So the
+  model proxy in the same container (ADR-0001, ADR-0009) is not reachable through srt's proxy as
+  measured. Solving it is the first job of the proxy slice (for example an srt setting, an
+  upstream proxy, or an address that is not the container's own).
+- **srt in the loop.** ADR-0012 tested srt start-up. The live run happened: real Claude Code under
+  real srt asked the engine before a tool call, with the engine-placed settings (ADR-0017, "Live
+  run"). Still open: opencode 2.x under srt, a real model round trip and the agentgateway side,
+  as are arm64 and SELinux hosts. The seccomp profile has been
   narrowed: it allows the resolved default plus five extra syscalls (unshare, clone, mount,
   umount2, pivot_root) to every process in the container. The profile is checked in under
   `spikes/sandbox-in-pod/seccomp/`. See "Seccomp narrowing" in
@@ -537,18 +701,18 @@ policy (ADR-0013).
 - **ACP executor gaps** ([ADR-0015](adr/0015-acp-step-executor.md)). The approval API shape and
   timeouts (also ADR-0013). Cancel, including `session/cancel` for a held request. What the
   `session` field means; it is refused for now. On Windows only the harness child is killed, so a
-  grandchild it started can outlive it; the Unix group kill is untested. The full environment
-  contract for a sandboxed harness (base list owner, home and config directories, secret
-  references, what srt adds) needs its own ADR in the srt slice. Tests used a fake agent only, so
-  a real Claude Code and opencode, and srt, are unchecked.
+  grandchild it started can outlive it; Windows is a development platform only
+  ([ADR-0017](adr/0017-harness-environment-contract.md)). Decided and deferred: a start-up time
+  limit for ACP `initialize`, and removing the session directories of failed runs that are never
+  retried.
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
   and which do not (MCP config differs across harnesses)? Permissions and launch now have a
   generic form ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
   [ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). How the generator maps
   referenced instruction files, skills, MCP servers and model choice to each harness is open.
-- **Harness environment and the proxy config.** Who places the Claude Code settings file in a
-  session directory, and where harness home and config directories live. How the proxy slice
-  consumes the named secrets (ADR-0016).
+- **The proxy config.** How the proxy slice consumes the named secrets (ADR-0016). The address
+  form for the model proxy is its own entry above
+  ([ADR-0017](adr/0017-harness-environment-contract.md)).
 
 ## Placeholders
 

@@ -128,6 +128,13 @@ impl<X: StepExecutor> LocalEngine<X> {
         tokio::task::spawn_blocking(move || log.append(event)).await??;
         Ok(())
     }
+
+    /// Tell the executor the run has completed.
+    async fn clean_up(&self, run_id: &str) {
+        // Best effort: the run is already complete in the log, so a clean-up failure must not
+        // fail it, and the engine has no logging. The next call for this run tries again.
+        let _ = self.executor.run_finished(run_id).await;
+    }
 }
 
 impl<X: StepExecutor> Engine for LocalEngine<X> {
@@ -167,6 +174,8 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
             }
         }
         if let Some(output) = state.finished.take() {
+            // A crash between the log write and the clean-up is repaired here.
+            self.clean_up(run_id).await;
             return Ok(RunOutcome::Completed { output });
         }
 
@@ -245,6 +254,7 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         let payload = json!({ "output": last_output });
         self.append(run_event(run_id, EventKind::RunCompleted, payload))
             .await?;
+        self.clean_up(run_id).await;
         Ok(RunOutcome::Completed {
             output: last_output,
         })
@@ -441,9 +451,21 @@ mod tests {
     struct Fake {
         calls: Mutex<Vec<(String, u32)>>,
         fail: Mutex<BTreeSet<(String, u32)>>,
+        /// The run ids `run_finished` was called with.
+        finished: Mutex<Vec<String>>,
+        /// Make `run_finished` return an error.
+        finish_fails: std::sync::atomic::AtomicBool,
     }
 
     impl StepExecutor for &Fake {
+        async fn run_finished(&self, run_id: &str) -> Result<(), StepError> {
+            self.finished.lock().unwrap().push(run_id.to_owned());
+            if self.finish_fails.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(StepError::failed("clean-up failed"));
+            }
+            Ok(())
+        }
+
         async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {
             let key = (request.step_path.clone(), request.attempt);
             self.calls.lock().unwrap().push(key.clone());
@@ -560,5 +582,52 @@ mod tests {
             }
         );
         assert_eq!(*fake.calls.lock().unwrap(), [("/do/1/two".to_owned(), 2)]);
+    }
+
+    #[tokio::test]
+    async fn run_finished_is_called_once_per_completed_call_and_never_for_a_failure() {
+        let log = EventLog::open_in_memory().unwrap();
+        let fake = Fake::default();
+        fake.fail
+            .lock()
+            .unwrap()
+            .insert(("/do/1/two".to_owned(), 1));
+        let engine = LocalEngine::new(log.clone(), &fake);
+        let workflow = two_steps();
+        engine.run("r", &workflow, json!({})).await.unwrap();
+        assert!(fake.finished.lock().unwrap().is_empty());
+
+        // The retry completes the run.
+        engine.run("r", &workflow, json!({})).await.unwrap();
+        assert_eq!(*fake.finished.lock().unwrap(), ["r"]);
+
+        // A repeat call finds the run completed and cleans up again, without running a step.
+        fake.calls.lock().unwrap().clear();
+        engine.run("r", &workflow, json!({})).await.unwrap();
+        assert_eq!(*fake.finished.lock().unwrap(), ["r", "r"]);
+        assert!(fake.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_run_finished_error_leaves_the_run_completed() {
+        let log = EventLog::open_in_memory().unwrap();
+        let fake = Fake::default();
+        fake.finish_fails
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let engine = LocalEngine::new(log.clone(), &fake);
+        let workflow = two_steps();
+        let expected = RunOutcome::Completed {
+            output: json!("out:two"),
+        };
+        assert_eq!(
+            engine.run("r", &workflow, json!({})).await.unwrap(),
+            expected
+        );
+        assert_eq!(
+            engine.run("r", &workflow, json!({})).await.unwrap(),
+            expected
+        );
+        assert_eq!(fake.finished.lock().unwrap().len(), 2);
+        assert_eq!(kinds(&log).last(), Some(&EventKind::RunCompleted));
     }
 }

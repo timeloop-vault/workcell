@@ -8,6 +8,7 @@
 //! never appear here; `env_fixed` values must not be secret.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use thiserror::Error;
 
 use crate::acp::{
     AgentDefinition, AgentTable, ClaudeCode, LaunchSpec, OPENCODE_CONFIG_ENV, Opencode,
+    PLACEHOLDER_CREDENTIAL, is_credential_name, is_engine_owned_name, is_proxy_name,
 };
 use crate::model::{PermissionAction, PermissionKind};
 
@@ -49,12 +51,56 @@ pub struct AgentConfig {
     pub permissions: BTreeMap<PermissionKind, PermissionAction>,
 }
 
+/// How the engine wraps a harness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SandboxConfig {
+    /// No sandbox. An explicit opt-out for Windows development and tests only. A struct variant
+    /// so that `deny_unknown_fields` refuses extra keys next to `"kind":"none"`.
+    None {},
+    /// Wrap the harness in srt (`@anthropic-ai/sandbox-runtime`).
+    Srt {
+        /// The srt command to run.
+        command: String,
+        /// Whether srt runs with its weaker nested sandbox.
+        weaker_nested: bool,
+        /// Domains the sandbox may reach through srt's proxy.
+        allowed_domains: Vec<String>,
+        /// Paths the sandbox may not read, such as where the proxies' secret files are mounted.
+        deny_read: Vec<String>,
+    },
+}
+
+impl SandboxConfig {
+    /// The kind name as it appears in config and events: `none` or `srt`.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::None {} => "none",
+            Self::Srt { .. } => "srt",
+        }
+    }
+}
+
+/// What the ACP executor needs to launch a harness: where session directories live and how the
+/// harness is wrapped. There is no default; a caller states the sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessEnvironment {
+    /// Absolute path under which one session directory per run and agent is created.
+    pub sessions_root: PathBuf,
+    /// How harnesses are wrapped.
+    pub sandbox: SandboxConfig,
+}
+
 /// The whole engine config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EngineConfig {
     /// The file format version; must be [`ENGINE_CONFIG_VERSION`].
     pub version: u32,
+    /// Absolute path under which the engine creates one session directory per run and agent.
+    pub sessions_root: String,
+    /// How harnesses are wrapped.
+    pub sandbox: SandboxConfig,
     /// Agent name to its config.
     pub agents: BTreeMap<String, AgentConfig>,
 }
@@ -82,18 +128,76 @@ pub enum EngineConfigError {
         /// The agent name.
         agent: String,
     },
+
+    /// `sessions_root` is not an absolute path.
+    #[error("sessions_root must be an absolute path")]
+    RelativeSessionsRoot,
+
+    /// An agent passes a credential-named variable through from the engine's environment.
+    #[error("agent `{agent}` passes through `{name}`, which is a credential name")]
+    CredentialPassthrough {
+        /// The agent name.
+        agent: String,
+        /// The variable name (never its value).
+        name: String,
+    },
+
+    /// An agent sets a credential-named variable to something other than the placeholder.
+    #[error(
+        "agent `{agent}` sets `{name}`, a credential name, to a value other than the placeholder"
+    )]
+    CredentialNotPlaceholder {
+        /// The agent name.
+        agent: String,
+        /// The variable name (never its value).
+        name: String,
+    },
+
+    /// An agent uses a variable the engine owns (it sets it to a session path).
+    #[error("agent `{agent}` uses `{name}`, which the engine owns")]
+    EngineOwnedEnv {
+        /// The agent name.
+        agent: String,
+        /// The variable name.
+        name: String,
+    },
+
+    /// An agent uses a proxy variable that srt sets.
+    #[error("agent `{agent}` uses `{name}`, a proxy variable that srt sets")]
+    ProxyEnv {
+        /// The agent name.
+        agent: String,
+        /// The variable name.
+        name: String,
+    },
+}
+
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || std::path::Path::new(path).is_absolute()
 }
 
 impl EngineConfig {
     /// Parse and validate an engine config.
     pub fn from_json(text: &str) -> Result<Self, EngineConfigError> {
         let config: Self = serde_json::from_str(text)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Check the rules `from_json` applies. Errors name the agent and the variable name, never a
+    /// value.
+    pub fn validate(&self) -> Result<(), EngineConfigError> {
+        let config = self;
         if config.version != ENGINE_CONFIG_VERSION {
             return Err(EngineConfigError::UnsupportedVersion {
                 found: config.version,
             });
         }
+        if !is_absolute(&config.sessions_root) {
+            return Err(EngineConfigError::RelativeSessionsRoot);
+        }
         for (name, agent) in &config.agents {
+            check_env(name, agent)?;
             let has_ask_config = agent.env_fixed.get(OPENCODE_CONFIG_ENV).is_some_and(|v| {
                 matches!(
                     serde_json::from_str::<serde_json::Value>(v),
@@ -106,7 +210,7 @@ impl EngineConfig {
                 });
             }
         }
-        Ok(config)
+        Ok(())
     }
 
     /// Pretty JSON with one trailing newline. The output is deterministic.
@@ -114,6 +218,14 @@ impl EngineConfig {
         let mut text = serde_json::to_string_pretty(self)?;
         text.push('\n');
         Ok(text)
+    }
+
+    /// The session root and sandbox the ACP executor launches harnesses with.
+    pub fn environment(&self) -> HarnessEnvironment {
+        HarnessEnvironment {
+            sessions_root: PathBuf::from(&self.sessions_root),
+            sandbox: self.sandbox.clone(),
+        }
     }
 
     /// Build the agent table the ACP executor runs: each agent's launch spec wrapped in its
@@ -146,12 +258,55 @@ impl EngineConfig {
     }
 }
 
+/// The environment rules of one agent (docs/adr/0003-no-secrets-in-the-sandbox.md).
+fn check_env(agent_name: &str, agent: &AgentConfig) -> Result<(), EngineConfigError> {
+    let agent_s = || agent_name.to_owned();
+    let names = agent
+        .env_passthrough
+        .iter()
+        .chain(agent.env_fixed.keys())
+        .map(String::as_str);
+    for name in names {
+        if is_engine_owned_name(name) {
+            return Err(EngineConfigError::EngineOwnedEnv {
+                agent: agent_s(),
+                name: name.to_owned(),
+            });
+        }
+        if is_proxy_name(name) {
+            return Err(EngineConfigError::ProxyEnv {
+                agent: agent_s(),
+                name: name.to_owned(),
+            });
+        }
+    }
+    for name in &agent.env_passthrough {
+        if is_credential_name(name) {
+            return Err(EngineConfigError::CredentialPassthrough {
+                agent: agent_s(),
+                name: name.clone(),
+            });
+        }
+    }
+    for (name, value) in &agent.env_fixed {
+        if is_credential_name(name) && value != PLACEHOLDER_CREDENTIAL {
+            return Err(EngineConfigError::CredentialNotPlaceholder {
+                agent: agent_s(),
+                name: name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SAMPLE: &str = r#"{
   "version": 1,
+  "sessions_root": "/var/lib/workcell/sessions",
+  "sandbox": {"kind": "srt", "command": "srt", "weaker_nested": false, "allowed_domains": ["example.com"], "deny_read": ["/run/secrets"]},
   "agents": {
     "coder": {
       "harness": "claude-code",
@@ -284,6 +439,151 @@ mod tests {
                 "{bad}"
             );
             assert!(!err.to_string().contains("sk-test"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn sandbox_round_trips_for_both_kinds() {
+        let srt = SandboxConfig::Srt {
+            command: "srt".into(),
+            weaker_nested: true,
+            allowed_domains: vec!["example.com".into()],
+            deny_read: vec!["/run/secrets".into()],
+        };
+        let text = serde_json::to_string(&srt).unwrap();
+        assert_eq!(
+            text,
+            r#"{"kind":"srt","command":"srt","weaker_nested":true,"allowed_domains":["example.com"],"deny_read":["/run/secrets"]}"#
+        );
+        assert_eq!(serde_json::from_str::<SandboxConfig>(&text).unwrap(), srt);
+        let none = serde_json::to_string(&SandboxConfig::None {}).unwrap();
+        assert_eq!(none, r#"{"kind":"none"}"#);
+        assert_eq!(
+            serde_json::from_str::<SandboxConfig>(&none).unwrap(),
+            SandboxConfig::None {}
+        );
+        let mut v = sample_value();
+        v["sandbox"] = serde_json::json!({"kind": "none"});
+        assert_eq!(load(&v).unwrap().sandbox, SandboxConfig::None {});
+    }
+
+    #[test]
+    fn sandbox_shape_is_strict() {
+        for bad in [
+            serde_json::json!({"kind": "other"}),
+            serde_json::json!({"kind": "none", "extra": 1}),
+            serde_json::json!({"kind": "srt", "command": "srt"}),
+            serde_json::json!({"kind": "srt", "command": "srt", "weaker_nested": false,
+                "allowed_domains": [], "deny_read": [], "extra": 1}),
+        ] {
+            let mut v = sample_value();
+            v["sandbox"] = bad;
+            assert!(matches!(load(&v), Err(EngineConfigError::Json(_))));
+        }
+        let mut v = sample_value();
+        v.as_object_mut().unwrap().remove("sandbox");
+        assert!(matches!(load(&v), Err(EngineConfigError::Json(_))));
+        let mut v = sample_value();
+        v.as_object_mut().unwrap().remove("sessions_root");
+        assert!(matches!(load(&v), Err(EngineConfigError::Json(_))));
+    }
+
+    #[test]
+    fn a_relative_sessions_root_is_rejected() {
+        for bad in ["", "sessions", "./sessions", "../x"] {
+            let mut v = sample_value();
+            v["sessions_root"] = bad.into();
+            assert!(
+                matches!(load(&v), Err(EngineConfigError::RelativeSessionsRoot)),
+                "{bad}"
+            );
+        }
+        let mut v = sample_value();
+        v["sessions_root"] = "/srv/sessions".into();
+        assert!(load(&v).is_ok());
+    }
+
+    fn with_env(passthrough: &[&str], fixed: &[(&str, &str)]) -> serde_json::Value {
+        let mut v = sample_value();
+        v["agents"]["coder"]["env_passthrough"] = serde_json::json!(passthrough);
+        let fixed: serde_json::Map<String, serde_json::Value> = fixed
+            .iter()
+            .map(|(k, val)| ((*k).to_owned(), (*val).into()))
+            .collect();
+        v["agents"]["coder"]["env_fixed"] = fixed.into();
+        v
+    }
+
+    #[test]
+    fn credential_names_are_refused_as_pass_through() {
+        for name in ["ANTHROPIC_API_KEY", "github_token", "EXAMPLE_PASSWORD"] {
+            let err = load(&with_env(&[name], &[])).unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    EngineConfigError::CredentialPassthrough { agent, name: n }
+                        if agent == "coder" && n == name
+                ),
+                "{name}"
+            );
+            let text = err.to_string();
+            assert!(text.contains("coder") && text.contains(name));
+        }
+        assert!(load(&with_env(&["EXAMPLE_FLAG", "CLAUDE_CODE_EXECUTABLE"], &[])).is_ok());
+    }
+
+    #[test]
+    fn a_credential_name_in_fixed_must_be_the_placeholder() {
+        let ok = with_env(
+            &[],
+            &[
+                ("CLAUDE_CODE_OAUTH_TOKEN", PLACEHOLDER_CREDENTIAL),
+                ("EXAMPLE_FLAG", "anything"),
+            ],
+        );
+        assert!(load(&ok).is_ok());
+        let fake = "sk-test-not-a-real-key";
+        let err = load(&with_env(&[], &[("CLAUDE_CODE_OAUTH_TOKEN", fake)])).unwrap_err();
+        assert!(matches!(
+            &err,
+            EngineConfigError::CredentialNotPlaceholder { agent, name }
+                if agent == "coder" && name == "CLAUDE_CODE_OAUTH_TOKEN"
+        ));
+        let text = err.to_string();
+        assert!(text.contains("CLAUDE_CODE_OAUTH_TOKEN") && !text.contains(fake));
+        // An unlisted name with a credential suffix is covered too.
+        assert!(load(&with_env(&[], &[("EXAMPLE_API_KEY", fake)])).is_err());
+    }
+
+    #[test]
+    fn engine_owned_and_proxy_names_are_refused_in_both_places() {
+        for name in ["HOME", "tmpdir", "CLAUDE_CONFIG_DIR", "USERPROFILE", "TEMP"] {
+            for v in [with_env(&[name], &[]), with_env(&[], &[(name, "x-value")])] {
+                let err = load(&v).unwrap_err();
+                assert!(
+                    matches!(
+                        &err,
+                        EngineConfigError::EngineOwnedEnv { agent, name: n }
+                            if agent == "coder" && n == name
+                    ),
+                    "{name}"
+                );
+                assert!(!err.to_string().contains("x-value"));
+            }
+        }
+        for name in ["HTTP_PROXY", "https_proxy", "ALL_PROXY", "No_Proxy"] {
+            for v in [with_env(&[name], &[]), with_env(&[], &[(name, "x-value")])] {
+                let err = load(&v).unwrap_err();
+                assert!(
+                    matches!(
+                        &err,
+                        EngineConfigError::ProxyEnv { agent, name: n }
+                            if agent == "coder" && n == name
+                    ),
+                    "{name}"
+                );
+                assert!(!err.to_string().contains("x-value"));
+            }
         }
     }
 

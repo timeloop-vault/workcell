@@ -3,8 +3,8 @@
 use serde_saphyr::options::DuplicateKeyPolicy;
 use workcell_engine::acp::OPENCODE_CONFIG_ENV;
 
-use crate::error::ConfigError;
-use crate::model::{SecretSource, WorkcellConfig, harness_name};
+use crate::error::{ConfigError, ModelProxyUrlError};
+use crate::model::{SandboxKind, SecretSource, WorkcellConfig, harness_name};
 
 /// The only config version this crate reads.
 pub const CONFIG_VERSION: u32 = 1;
@@ -119,7 +119,134 @@ fn validate(config: &WorkcellConfig) -> Result<(), ConfigError> {
             }
         }
     }
+    validate_environment(config)
+}
+
+/// Same test the engine applies to `sessions_root`.
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || std::path::Path::new(path).is_absolute()
+}
+
+/// The `sessions_root`, `sandbox` and `model_proxy` sections.
+fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
+    if let Some(root) = &config.sessions_root
+        && !is_absolute(root)
+    {
+        return Err(ConfigError::RelativeSessionsRoot);
+    }
+    if let Some(sandbox) = &config.sandbox {
+        match sandbox.kind {
+            SandboxKind::None => {
+                let keys = [
+                    ("command", sandbox.command.is_some()),
+                    ("weaker_nested", sandbox.weaker_nested.is_some()),
+                    ("allowed_domains", sandbox.allowed_domains.is_some()),
+                    ("deny_read", sandbox.deny_read.is_some()),
+                ];
+                if let Some((key, _)) = keys.into_iter().find(|(_, present)| *present) {
+                    return Err(ConfigError::SandboxNoneWithOption { key });
+                }
+            }
+            SandboxKind::Srt => {
+                if sandbox.command.as_deref() == Some("") {
+                    return Err(ConfigError::EmptySandboxCommand);
+                }
+                if let Some(path) = sandbox.deny_read.iter().flatten().find(|p| !is_absolute(p)) {
+                    return Err(ConfigError::RelativeDenyRead { path: path.clone() });
+                }
+                if sandbox
+                    .allowed_domains
+                    .iter()
+                    .flatten()
+                    .any(String::is_empty)
+                {
+                    return Err(ConfigError::EmptyAllowedDomain);
+                }
+            }
+        }
+    }
+    model_proxy_host(config)?;
     Ok(())
+}
+
+/// The model proxy host, checked against the sandbox kind. `None` when there is no proxy.
+///
+/// Under srt (also the default with no `sandbox` section) every request leaves through srt's
+/// proxy, which refuses single-label names, and srt's `NO_PROXY` makes an IPv4 literal bypass
+/// it. So the host must be a name with two or more labels and not an IPv4 literal. With
+/// `sandbox: none` those two rules do not apply.
+pub(crate) fn model_proxy_host(
+    config: &WorkcellConfig,
+) -> Result<Option<String>, ModelProxyUrlError> {
+    let Some(proxy) = &config.model_proxy else {
+        return Ok(None);
+    };
+    let host = host_of_url(&proxy.url)?;
+    let srt = config
+        .sandbox
+        .as_ref()
+        .is_none_or(|s| s.kind == SandboxKind::Srt);
+    if srt {
+        if host
+            .split('.')
+            .all(|l| l.chars().all(|c| c.is_ascii_digit()))
+        {
+            return Err(ModelProxyUrlError::Ipv4UnderSrt);
+        }
+        if !host.contains('.') {
+            return Err(ModelProxyUrlError::SingleLabelUnderSrt);
+        }
+    }
+    Ok(Some(host))
+}
+
+/// The host of an `http` or `https` URL, lowercased, with no scheme, port or path.
+///
+/// A small parser over `std`. It refuses a query or fragment, user information, an empty host,
+/// bracketed IPv6 forms, a trailing dot, a host with an empty label, a label over 63 characters,
+/// a label with characters outside letters, digits and `-` or one that starts or ends with `-`,
+/// and a non-numeric port. The errors never quote the URL.
+pub(crate) fn host_of_url(url: &str) -> Result<String, ModelProxyUrlError> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or(ModelProxyUrlError::Scheme)?;
+    if rest.contains(['?', '#']) {
+        return Err(ModelProxyUrlError::QueryOrFragment);
+    }
+    let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
+    if authority.contains('@') {
+        return Err(ModelProxyUrlError::UserInfo);
+    }
+    if authority.contains('[') || authority.contains(']') {
+        return Err(ModelProxyUrlError::Ipv6);
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if host.is_empty() {
+        return Err(ModelProxyUrlError::EmptyHost);
+    }
+    if host.ends_with('.') {
+        return Err(ModelProxyUrlError::TrailingDot);
+    }
+    let label_ok = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    if !host.split('.').all(label_ok) {
+        return Err(ModelProxyUrlError::BadHost);
+    }
+    if let Some(port) = port
+        && (port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err(ModelProxyUrlError::BadPort);
+    }
+    Ok(host.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -424,6 +551,203 @@ mod tests {
             err(&sample_with("file: /run/secrets/example-model-key", "file: \"\"")),
             ConfigError::EmptySecretFile { secret } if secret == "example-model-key"
         ));
+    }
+
+    fn with_tail(tail: &str) -> String {
+        format!("{SAMPLE}{tail}")
+    }
+
+    #[test]
+    fn the_proxy_host_rules_depend_on_the_sandbox_kind() {
+        let yaml =
+            |sandbox: &str, url: &str| with_tail(&format!("{sandbox}model_proxy:\n  url: {url}\n"));
+        let srt = "sandbox:\n  kind: srt\n";
+        let none = "sandbox:\n  kind: none\n";
+        let single = ModelProxyUrlError::SingleLabelUnderSrt;
+        let ipv4 = ModelProxyUrlError::Ipv4UnderSrt;
+        for sandbox in [srt, ""] {
+            for (url, want) in [
+                ("http://localhost:8080", single),
+                ("http://modelproxy:8080", single),
+                ("http://10.0.0.5:8080", ipv4),
+                ("http://192.0.2.10", ipv4),
+            ] {
+                assert!(
+                    matches!(err(&yaml(sandbox, url)), ConfigError::ModelProxyUrl(w) if w == want),
+                    "{sandbox:?} {url}"
+                );
+            }
+            assert!(load(&yaml(sandbox, "http://model-proxy.example.com:8080")).is_ok());
+            assert!(load(&yaml(sandbox, "http://1.example.com")).is_ok());
+        }
+        for url in [
+            "http://localhost:8080",
+            "http://modelproxy:8080",
+            "http://10.0.0.5:8080",
+            "http://192.0.2.10",
+            "http://model-proxy.example.com:8080",
+        ] {
+            assert!(load(&yaml(none, url)).is_ok(), "{url}");
+        }
+        for e in [single, ipv4] {
+            assert!(!e.to_string().contains("://"));
+        }
+    }
+
+    #[test]
+    fn the_environment_sections_are_optional_and_load() {
+        let config = load(SAMPLE).unwrap();
+        assert!(config.sessions_root.is_none() && config.sandbox.is_none());
+        assert!(config.model_proxy.is_none());
+        let yaml = with_tail(
+            "sessions_root: /srv/sessions\nsandbox:\n  kind: srt\n  command: srt-x\n  \
+             weaker_nested: true\n  allowed_domains: [example.com]\n  deny_read: [/run/secrets]\n\
+             model_proxy:\n  url: http://model-proxy.example.com:8080\n",
+        );
+        let config = load(&yaml).unwrap();
+        assert_eq!(config.sessions_root.as_deref(), Some("/srv/sessions"));
+        let sandbox = config.sandbox.unwrap();
+        assert_eq!(sandbox.kind, SandboxKind::Srt);
+        assert_eq!(sandbox.command.as_deref(), Some("srt-x"));
+        assert_eq!(sandbox.weaker_nested, Some(true));
+        assert_eq!(sandbox.deny_read.unwrap(), ["/run/secrets"]);
+        assert_eq!(
+            config.model_proxy.unwrap().url,
+            "http://model-proxy.example.com:8080"
+        );
+        assert!(load(&with_tail("sandbox:\n  kind: none\n")).is_ok());
+    }
+
+    #[test]
+    fn a_relative_sessions_root_is_refused() {
+        assert!(matches!(
+            err(&with_tail("sessions_root: sessions\n")),
+            ConfigError::RelativeSessionsRoot
+        ));
+    }
+
+    #[test]
+    fn bad_sandbox_sections_are_refused() {
+        assert!(matches!(
+            err(&with_tail("sandbox:\n  kind: srt\n  deny_read: [run/secrets]\n")),
+            ConfigError::RelativeDenyRead { path } if path == "run/secrets"
+        ));
+        assert!(matches!(
+            err(&with_tail("sandbox:\n  kind: srt\n  command: \"\"\n")),
+            ConfigError::EmptySandboxCommand
+        ));
+        assert!(matches!(
+            err(&with_tail(
+                "sandbox:\n  kind: srt\n  allowed_domains: [\"\"]\n"
+            )),
+            ConfigError::EmptyAllowedDomain
+        ));
+        for (line, key) in [
+            ("command: srt", "command"),
+            ("weaker_nested: false", "weaker_nested"),
+            ("allowed_domains: []", "allowed_domains"),
+            ("deny_read: []", "deny_read"),
+        ] {
+            let e = err(&with_tail(&format!("sandbox:\n  kind: none\n  {line}\n")));
+            assert!(
+                matches!(e, ConfigError::SandboxNoneWithOption { key: k } if k == key),
+                "{line}"
+            );
+        }
+        for yaml in [
+            "sandbox: {}\n",
+            "sandbox:\n  kind: docker\n",
+            "sandbox:\n  kind: srt\n  extra: 1\n",
+            "model_proxy: {}\n",
+            "model_proxy:\n  url: http://a.example.com\n  extra: 1\n",
+        ] {
+            assert!(
+                matches!(err(&with_tail(yaml)), ConfigError::Yaml { .. }),
+                "{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_of_url_extracts_the_host() {
+        for (url, host) in [
+            (
+                "http://model-proxy.example.com:8080",
+                "model-proxy.example.com",
+            ),
+            ("https://example.com", "example.com"),
+            ("https://example.com/v1/x", "example.com"),
+            ("http://EXAMPLE.com", "example.com"),
+            (
+                "http://Model-Proxy.Example.COM:80/V1",
+                "model-proxy.example.com",
+            ),
+            ("http://a-b.c1.example.com", "a-b.c1.example.com"),
+            ("http://localhost", "localhost"),
+            ("http://127.0.0.1:80/", "127.0.0.1"),
+        ] {
+            assert_eq!(host_of_url(url).as_deref(), Ok(host), "{url}");
+        }
+    }
+
+    #[test]
+    fn host_labels_are_limited_to_63_characters() {
+        let ok = format!("http://{}.example.com", "a".repeat(63));
+        assert!(host_of_url(&ok).is_ok());
+        let long = format!("http://{}.example.com", "a".repeat(64));
+        assert_eq!(host_of_url(&long), Err(ModelProxyUrlError::BadHost));
+    }
+
+    #[test]
+    fn bad_urls_are_refused_without_being_echoed() {
+        for (url, want) in [
+            ("ftp://example.com", ModelProxyUrlError::Scheme),
+            ("example.com", ModelProxyUrlError::Scheme),
+            ("HTTP://example.com", ModelProxyUrlError::Scheme),
+            ("http://user:pw@example.com", ModelProxyUrlError::UserInfo),
+            ("http://user@example.com", ModelProxyUrlError::UserInfo),
+            ("http://", ModelProxyUrlError::EmptyHost),
+            ("http://:8080", ModelProxyUrlError::EmptyHost),
+            ("http:///path", ModelProxyUrlError::EmptyHost),
+            ("http://[::1]:8080", ModelProxyUrlError::Ipv6),
+            ("http://exa mple.com", ModelProxyUrlError::BadHost),
+            ("http://example.com:", ModelProxyUrlError::BadPort),
+            ("http://example.com:80a", ModelProxyUrlError::BadPort),
+            ("http://..", ModelProxyUrlError::TrailingDot),
+            ("http://-", ModelProxyUrlError::BadHost),
+            ("http://a..b", ModelProxyUrlError::BadHost),
+            ("http://.example.com", ModelProxyUrlError::BadHost),
+            ("http://-a.example.com", ModelProxyUrlError::BadHost),
+            ("http://a-.example.com", ModelProxyUrlError::BadHost),
+            ("http://example.com-", ModelProxyUrlError::BadHost),
+            ("http://exa_mple.com", ModelProxyUrlError::BadHost),
+            ("http://example.com.", ModelProxyUrlError::TrailingDot),
+            ("http://example.com.:80", ModelProxyUrlError::TrailingDot),
+            (
+                "http://example.com?x=1",
+                ModelProxyUrlError::QueryOrFragment,
+            ),
+            (
+                "http://example.com/v1?x=1",
+                ModelProxyUrlError::QueryOrFragment,
+            ),
+            (
+                "http://example.com#frag",
+                ModelProxyUrlError::QueryOrFragment,
+            ),
+            (
+                "http://example.com/v1#frag",
+                ModelProxyUrlError::QueryOrFragment,
+            ),
+        ] {
+            assert_eq!(host_of_url(url), Err(want), "{url}");
+            let e = err(&with_tail(&format!("model_proxy:\n  url: \"{url}\"\n")));
+            assert!(
+                matches!(&e, ConfigError::ModelProxyUrl(w) if *w == want),
+                "{url}: {e}"
+            );
+            assert!(!e.to_string().contains("pw"), "{e}");
+        }
     }
 
     #[test]

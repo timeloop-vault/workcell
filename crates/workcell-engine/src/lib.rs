@@ -19,7 +19,8 @@ mod parse;
 pub mod policy;
 
 pub use config::{
-    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, HarnessKind,
+    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, HarnessEnvironment,
+    HarnessKind, SandboxConfig,
 };
 pub use engine::{Engine, EngineError, LocalEngine, RunOutcome};
 pub use error::WorkflowError;

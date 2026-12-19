@@ -6,11 +6,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
-use workcell_engine::acp::{CLAUDE_EXECUTABLE_ENV, OPENCODE_CONFIG_ENV};
-use workcell_engine::{AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, HarnessKind};
+use workcell_engine::acp::{CLAUDE_EXECUTABLE_ENV, OPENCODE_CONFIG_ENV, PLACEHOLDER_CREDENTIAL};
+use workcell_engine::{
+    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, HarnessKind, SandboxConfig,
+};
 
 use crate::error::{GenerateError, WriteError};
-use crate::model::{Agent, HarnessSettings, WorkcellConfig};
+use crate::model::{Agent, HarnessSettings, SandboxKind, WorkcellConfig};
+use crate::validate::model_proxy_host;
 
 /// Path of the engine config in the output tree.
 pub const ENGINE_JSON_PATH: &str = "engine.json";
@@ -19,9 +22,13 @@ pub const CLAUDE_SETTINGS_PATH: &str = "claude-code/.claude/settings.json";
 /// Path of the opencode config file in the output tree.
 pub const OPENCODE_CONFIG_PATH: &str = "opencode/opencode.json";
 
-/// The Claude Code settings that make every tool call ask, compact JSON. From
-/// docs/adr/0013-harness-permission-policy.md; the same for every agent, workflow and step.
-pub const CLAUDE_ASK_ALL_JSON: &str = r#"{"permissions":{"ask":["*"],"defaultMode":"default"}}"#;
+/// The Claude Code settings that make every tool call ask, compact JSON. Defined in the engine
+/// (one source); re-exported here.
+pub use workcell_engine::acp::CLAUDE_ASK_ALL_JSON;
+
+/// Where the engine puts its per-run session directories when `workcell.yaml` has no
+/// `sessions_root` key.
+pub const DEFAULT_SESSIONS_ROOT: &str = "/var/lib/workcell/sessions";
 
 /// The opencode config that makes every tool call ask, compact JSON. From
 /// docs/adr/0013-harness-permission-policy.md. The engine passes it to opencode in
@@ -51,29 +58,85 @@ pub fn generate_for(
     config: &WorkcellConfig,
     harness: HarnessKind,
 ) -> Result<Vec<GeneratedFile>, GenerateError> {
+    let proxy_url = config.model_proxy.as_ref().map(|p| p.url.as_str());
+    let proxy_host = model_proxy_host(config)?;
     let engine = EngineConfig {
         version: ENGINE_CONFIG_VERSION,
+        sessions_root: config
+            .sessions_root
+            .clone()
+            .unwrap_or_else(|| DEFAULT_SESSIONS_ROOT.to_string()),
+        sandbox: sandbox_config(
+            config,
+            // opencode gets no model settings, so its proxy host is not opened either.
+            match harness {
+                HarnessKind::ClaudeCode => proxy_host.as_deref(),
+                HarnessKind::Opencode => None,
+            },
+        ),
         agents: config
             .agents
             .iter()
             .map(|(name, agent)| {
                 (
                     name.clone(),
-                    agent_config(harness, config.harness_settings(harness), agent),
+                    agent_config(harness, config.harness_settings(harness), agent, proxy_url),
                 )
             })
             .collect(),
     };
+    // Refuse a config the engine would refuse to load (for example a credential-named
+    // pass-through in `harnesses.<h>.env`).
+    engine.validate()?;
     let mut files = vec![GeneratedFile {
         path: ENGINE_JSON_PATH.to_string(),
         contents: engine.to_json()?,
     }];
     files.push(match harness {
         HarnessKind::ClaudeCode => pretty_file(CLAUDE_SETTINGS_PATH, CLAUDE_ASK_ALL_JSON)?,
+        // The reference file mirrors the `OPENCODE_CONFIG_CONTENT` variable.
         HarnessKind::Opencode => pretty_file(OPENCODE_CONFIG_PATH, OPENCODE_ASK_ALL_JSON)?,
     });
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+/// The engine's sandbox config: as configured or the strict srt default. The model proxy host
+/// is appended to an srt domain list when not already there.
+fn sandbox_config(config: &WorkcellConfig, proxy_host: Option<&str>) -> SandboxConfig {
+    let Some(settings) = &config.sandbox else {
+        return srt_config(None, false, Vec::new(), Vec::new(), proxy_host);
+    };
+    match settings.kind {
+        SandboxKind::None => SandboxConfig::None {},
+        SandboxKind::Srt => srt_config(
+            settings.command.clone(),
+            settings.weaker_nested.unwrap_or(false),
+            settings.allowed_domains.clone().unwrap_or_default(),
+            settings.deny_read.clone().unwrap_or_default(),
+            proxy_host,
+        ),
+    }
+}
+
+fn srt_config(
+    command: Option<String>,
+    weaker_nested: bool,
+    mut allowed_domains: Vec<String>,
+    deny_read: Vec<String>,
+    proxy_host: Option<&str>,
+) -> SandboxConfig {
+    if let Some(host) = proxy_host
+        && !allowed_domains.iter().any(|d| d == host)
+    {
+        allowed_domains.push(host.to_string());
+    }
+    SandboxConfig::Srt {
+        command: command.unwrap_or_else(|| "srt".to_string()),
+        weaker_nested,
+        allowed_domains,
+        deny_read,
+    }
 }
 
 fn pretty_file(path: &str, compact: &str) -> Result<GeneratedFile, GenerateError> {
@@ -91,6 +154,7 @@ fn agent_config(
     harness: HarnessKind,
     settings: Option<&HarnessSettings>,
     agent: &Agent,
+    proxy_url: Option<&str>,
 ) -> AgentConfig {
     let (command, args) = match harness {
         HarnessKind::ClaudeCode => ("claude-agent-acp", Vec::new()),
@@ -103,8 +167,21 @@ fn agent_config(
     match harness {
         HarnessKind::ClaudeCode => {
             passthrough.insert(CLAUDE_EXECUTABLE_ENV.to_string());
+            env_fixed.insert(
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(),
+                "1".to_string(),
+            );
+            if let Some(url) = proxy_url {
+                env_fixed.insert("ANTHROPIC_BASE_URL".to_string(), url.to_string());
+                env_fixed.insert(
+                    "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+                    PLACEHOLDER_CREDENTIAL.to_string(),
+                );
+            }
         }
         HarnessKind::Opencode => {
+            // `model_proxy.url` is validated but emits nothing for opencode: its model settings
+            // (provider base URL and key) are untested with opencode 2.x. See ADR-0017.
             env_fixed.insert(
                 OPENCODE_CONFIG_ENV.to_string(),
                 OPENCODE_ASK_ALL_JSON.to_string(),
@@ -224,7 +301,13 @@ mod tests {
                 agent.env_passthrough,
                 ["CLAUDE_CODE_EXECUTABLE", "EXAMPLE_FLAG"]
             );
-            assert!(agent.env_fixed.is_empty());
+            assert_eq!(
+                agent.env_fixed.iter().collect::<Vec<_>>(),
+                [(
+                    &"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(),
+                    &"1".to_string()
+                )]
+            );
         }
         assert_eq!(engine.agents["coder"].permissions.len(), 4);
         assert_eq!(engine.agents["reviewer"].permissions.len(), 2);
@@ -247,6 +330,205 @@ mod tests {
         let from_file: serde_json::Value =
             serde_json::from_str(&find(&out, OPENCODE_CONFIG_PATH).contents).unwrap();
         assert_eq!(from_env, from_file);
+    }
+
+    #[test]
+    fn the_engine_config_carries_the_default_sessions_root_and_sandbox() {
+        let engine = engine(&files_for(SAMPLE, CLAUDE));
+        assert_eq!(engine.sessions_root, "/var/lib/workcell/sessions");
+        assert_eq!(
+            engine.sandbox,
+            SandboxConfig::Srt {
+                command: "srt".into(),
+                weaker_nested: false,
+                allowed_domains: vec![],
+                deny_read: vec![],
+            }
+        );
+    }
+
+    const URL: &str = "http://model-proxy.example.com:8080";
+
+    fn with_proxy(extra: &str) -> String {
+        format!(
+            "{}model_proxy:\n  url: {URL}\n{extra}",
+            minimal("claude-code")
+        )
+    }
+
+    #[test]
+    fn sessions_root_and_sandbox_are_emitted_as_configured() {
+        let yaml = format!(
+            "{}sessions_root: /srv/sessions\nsandbox:\n  kind: srt\n  command: srt-x\n  \
+             weaker_nested: true\n  allowed_domains: [b.example.com, a.example.com]\n  \
+             deny_read: [/run/secrets]\n",
+            minimal("claude-code")
+        );
+        let engine = engine(&files_for(&yaml, CLAUDE));
+        assert_eq!(engine.sessions_root, "/srv/sessions");
+        assert_eq!(
+            engine.sandbox,
+            SandboxConfig::Srt {
+                command: "srt-x".into(),
+                weaker_nested: true,
+                allowed_domains: vec!["b.example.com".into(), "a.example.com".into()],
+                deny_read: vec!["/run/secrets".into()],
+            }
+        );
+        let yaml = format!("{}sandbox:\n  kind: none\n", minimal("claude-code"));
+        assert_eq!(
+            engine_sandbox(&files_for(&yaml, CLAUDE)),
+            SandboxConfig::None {}
+        );
+    }
+
+    #[test]
+    fn claude_gets_the_proxy_url_and_the_placeholder() {
+        let engine = engine(&files_for(&with_proxy(""), CLAUDE));
+        for agent in engine.agents.values() {
+            assert_eq!(agent.env_fixed["ANTHROPIC_BASE_URL"], URL);
+            assert_eq!(
+                agent.env_fixed["CLAUDE_CODE_OAUTH_TOKEN"],
+                PLACEHOLDER_CREDENTIAL
+            );
+            assert_eq!(
+                agent.env_fixed["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
+                "1"
+            );
+            assert_eq!(agent.env_fixed.len(), 3);
+        }
+        let SandboxConfig::Srt {
+            allowed_domains, ..
+        } = &engine.sandbox
+        else {
+            panic!("expected srt");
+        };
+        assert_eq!(allowed_domains, &["model-proxy.example.com"]);
+    }
+
+    #[test]
+    fn opencode_gets_no_model_settings_and_the_file_mirrors_the_variable() {
+        let out = files_for(&with_proxy(""), OPENCODE);
+        let engine = engine(&out);
+        let var = &engine.agents["a"].env_fixed[OPENCODE_CONFIG_ENV];
+        let value: serde_json::Value = serde_json::from_str(var).unwrap();
+        assert_eq!(
+            value["permissions"],
+            serde_json::from_str::<serde_json::Value>(OPENCODE_ASK_ALL_JSON).unwrap()["permissions"]
+        );
+        assert!(value.get("provider").is_none());
+        assert_eq!(var, OPENCODE_ASK_ALL_JSON);
+        assert!(!var.contains(URL) && !var.contains(PLACEHOLDER_CREDENTIAL));
+        let file: serde_json::Value =
+            serde_json::from_str(&find(&out, OPENCODE_CONFIG_PATH).contents).unwrap();
+        assert_eq!(file, value);
+        // Claude-only pairs are absent.
+        assert_eq!(engine.agents["a"].env_fixed.len(), 1);
+    }
+
+    #[test]
+    fn without_a_proxy_nothing_proxy_related_is_emitted() {
+        let claude = engine(&files_for(&minimal("claude-code"), CLAUDE));
+        assert!(
+            !claude.agents["a"]
+                .env_fixed
+                .contains_key("ANTHROPIC_BASE_URL")
+        );
+        assert!(
+            !claude.agents["a"]
+                .env_fixed
+                .contains_key("CLAUDE_CODE_OAUTH_TOKEN")
+        );
+        let opencode = engine(&files_for(&minimal("claude-code"), OPENCODE));
+        assert_eq!(
+            opencode.agents["a"].env_fixed[OPENCODE_CONFIG_ENV],
+            OPENCODE_ASK_ALL_JSON
+        );
+    }
+
+    #[test]
+    fn the_placeholder_is_the_only_credential_like_value() {
+        for harness in [CLAUDE, OPENCODE] {
+            let files = files_for(&with_proxy(""), harness);
+            for f in &files {
+                let rest = f.contents.replace(PLACEHOLDER_CREDENTIAL, "");
+                assert!(
+                    !rest.contains("sk-") && !rest.contains("Bearer"),
+                    "{}",
+                    f.path
+                );
+            }
+            for agent in engine(&files).agents.values() {
+                for (name, value) in &agent.env_fixed {
+                    let upper = name.to_ascii_uppercase();
+                    if upper.ends_with("_TOKEN") || upper.ends_with("_KEY") {
+                        assert_eq!(value, PLACEHOLDER_CREDENTIAL, "{name}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_proxy_host_is_appended_once_and_keeps_the_configured_order() {
+        let yaml = with_proxy(
+            "sandbox:\n  kind: srt\n  allowed_domains: [z.example.com, model-proxy.example.com, a.example.com]\n",
+        );
+        let engine = engine(&files_for(&yaml, CLAUDE));
+        let SandboxConfig::Srt {
+            allowed_domains, ..
+        } = engine.sandbox
+        else {
+            panic!("expected srt");
+        };
+        assert_eq!(
+            allowed_domains,
+            ["z.example.com", "model-proxy.example.com", "a.example.com"]
+        );
+        let yaml = with_proxy("sandbox:\n  kind: srt\n  allowed_domains: [z.example.com]\n");
+        let SandboxConfig::Srt {
+            allowed_domains, ..
+        } = engine_sandbox(&files_for(&yaml, OPENCODE))
+        else {
+            panic!("expected srt");
+        };
+        assert_eq!(allowed_domains, ["z.example.com"]);
+    }
+
+    fn engine_sandbox(files: &[GeneratedFile]) -> SandboxConfig {
+        engine(files).sandbox
+    }
+
+    #[test]
+    fn with_sandbox_none_no_domain_is_added() {
+        let yaml = with_proxy("sandbox:\n  kind: none\n");
+        let engine = engine(&files_for(&yaml, CLAUDE));
+        assert_eq!(engine.sandbox, SandboxConfig::None {});
+        assert_eq!(engine.agents["a"].env_fixed["ANTHROPIC_BASE_URL"], URL);
+    }
+
+    #[test]
+    fn a_config_built_with_a_bad_url_is_not_generated() {
+        let mut config = load(&minimal("claude-code")).unwrap();
+        config.model_proxy = Some(crate::model::ModelProxy {
+            url: "ftp://example.com".into(),
+        });
+        assert!(matches!(
+            generate(&config),
+            Err(GenerateError::ModelProxyUrl(_))
+        ));
+    }
+
+    #[test]
+    fn a_config_the_engine_would_refuse_is_not_generated() {
+        let yaml = "version: 1\nharness: claude-code\nharnesses:\n  claude-code:\n    env: [HTTP_PROXY]\nagents:\n  a: {}\n";
+        let err = generate_for(&load(yaml).unwrap(), CLAUDE).unwrap_err();
+        assert!(matches!(
+            err,
+            GenerateError::Engine(workcell_engine::EngineConfigError::ProxyEnv { .. })
+        ));
+        let yaml = yaml.replace("HTTP_PROXY", "EXAMPLE_API_KEY");
+        assert!(generate_for(&load(&yaml).unwrap(), CLAUDE).is_err());
     }
 
     #[test]

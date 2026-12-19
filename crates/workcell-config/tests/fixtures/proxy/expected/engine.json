@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "sessions_root": "/srv/workcell/sessions",
+  "sandbox": {
+    "kind": "srt",
+    "command": "srt",
+    "weaker_nested": true,
+    "allowed_domains": [
+      "registry.example.com",
+      "model-proxy.example.com"
+    ],
+    "deny_read": [
+      "/run/secrets"
+    ]
+  },
+  "agents": {
+    "coder": {
+      "harness": "claude-code",
+      "command": "claude-agent-acp",
+      "args": [],
+      "env_passthrough": [
+        "CLAUDE_CODE_EXECUTABLE"
+      ],
+      "env_fixed": {
+        "ANTHROPIC_BASE_URL": "http://model-proxy.example.com:8080",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_OAUTH_TOKEN": "workcell-placeholder-not-a-secret"
+      },
+      "permissions": {
+        "read": "allow",
+        "edit": "ask"
+      }
+    }
+  }
+}

@@ -23,12 +23,13 @@ mod generate;
 mod model;
 mod validate;
 
-pub use error::{ConfigError, GenerateError, WriteError};
+pub use error::{ConfigError, GenerateError, ModelProxyUrlError, WriteError};
 pub use generate::{
     CLAUDE_ASK_ALL_JSON, CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH, GeneratedFile,
     OPENCODE_ASK_ALL_JSON, OPENCODE_CONFIG_PATH, generate, generate_for, write_tree,
 };
 pub use model::{
-    Agent, HarnessKey, HarnessSettings, SecretSource, WorkcellConfig, harness_name, parse_harness,
+    Agent, HarnessKey, HarnessSettings, ModelProxy, SandboxKind, SandboxSettings, SecretSource,
+    WorkcellConfig, harness_name, parse_harness,
 };
 pub use validate::{CONFIG_VERSION, load};

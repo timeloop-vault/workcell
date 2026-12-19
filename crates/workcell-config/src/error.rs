@@ -101,6 +101,78 @@ pub enum ConfigError {
         /// The secret name.
         secret: String,
     },
+
+    /// `sessions_root` is not an absolute path.
+    #[error("sessions_root must be an absolute path")]
+    RelativeSessionsRoot,
+
+    /// `sandbox.command` is empty.
+    #[error("sandbox.command is empty")]
+    EmptySandboxCommand,
+
+    /// A `sandbox.deny_read` entry is not an absolute path.
+    #[error("sandbox.deny_read entry `{path}` is not an absolute path")]
+    RelativeDenyRead {
+        /// The offending entry.
+        path: String,
+    },
+
+    /// A `sandbox.allowed_domains` entry is empty.
+    #[error("sandbox.allowed_domains has an empty entry")]
+    EmptyAllowedDomain,
+
+    /// `sandbox` has `kind: none` together with a key that only applies to srt.
+    #[error("sandbox.{key} is not allowed with kind none")]
+    SandboxNoneWithOption {
+        /// The key.
+        key: &'static str,
+    },
+
+    /// `model_proxy.url` is not usable. The URL is not printed, as it could carry credentials.
+    #[error("model_proxy.url is not valid: {0}")]
+    ModelProxyUrl(#[from] ModelProxyUrlError),
+}
+
+/// Why a model proxy URL was refused. None of these messages quotes the URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ModelProxyUrlError {
+    /// The URL does not start with `http://` or `https://`.
+    #[error("the scheme must be http or https")]
+    Scheme,
+    /// The authority holds user information (`user@host`).
+    #[error("user information is not allowed")]
+    UserInfo,
+    /// The host is empty.
+    #[error("the host is empty")]
+    EmptyHost,
+    /// The host is in bracket (IPv6) form.
+    #[error("bracketed IPv6 hosts are not supported")]
+    Ipv6,
+    /// The host has a character other than letters, digits, `.` and `-`, or a label that is
+    /// empty, longer than 63 characters, or starts or ends with `-`.
+    #[error("the host is not a valid domain name")]
+    BadHost,
+    /// The host ends with a dot.
+    #[error("a trailing dot on the host is not allowed")]
+    TrailingDot,
+    /// The URL has a query (`?`) or a fragment (`#`).
+    #[error("a query or fragment is not allowed")]
+    QueryOrFragment,
+    /// The port is empty or not all digits.
+    #[error("the port is not a number")]
+    BadPort,
+    /// Under srt the host has a single label (such as `localhost`).
+    #[error(
+        "with the srt sandbox the host must be a domain name with at least two labels, \
+         such as model-proxy.example.com"
+    )]
+    SingleLabelUnderSrt,
+    /// Under srt the host is an IPv4 address literal.
+    #[error(
+        "with the srt sandbox the host must be a domain name, not an IPv4 address, \
+         because srt's proxy bypass would skip the proxy"
+    )]
+    Ipv4UnderSrt,
 }
 
 /// Why the output files could not be generated.
@@ -113,6 +185,10 @@ pub enum GenerateError {
     /// The engine config could not be rendered.
     #[error("could not render the engine config: {0}")]
     Engine(#[from] EngineConfigError),
+
+    /// The model proxy URL is not usable (a config built without [`crate::load`]).
+    #[error("model_proxy.url is not valid: {0}")]
+    ModelProxyUrl(#[from] ModelProxyUrlError),
 }
 
 /// Why the output tree could not be written.

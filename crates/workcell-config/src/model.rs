@@ -27,6 +27,53 @@ pub struct WorkcellConfig {
     /// Secret name to where its value comes from. Optional.
     #[serde(default)]
     pub secrets: BTreeMap<String, SecretSource>,
+    /// Where the engine keeps its per-run session directories. Optional; an absolute path.
+    #[serde(default)]
+    pub sessions_root: Option<String>,
+    /// How harnesses are sandboxed. Optional; the default is strict srt.
+    #[serde(default)]
+    pub sandbox: Option<SandboxSettings>,
+    /// The model proxy the harnesses talk to. Optional.
+    #[serde(default)]
+    pub model_proxy: Option<ModelProxy>,
+}
+
+/// Which sandbox wraps a harness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SandboxKind {
+    /// The srt sandbox runtime.
+    Srt,
+    /// No sandbox: an explicit opt-out for development and tests.
+    None,
+}
+
+/// The `sandbox` section. With `kind: none` no other key is allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxSettings {
+    /// The sandbox kind.
+    pub kind: SandboxKind,
+    /// The srt command; `srt` when absent.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Whether srt runs in its weaker nested mode; false when absent.
+    #[serde(default)]
+    pub weaker_nested: Option<bool>,
+    /// Domains the sandbox may reach; empty when absent.
+    #[serde(default)]
+    pub allowed_domains: Option<Vec<String>>,
+    /// Absolute paths the sandbox may not read; empty when absent.
+    #[serde(default)]
+    pub deny_read: Option<Vec<String>>,
+}
+
+/// The `model_proxy` section.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelProxy {
+    /// The proxy's base URL: `http` or `https`, with a host.
+    pub url: String,
 }
 
 impl WorkcellConfig {

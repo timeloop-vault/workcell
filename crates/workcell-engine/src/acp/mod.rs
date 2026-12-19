@@ -4,20 +4,31 @@
 
 mod agents;
 mod approver;
+mod env_rules;
 mod error;
 mod executor;
 mod harness;
 mod process;
+mod session;
 mod turn;
 
+pub use crate::config::HarnessEnvironment;
 pub use agents::{AgentDefinition, AgentTable};
 pub use approver::{Approval, ApprovalFuture, ApprovalRequest, Approver};
+pub use env_rules::{
+    CREDENTIAL_NAMES, CREDENTIAL_SUFFIXES, ENGINE_OWNED_NAMES, PLACEHOLDER_CREDENTIAL, PROXY_NAMES,
+    is_credential_name, is_engine_owned_name, is_proxy_name,
+};
 pub use error::AcpError;
 pub use executor::{AcpExecutor, DEFAULT_ASK_TIMEOUT};
 pub use harness::{
-    CLAUDE_EXECUTABLE_ENV, ClaudeCode, Harness, LaunchSpec, OPENCODE_CONFIG_ENV, Opencode,
+    CLAUDE_ASK_ALL_JSON, CLAUDE_CONFIG_DIR_ENV, CLAUDE_EXECUTABLE_ENV, ClaudeCode, Harness,
+    LaunchSpec, OPENCODE_CONFIG_ENV, Opencode, SessionFile,
 };
-pub use process::BASE_ENV;
+pub use session::{
+    NameKind, SESSION_BASE_ENV, SRT_SETTINGS_FILE, SessionDir, SessionError, owned_env, remove_run,
+    session_env, srt_settings_json, wrap_command,
+};
 pub use turn::{
     Answer, Attach, Capabilities, DeniedRequest, ResumePlan, Selection, ToolTracker, TurnOutcome,
     TurnRecord, UnaskedCall, attach_order, classify_turn, kind_name, permission_kind, resume_plan,

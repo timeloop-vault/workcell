@@ -2,8 +2,9 @@
 //! (docs/adr/0010-drive-harnesses-over-acp.md), answering permission requests from the policy
 //! (docs/adr/0013-harness-permission-policy.md).
 //!
-//! The engine spawns the harness itself with a cleared environment (see `process`) and connects
-//! over its pipes. A guard owns the child and kills it when dropped, so the child cannot outlive
+//! The engine spawns the harness itself with a cleared environment (see `process`), in its
+//! engine-owned session directory and wrapped in srt when the sandbox kind is srt (see `session`),
+//! and connects over its pipes. A guard owns the child and kills it when dropped, so the child cannot outlive
 //! the step on any path, including a dropped `execute` future. On a normal finish the connection
 //! closes the child's stdin, the guard waits briefly, then kills what is left. The connection
 //! futures are `Send`, so `execute` runs on the caller's runtime and needs no dedicated thread.
@@ -28,12 +29,14 @@ use super::agents::{AgentDefinition, AgentTable};
 use super::approver::{ApprovalRequest, Approver, resolve_ask};
 use super::error::AcpError;
 use super::harness::{Harness, LaunchSpec};
-use super::process::{ChildEnv, Spawned, child_env, spawn};
+use super::process::{ChildEnv, Spawned, spawn};
+use super::session::{SessionDir, owned_env, remove_run, session_env, wrap_command};
 use super::turn::{
     Answer, Attach, Capabilities, DeniedRequest, ResumePlan, ToolTracker, TurnOutcome, TurnRecord,
     UnaskedCall, attach_order, kind_name, permission_kind, resume_plan, select_option,
     stop_reason_name,
 };
+use crate::config::HarnessEnvironment;
 use crate::event_log::EventKind;
 use crate::executor::{StepError, StepEvents, StepExecutor, StepOutput, StepRequest};
 use crate::model::{AgentSession, PermissionAction, PermissionKind, Task, TaskKind, Workflow};
@@ -48,27 +51,31 @@ pub const DEFAULT_ASK_TIMEOUT: Duration = Duration::from_secs(300);
 /// `enable_all`). It spawns a task and uses `tokio::time::timeout`, which panics without it.
 pub struct AcpExecutor {
     agents: AgentTable,
+    environment: HarnessEnvironment,
     approver: Option<Arc<dyn Approver>>,
     ask_timeout: Duration,
 }
 
 impl AcpExecutor {
-    /// An executor over `agents`. With no approver, `ask` is a deny at once.
+    /// An executor over `agents`, launching harnesses as `environment` says (there is no
+    /// default: the caller states the sandbox). With no approver, `ask` is a deny at once.
     pub fn new(
         agents: AgentTable,
+        environment: HarnessEnvironment,
         approver: Option<Arc<dyn Approver>>,
         ask_timeout: Duration,
     ) -> Self {
         Self {
             agents,
+            environment,
             approver,
             ask_timeout,
         }
     }
 
     /// An executor with no approver and the default ask timeout.
-    pub fn from_agents(agents: AgentTable) -> Self {
-        Self::new(agents, None, DEFAULT_ASK_TIMEOUT)
+    pub fn from_agents(agents: AgentTable, environment: HarnessEnvironment) -> Self {
+        Self::new(agents, environment, None, DEFAULT_ASK_TIMEOUT)
     }
 
     fn definition(&self, path: &str, call: &AgentSession) -> Result<&AgentDefinition, AcpError> {
@@ -128,14 +135,37 @@ impl AcpExecutor {
             ask_timeout: self.ask_timeout,
             state: Mutex::new(TurnState::default()),
         });
+        let cwd = PathBuf::from(&request.call.cwd);
+        if !cwd.is_absolute() {
+            return Err(AcpError::RelativeWorkingDirectory { path: cwd }.into());
+        }
+        if !cwd.is_dir() {
+            return Err(AcpError::MissingWorkingDirectory { path: cwd }.into());
+        }
         let spec = harness.launch();
+        // The session directory is engine-owned and reused by every step of this run and agent.
+        let dir = SessionDir::locate(
+            &self.environment.sessions_root,
+            &request.run_id,
+            &request.call.agent,
+        )
+        .map_err(AcpError::from)?;
+        dir.prepare(&harness.session_files())
+            .map_err(AcpError::from)?;
+        dir.write_srt_settings(&self.environment.sandbox, &cwd)
+            .map_err(AcpError::from)?;
+        let owned = owned_env(&dir, harness.as_ref()).map_err(AcpError::from)?;
         // The real process environment is the source; only the listed names are copied from it.
-        let env = child_env(&spec, |name| std::env::var(name).ok());
+        let env = session_env(&spec, &owned, |name| std::env::var(name).ok());
+        let (command, args) = wrap_command(&self.environment.sandbox, &spec, &dir);
         let plan = Plan {
             harness: harness.name().to_owned(),
             spec,
+            command,
+            args,
+            sandbox: self.environment.sandbox.kind_name(),
             env,
-            cwd: PathBuf::from(&request.call.cwd),
+            cwd,
             prompt: request.call.prompt.clone(),
             session_id,
         };
@@ -151,6 +181,11 @@ impl StepExecutor for AcpExecutor {
 
     async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {
         self.run(request).await
+    }
+
+    /// Delete the run's session directories. A missing directory is not an error.
+    async fn run_finished(&self, run_id: &str) -> Result<(), StepError> {
+        remove_run(&self.environment.sessions_root, run_id).map_err(|e| AcpError::from(e).into())
     }
 }
 
@@ -183,7 +218,13 @@ fn finish(harness: &dyn Harness, record: &TurnRecord) -> Result<StepOutput, Step
 /// What one session run needs, apart from the shared state.
 struct Plan {
     harness: String,
+    /// The harness's own launch spec (for the event payload).
     spec: LaunchSpec,
+    /// The command to run: the harness command, or the sandbox wrapper around it.
+    command: String,
+    args: Vec<String>,
+    /// The sandbox kind, `none` or `srt`.
+    sandbox: &'static str,
     env: ChildEnv,
     cwd: PathBuf,
     prompt: String,
@@ -243,9 +284,11 @@ async fn run_session(plan: &Plan, shared: &Arc<Shared>) -> Result<TurnRecord, Ac
         process,
         stdin,
         stdout,
-    } = spawn(&plan.spec, &plan.env).map_err(|source| AcpError::Launch {
-        command: plan.spec.command.clone(),
-        source,
+    } = spawn(&plan.command, &plan.args, &plan.env, &plan.cwd).map_err(|source| {
+        AcpError::Launch {
+            command: plan.command.clone(),
+            source,
+        }
     })?;
     let transport = ByteStreams::new(stdin, stdout);
 
@@ -441,6 +484,7 @@ fn session_started_payload(
         "env_passthrough": spec.env_passthrough,
         "env_fixed": spec.env_fixed.keys().collect::<Vec<_>>(),
         "env_base": plan.env.base,
+        "sandbox": plan.sandbox,
         "cwd": plan.cwd.to_string_lossy(),
         "session_id": session_id,
         "capabilities": caps,
@@ -659,6 +703,9 @@ mod tests {
     fn test_plan(harness: &str, spec: LaunchSpec, base: &[&str]) -> Plan {
         Plan {
             harness: harness.to_owned(),
+            command: spec.command.clone(),
+            args: spec.args.clone(),
+            sandbox: "none",
             spec,
             env: ChildEnv {
                 vars: BTreeMap::new(),
@@ -678,7 +725,13 @@ mod tests {
                 .permission(Read, Allow)
                 .permission(Edit, Ask),
         );
-        AcpExecutor::from_agents(agents)
+        AcpExecutor::from_agents(
+            agents,
+            HarnessEnvironment {
+                sessions_root: PathBuf::from("/sessions"),
+                sandbox: crate::config::SandboxConfig::None {},
+            },
+        )
     }
 
     #[test]
@@ -760,6 +813,7 @@ mod tests {
         assert_eq!(payload["env_passthrough"], json!(["PASSED_NAME"]));
         assert_eq!(payload["env_fixed"], json!(["FIXED_NAME"]));
         assert_eq!(payload["env_base"], json!(["PATH"]));
+        assert_eq!(payload["sandbox"], "none");
         assert_eq!(payload["attach"], "loaded");
         assert_eq!(payload["session_id"], "sess-1");
         assert_eq!(

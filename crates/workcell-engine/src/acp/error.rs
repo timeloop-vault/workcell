@@ -1,7 +1,10 @@
 //! The typed error of the ACP executor. It becomes a [`StepError`] at the executor boundary.
 
+use std::path::PathBuf;
+
 use thiserror::Error;
 
+use super::session::SessionError;
 use crate::executor::{StepError, StepEventsError};
 use crate::policy::PolicyError;
 
@@ -46,6 +49,25 @@ pub enum AcpError {
         /// The operating system's error.
         #[source]
         source: std::io::Error,
+    },
+
+    /// The harness's session directory, files or srt settings could not be prepared. The message
+    /// holds names and paths, never environment values.
+    #[error("cannot prepare the harness session: {0}")]
+    Session(#[from] SessionError),
+
+    /// The step's working directory is a relative path. It would resolve differently inside srt.
+    #[error("the working directory {} is not absolute", path.display())]
+    RelativeWorkingDirectory {
+        /// The directory the step asked for.
+        path: PathBuf,
+    },
+
+    /// The step's working directory does not exist.
+    #[error("the working directory {} does not exist or is not a directory", path.display())]
+    MissingWorkingDirectory {
+        /// The directory the step asked for.
+        path: PathBuf,
     },
 
     /// The ACP exchange failed because the harness process exited abnormally.

@@ -96,6 +96,24 @@ fn golden_opencode() {
     );
 }
 
+fn proxy_files(harness: HarnessKind) -> Vec<GeneratedFile> {
+    let yaml = fs::read_to_string(fixtures().join("proxy/workcell.yaml")).unwrap();
+    generate_for(&load(&yaml).unwrap(), harness).unwrap()
+}
+
+#[test]
+fn golden_proxy() {
+    check_golden("proxy/expected", &proxy_files(HarnessKind::ClaudeCode));
+}
+
+#[test]
+fn golden_proxy_opencode() {
+    check_golden(
+        "proxy/expected-opencode",
+        &proxy_files(HarnessKind::Opencode),
+    );
+}
+
 #[test]
 fn generation_is_deterministic() {
     assert_eq!(sample_files(), sample_files());
@@ -142,7 +160,11 @@ fn the_engine_loads_the_claude_code_config() {
             spec.env_passthrough,
             ["CLAUDE_CODE_EXECUTABLE", "EXAMPLE_FLAG"]
         );
-        assert!(spec.env_fixed.is_empty());
+        assert_eq!(spec.env_fixed.len(), 1);
+        assert_eq!(
+            spec.env_fixed["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
+            "1"
+        );
     }
     let coder = &table["coder"];
     assert_eq!(coder.permissions.len(), 4);
@@ -161,7 +183,7 @@ fn the_engine_loads_the_claude_code_config() {
     assert_eq!(table["reviewer"].permissions.len(), 2);
 
     // Building an executor runs nothing.
-    let _executor = AcpExecutor::from_agents(table);
+    let _executor = AcpExecutor::from_agents(table, config.environment());
 }
 
 #[test]
@@ -185,7 +207,7 @@ fn the_engine_loads_the_opencode_config() {
     }
     assert_eq!(table["coder"].permissions.len(), 4);
     assert_eq!(table["reviewer"].permissions.len(), 2);
-    let _executor = AcpExecutor::from_agents(table);
+    let _executor = AcpExecutor::from_agents(table, config.environment());
 }
 
 #[test]

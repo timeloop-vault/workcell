@@ -212,4 +212,14 @@ pub trait StepExecutor: Send + Sync {
         &self,
         request: StepRequest,
     ) -> impl Future<Output = Result<StepOutput, StepError>> + Send;
+
+    /// Clean up what the executor kept for run `run_id`. The engine calls this once a run has
+    /// completed, and again whenever it finds the run already completed, so it must be safe to
+    /// call more than once. It is not called when a run fails: a failed run may be run again.
+    /// The engine drops an error, because a clean-up failure must not fail a completed run.
+    /// The default does nothing.
+    fn run_finished(&self, run_id: &str) -> impl Future<Output = Result<(), StepError>> + Send {
+        let _ = run_id;
+        async { Ok(()) }
+    }
 }

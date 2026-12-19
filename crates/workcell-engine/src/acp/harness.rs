@@ -1,9 +1,11 @@
 //! The harness abstraction (docs/adr/0010-drive-harnesses-over-acp.md): how to launch one
-//! harness and how to read the end of its turn. A harness writes no config files. The launch
-//! spec of each harness comes from the engine config ([`crate::config`]); the `new` constructors
-//! give plain defaults.
+//! harness and how to read the end of its turn. A harness writes no files itself: it declares the
+//! files it needs ([`Harness::session_files`]) and the engine places them in the session home.
+//! The launch spec of each harness comes from the engine config ([`crate::config`]); the `new`
+//! constructors give plain defaults.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use super::turn::{DeniedRequest, TurnOutcome, classify_turn};
 
@@ -12,6 +14,22 @@ pub const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 
 /// The environment variable that tells the Claude Code adapter which Claude Code to run.
 pub const CLAUDE_EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
+
+/// The environment variable that points Claude Code at its config directory.
+pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
+
+/// The Claude Code settings that make every tool call ask, compact JSON. From
+/// docs/adr/0013-harness-permission-policy.md; the same for every agent, workflow and step.
+pub const CLAUDE_ASK_ALL_JSON: &str = r#"{"permissions":{"ask":["*"],"defaultMode":"default"}}"#;
+
+/// A file a harness needs in its session home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionFile {
+    /// Path relative to the session home, with forward slashes.
+    pub path: String,
+    /// The content to write.
+    pub contents: String,
+}
 
 /// How to start a harness as a child process speaking ACP on stdio.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +114,18 @@ pub trait Harness: Send + Sync {
     /// How to launch it.
     fn launch(&self) -> LaunchSpec;
 
+    /// Files the engine places in the session home before the harness starts. The default is
+    /// none.
+    fn session_files(&self) -> Vec<SessionFile> {
+        Vec::new()
+    }
+
+    /// Engine-owned variables this harness needs, given its session home. They are set last, so
+    /// config cannot override them. The default is none.
+    fn session_env(&self, _home: &Path) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
     /// Classify a finished turn. The default suits a harness whose stop reasons follow ACP;
     /// override it for one whose deny effect differs.
     fn classify_turn(&self, stop_reason: &str, denied: &[DeniedRequest]) -> TurnOutcome {
@@ -147,6 +177,29 @@ impl Harness for ClaudeCode {
 
     fn launch(&self) -> LaunchSpec {
         self.launch.clone()
+    }
+
+    fn session_files(&self) -> Vec<SessionFile> {
+        // Pretty-printed, as the generator writes the reference copy. Neither expect can fail:
+        // the constant is valid JSON (a test parses it) and a Value always serialises.
+        let value: serde_json::Value = serde_json::from_str(CLAUDE_ASK_ALL_JSON)
+            .expect("CLAUDE_ASK_ALL_JSON is a constant, valid JSON document");
+        let mut contents =
+            serde_json::to_string_pretty(&value).expect("a serde_json::Value always serialises");
+        contents.push('\n');
+        vec![SessionFile {
+            path: ".claude/settings.json".to_owned(),
+            contents,
+        }]
+    }
+
+    fn session_env(&self, home: &Path) -> BTreeMap<String, String> {
+        // A home that is not valid UTF-8 cannot be an environment value we can check; the lossy
+        // form is only reached then, and `session.rs` refuses such a home before this runs.
+        BTreeMap::from([(
+            CLAUDE_CONFIG_DIR_ENV.to_owned(),
+            home.join(".claude").to_string_lossy().into_owned(),
+        )])
     }
 }
 
@@ -217,6 +270,37 @@ mod tests {
         assert_eq!(spec.env_passthrough, [CLAUDE_EXECUTABLE_ENV]);
         assert!(spec.env_fixed.is_empty());
         assert_eq!(ClaudeCode::new().name(), "claude-code");
+    }
+
+    #[test]
+    fn claude_code_declares_the_ask_everything_settings_file() {
+        let files = ClaudeCode::new().session_files();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, ".claude/settings.json");
+        assert_eq!(
+            files[0].contents,
+            "{\n  \"permissions\": {\n    \"ask\": [\n      \"*\"\n    ],\n    \"defaultMode\": \"default\"\n  }\n}\n"
+        );
+        let value: serde_json::Value = serde_json::from_str(&files[0].contents).unwrap();
+        let compact: serde_json::Value = serde_json::from_str(CLAUDE_ASK_ALL_JSON).unwrap();
+        assert_eq!(value, compact);
+    }
+
+    #[test]
+    fn session_env_names_the_claude_config_dir_only_for_claude_code() {
+        let home = Path::new("h");
+        let env = ClaudeCode::new().session_env(home);
+        assert_eq!(
+            env.get(CLAUDE_CONFIG_DIR_ENV).map(String::as_str),
+            Some(home.join(".claude").to_str().unwrap())
+        );
+        assert_eq!(env.len(), 1);
+        assert!(Opencode::new().session_env(home).is_empty());
+    }
+
+    #[test]
+    fn opencode_declares_no_session_files() {
+        assert!(Opencode::new().session_files().is_empty());
     }
 
     #[test]

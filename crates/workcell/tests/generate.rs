@@ -206,3 +206,48 @@ fn generate_rejects_an_invalid_config_and_writes_nothing() {
     let written = std::fs::read_dir(&out).map(|d| d.count()).unwrap_or(0);
     assert_eq!(written, 0);
 }
+
+const WITH_ENVIRONMENT: &str = "version: 1
+harness: claude-code
+agents:
+  coder:
+    permissions:
+      read: allow
+sessions_root: /srv/sessions
+sandbox:
+  kind: srt
+  allowed_domains: [registry.example.com]
+  deny_read: [/run/secrets]
+model_proxy:
+  url: http://model-proxy.example.com:8080
+";
+
+#[test]
+fn generate_emits_the_sandbox_sessions_root_and_proxy() {
+    let tmp = TempDir::new("environment");
+    let (config, out) = setup(&tmp, WITH_ENVIRONMENT);
+
+    let output = generate(&config, &out);
+    assert!(output.status.success(), "{output:?}");
+    let engine = std::fs::read_to_string(out.join("engine.json")).unwrap();
+    for needle in [
+        "\"sessions_root\": \"/srv/sessions\"",
+        "\"model-proxy.example.com\"",
+        "\"ANTHROPIC_BASE_URL\": \"http://model-proxy.example.com:8080\"",
+        "\"CLAUDE_CODE_OAUTH_TOKEN\": \"workcell-placeholder-not-a-secret\"",
+    ] {
+        assert!(engine.contains(needle), "{needle} missing: {engine}");
+    }
+}
+
+#[test]
+fn generate_refuses_a_bad_model_proxy_url_and_writes_nothing() {
+    let tmp = TempDir::new("bad-url");
+    let yaml = WITH_ENVIRONMENT.replace("http://model-proxy", "ftp://model-proxy");
+    let (config, out) = setup(&tmp, &yaml);
+
+    let output = generate(&config, &out);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("error: "));
+    assert!(nothing_written(&out));
+}

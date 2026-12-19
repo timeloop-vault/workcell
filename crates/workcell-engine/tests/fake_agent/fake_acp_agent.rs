@@ -467,7 +467,27 @@ fn main() {
         .map(|(name, _)| name.to_string_lossy().into_owned())
         .collect();
     env.sort();
-    fake.journal(json!({"ev": "start", "env": env}));
+    // The values of the session variables a test checks. They are paths, never secrets. The
+    // settings file is read through the HOME the agent sees, the way a harness would find it.
+    let var = |name: &str| std::env::var(name).ok();
+    let home = var("HOME").or_else(|| var("USERPROFILE"));
+    let temp = var("TMPDIR").or_else(|| var("TEMP"));
+    let settings = home
+        .as_ref()
+        .and_then(|home| std::fs::read(Path::new(home).join(".claude").join("settings.json")).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|cwd| cwd.to_string_lossy().into_owned());
+    fake.journal(json!({
+        "ev": "start",
+        "env": env,
+        "home": home,
+        "temp": temp,
+        "cwd": cwd,
+        "claude_config_dir": var("CLAUDE_CONFIG_DIR"),
+        "settings": settings,
+    }));
     let result = run(Path::new(&scenario), &dir);
     fake.journal(json!({"ev": "exit", "ok": result.is_ok()}));
     if let Err(error) = result {

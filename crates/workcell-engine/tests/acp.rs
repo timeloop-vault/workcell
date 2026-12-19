@@ -99,7 +99,8 @@ async fn happy_path_streams_text_and_logs_the_session() {
     assert_eq!(started["attach"], "new");
     assert_eq!(started["session_id"], "fake-session-1");
     assert_eq!(started["harness"], "fake");
-    assert_eq!(started["cwd"], "/work");
+    assert_eq!(started["cwd"], default_cwd().to_string_lossy().as_ref());
+    assert_eq!(started["sandbox"], "none");
     assert_eq!(
         started["capabilities"],
         json!({"load_session": false, "resume": false, "close": true})
@@ -988,6 +989,22 @@ async fn the_agent_process_ends_after_a_failed_step() {
 /// Unix. Filled in from what a cleared-environment child actually sees on Windows.
 const OS_INJECTED: &[&str] = &[];
 
+/// The variables the engine sets to session paths on this platform (for a harness that adds none).
+#[cfg(unix)]
+const OWNED: &[&str] = &["HOME", "TMPDIR"];
+#[cfg(windows)]
+const OWNED: &[&str] = &["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"];
+
+/// The session directory of the fake agent in run `RUN`.
+fn session_root(rig: &Rig) -> std::path::PathBuf {
+    rig.sessions_root().join(RUN).join(AGENT)
+}
+
+/// A path as the fake agent reports it: a string, compared as paths.
+fn path_of(value: &Value) -> std::path::PathBuf {
+    std::path::PathBuf::from(value.as_str().expect("a string path"))
+}
+
 #[tokio::test]
 async fn the_harness_starts_with_a_cleared_environment() {
     // The marker is CARGO_MANIFEST_DIR: cargo sets it for every test run, it is not on any list
@@ -1017,7 +1034,8 @@ async fn the_harness_starts_with_a_cleared_environment() {
 
     // Every name the agent saw is passed through, fixed, base, or added by the OS.
     let mut allowed: Vec<&str> = vec![passed, "WORKCELL_TEST_FIXED"];
-    allowed.extend(workcell_engine::acp::BASE_ENV);
+    allowed.extend(workcell_engine::acp::SESSION_BASE_ENV);
+    allowed.extend(OWNED);
     allowed.extend(OS_INJECTED);
     for name in &seen {
         assert!(
@@ -1028,7 +1046,7 @@ async fn the_harness_starts_with_a_cleared_environment() {
 
     // The event names the base variables that were passed, and no values.
     let started = &rig.of_kind(RUN, SessionStarted)[0].payload;
-    let expected_base: Vec<&str> = workcell_engine::acp::BASE_ENV
+    let expected_base: Vec<&str> = workcell_engine::acp::SESSION_BASE_ENV
         .iter()
         .copied()
         .filter(|name| std::env::var_os(name).is_some())
@@ -1085,4 +1103,221 @@ async fn a_harness_that_exits_abnormally_is_reported_without_its_stderr() {
     );
     assert!(!format!("{:?}", rig.events(RUN)).contains("bad scenario"));
     rig.assert_all_exited(1).await;
+}
+
+// l. Session directory, files and working directory ----------------------------------------------
+
+#[tokio::test]
+async fn the_harness_runs_in_its_session_directory() {
+    let rig = Rig::new("session-env", json!({"close": true, "turn": [text("x")]}));
+    completed(
+        rig.engine_keeping_sessions()
+            .run(RUN, &plain_workflow(), json!({}))
+            .await
+            .unwrap(),
+    );
+    let session = session_root(&rig);
+    let start = rig.launch_start(0);
+    // The harness's home and temp variables point into the session directory ...
+    assert_eq!(path_of(&start["home"]), session.join("home"));
+    assert_eq!(path_of(&start["temp"]), session.join("tmp"));
+    assert!(session.join("home").is_dir() && session.join("tmp").is_dir());
+    // ... and are not the engine's own values.
+    let own_home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(own_home) = own_home {
+        assert_ne!(path_of(&start["home"]).as_os_str(), own_home);
+    }
+    // The child runs in the step's working directory.
+    assert_eq!(
+        std::fs::canonicalize(path_of(&start["cwd"])).unwrap(),
+        std::fs::canonicalize(default_cwd()).unwrap()
+    );
+    // A variable that only the engine's environment has is not passed on. Cargo sets it for
+    // every test run; setting one here would need `unsafe`.
+    let seen = rig.launch_env(0);
+    assert!(!seen.iter().any(|n| n == "CARGO_MANIFEST_DIR"), "{seen:?}");
+    // No harness file is declared, so nothing but the directories exists.
+    assert!(!session.join("home").join(".claude").exists());
+    assert_eq!(start["claude_config_dir"], Value::Null);
+    assert_eq!(start["settings"], Value::Null);
+    // The sandbox kind is recorded, and no srt settings are written for kind none.
+    assert_eq!(
+        rig.of_kind(RUN, SessionStarted)[0].payload["sandbox"],
+        "none"
+    );
+    assert!(!session.join("srt-settings.json").exists());
+    rig.assert_all_exited(1).await;
+}
+
+#[tokio::test]
+async fn a_declared_session_file_lands_in_the_home_and_not_in_the_working_directory() {
+    let rig = Rig::new("session-file", json!({"close": true, "turn": [text("x")]}));
+    rig.harness.use_claude_session();
+    let work = rig.dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let workflow = workflow_in(&work, AGENT, "", "");
+    completed(
+        rig.engine_keeping_sessions()
+            .run(RUN, &workflow, json!({}))
+            .await
+            .unwrap(),
+    );
+
+    let home = session_root(&rig).join("home");
+    let expected = "{\n  \"permissions\": {\n    \"ask\": [\n      \"*\"\n    ],\n    \
+                    \"defaultMode\": \"default\"\n  }\n}\n";
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude").join("settings.json")).unwrap(),
+        expected
+    );
+    let start = rig.launch_start(0);
+    // The harness read the same bytes through the home it was given.
+    assert_eq!(start["settings"], expected);
+    assert_eq!(
+        path_of(&start["claude_config_dir"]),
+        home.join(".claude").as_path()
+    );
+    // The step's working directory is untouched.
+    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    rig.assert_all_exited(1).await;
+}
+
+#[tokio::test]
+async fn two_steps_of_one_run_and_agent_share_a_session_directory() {
+    let rig = Rig::new("session-reuse", json!({"close": true, "turn": [text("x")]}));
+    let cwd = serde_json::to_string(&default_cwd().to_string_lossy()).unwrap();
+    let text = format!(
+        "document:\n  dsl: 1.0.0\n  namespace: example\n  name: t\n  version: 0.1.0\n\
+         do:\n  - first:\n      call: agent-session:1.0.0@default\n      with:\n        \
+         agent: {AGENT}\n        prompt: one\n        cwd: {cwd}\n  \
+         - second:\n      call: agent-session:1.0.0@default\n      with:\n        \
+         agent: {AGENT}\n        prompt: two\n        cwd: {cwd}\n"
+    );
+    let workflow = workcell_engine::parse_workflow(&text).unwrap();
+    completed(
+        rig.engine_keeping_sessions()
+            .run(RUN, &workflow, json!({}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(rig.launches(), 2);
+    let (a, b) = (rig.launch_start(0), rig.launch_start(1));
+    assert_eq!(a["home"], b["home"]);
+    assert_eq!(a["temp"], b["temp"]);
+    // One directory for the run, one for the agent.
+    let runs: Vec<_> = std::fs::read_dir(rig.sessions_root()).unwrap().collect();
+    assert_eq!(runs.len(), 1);
+    rig.assert_all_exited(2).await;
+}
+
+#[tokio::test]
+async fn a_completed_run_deletes_its_session_directory_and_a_failed_one_keeps_it() {
+    let rig = Rig::new("session-cleanup", json!({}));
+    let engine = rig.engine(&[]);
+    let other = rig.sessions_root().join("other-run").join(AGENT);
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("keep"), "x").unwrap();
+
+    // A failed run keeps its directory, so a retry can reattach to the stored session.
+    rig.harness
+        .set_scenario(json!({"close": true, "stop_reason": "cancelled", "turn": [text("first")]}));
+    failed(engine.run(RUN, &plain_workflow(), json!({})).await.unwrap());
+    assert!(session_root(&rig).join("home").is_dir());
+
+    // The retry completes the run, and the engine deletes the run's directory only.
+    rig.harness
+        .set_scenario(json!({"close": true, "turn": [text("second")]}));
+    completed(engine.run(RUN, &plain_workflow(), json!({})).await.unwrap());
+    // Clean-up is best-effort and a just-exited child can hold a directory briefly on Windows.
+    let gone = rig.sessions_root().join(RUN);
+    for _ in 0..40 {
+        if !gone.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!gone.exists());
+    assert!(other.join("keep").is_file());
+
+    // A repeat call for the completed run finds nothing to delete and still completes.
+    completed(engine.run(RUN, &plain_workflow(), json!({})).await.unwrap());
+    assert!(other.join("keep").is_file());
+    rig.assert_all_exited(2).await;
+}
+
+#[tokio::test]
+async fn an_unsafe_run_id_or_agent_name_fails_the_step_with_the_typed_error() {
+    let rig = Rig::new(
+        "session-unsafe",
+        json!({"close": true, "turn": [text("x")]}),
+    );
+    // The run id becomes a path component.
+    for bad in ["../escape", "a/b", ".."] {
+        let outcome = rig
+            .engine(&[])
+            .run(bad, &plain_workflow(), json!({}))
+            .await
+            .unwrap();
+        let RunOutcome::Failed { message, .. } = outcome else {
+            panic!("expected a failed run for {bad:?}, got {outcome:?}");
+        };
+        assert!(message.contains("unsafe run id"), "{message}");
+    }
+    // So does the agent name; it is a valid agent in the table.
+    let mut definition = workcell_engine::acp::AgentDefinition::new(rig.harness.clone());
+    definition = definition.permission(Read, Allow);
+    let mut agents = workcell_engine::acp::AgentTable::new();
+    agents.insert("bad name".to_owned(), definition);
+    let executor = workcell_engine::acp::AcpExecutor::from_agents(agents, rig.environment());
+    let engine = workcell_engine::LocalEngine::new(rig.log.clone(), executor);
+    let outcome = engine
+        .run(RUN, &workflow_yaml("bad name", "", ""), json!({}))
+        .await
+        .unwrap();
+    let RunOutcome::Failed { message, .. } = outcome else {
+        panic!("expected a failed run, got {outcome:?}");
+    };
+    assert!(message.contains("unsafe agent name"), "{message}");
+    // Nothing was launched and nothing was created outside the sessions root.
+    assert_eq!(rig.launches(), 0);
+    assert!(!rig.dir.join("escape").exists());
+}
+
+#[tokio::test]
+async fn a_missing_working_directory_fails_the_launch_naming_the_path() {
+    let rig = Rig::new(
+        "session-no-cwd",
+        json!({"close": true, "turn": [text("x")]}),
+    );
+    let missing = rig.dir.join("no-such-directory");
+    let workflow = workflow_in(&missing, AGENT, "", "");
+    let message = failed(
+        rig.engine(&[])
+            .run(RUN, &workflow, json!({}))
+            .await
+            .unwrap(),
+    );
+    assert!(message.contains("working directory"), "{message}");
+    assert!(message.contains("no-such-directory"), "{message}");
+    assert_eq!(rig.launches(), 0);
+    assert!(!rig.sessions_root().exists());
+}
+
+#[tokio::test]
+async fn a_relative_working_directory_fails_the_launch_naming_the_path() {
+    let rig = Rig::new(
+        "session-relative-cwd",
+        json!({"close": true, "turn": [text("x")]}),
+    );
+    let workflow = workflow_in(std::path::Path::new("relative-work"), AGENT, "", "");
+    let message = failed(
+        rig.engine(&[])
+            .run(RUN, &workflow, json!({}))
+            .await
+            .unwrap(),
+    );
+    assert!(message.contains("not absolute"), "{message}");
+    assert!(message.contains("relative-work"), "{message}");
+    assert_eq!(rig.launches(), 0);
+    assert!(!rig.sessions_root().exists());
 }
