@@ -9,9 +9,10 @@
 //! agent runs on the selected harness. Every `harnesses` entry is validated, selected or not.
 //!
 //! The generated tree is the engine config (`engine.json`, the engine's own
-//! [`workcell_engine::EngineConfig`]) and the permissions file of the selected harness only.
-//! [`write_tree`] puts that tree on disk. Secrets are parsed and checked but appear in no
-//! generated file.
+//! [`workcell_engine::EngineConfig`]) and the permissions file of the selected harness only,
+//! plus the agentgateway config when `model_proxy.gateway` is set. [`write_tree`] puts that tree
+//! on disk. Secret values are never read; only the agentgateway config and the srt `deny_read`
+//! list carry a secret's reference (file path or variable name), and only for the gateway key.
 //!
 //! See docs/adr/0004-generic-config-and-generator.md for the generic config and generator,
 //! docs/adr/0013-harness-permission-policy.md for the permission ceiling and the ask-everything
@@ -19,17 +20,18 @@
 //! output tree.
 
 mod error;
+mod gateway;
 mod generate;
 mod model;
 mod validate;
 
-pub use error::{ConfigError, GenerateError, ModelProxyUrlError, WriteError};
+pub use error::{ConfigError, GatewayError, GenerateError, ModelProxyUrlError, WriteError};
 pub use generate::{
-    CLAUDE_ASK_ALL_JSON, CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH, GeneratedFile,
-    OPENCODE_ASK_ALL_JSON, OPENCODE_CONFIG_PATH, generate, generate_for, write_tree,
+    AGENTGATEWAY_CONFIG_PATH, CLAUDE_ASK_ALL_JSON, CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH,
+    GeneratedFile, OPENCODE_ASK_ALL_JSON, OPENCODE_CONFIG_PATH, generate, generate_for, write_tree,
 };
 pub use model::{
-    Agent, HarnessKey, HarnessSettings, ModelProxy, SandboxKind, SandboxSettings, SecretSource,
-    WorkcellConfig, harness_name, parse_harness,
+    Agent, Gateway, GatewayProvider, HarnessKey, HarnessSettings, ModelProxy, SandboxKind,
+    SandboxSettings, SecretSource, WorkcellConfig, harness_name, parse_harness,
 };
 pub use validate::{CONFIG_VERSION, load};

@@ -74,6 +74,31 @@ pub struct SandboxSettings {
 pub struct ModelProxy {
     /// The proxy's base URL: `http` or `https`, with a host.
     pub url: String,
+    /// When present, the model proxy runs in this container as agentgateway and Workcell
+    /// generates its config. `url` is then also the gateway's listen address.
+    #[serde(default)]
+    pub gateway: Option<Gateway>,
+}
+
+/// Which provider the gateway talks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayProvider {
+    /// The Anthropic messages API.
+    Anthropic,
+}
+
+/// The `model_proxy.gateway` section.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gateway {
+    /// The upstream provider.
+    pub provider: GatewayProvider,
+    /// Name of the entry in `secrets` that holds the provider key.
+    pub secret: String,
+    /// Base URL of the upstream model API. Optional; the provider default when absent.
+    #[serde(default)]
+    pub upstream: Option<String>,
 }
 
 impl WorkcellConfig {

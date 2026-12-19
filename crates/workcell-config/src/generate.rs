@@ -1,7 +1,10 @@
 //! The generator: a validated [`WorkcellConfig`] to the fixed output tree, and the writer.
 //!
-//! The tree holds `engine.json` always, plus the permissions file of the selected harness.
-//! Secrets never reach any file.
+//! The tree holds `engine.json` always, plus the permissions file of the selected harness, plus
+//! the agentgateway config when `model_proxy.gateway` is set.
+//! Secret values never reach any file. The reference to the gateway's key (a file path or a
+//! variable name) appears in the agentgateway config, and a file path also in the srt
+//! `deny_read` list of `engine.json`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
@@ -12,11 +15,14 @@ use workcell_engine::{
 };
 
 use crate::error::{GenerateError, WriteError};
+use crate::gateway::{self, GatewayPlan};
 use crate::model::{Agent, HarnessSettings, SandboxKind, WorkcellConfig};
 use crate::validate::model_proxy_host;
 
 /// Path of the engine config in the output tree.
 pub const ENGINE_JSON_PATH: &str = "engine.json";
+/// Path of the agentgateway config in the output tree (only with `model_proxy.gateway`).
+pub const AGENTGATEWAY_CONFIG_PATH: &str = "agentgateway/config.yaml";
 /// Path of the Claude Code settings file in the output tree.
 pub const CLAUDE_SETTINGS_PATH: &str = "claude-code/.claude/settings.json";
 /// Path of the opencode config file in the output tree.
@@ -60,6 +66,7 @@ pub fn generate_for(
 ) -> Result<Vec<GeneratedFile>, GenerateError> {
     let proxy_url = config.model_proxy.as_ref().map(|p| p.url.as_str());
     let proxy_host = model_proxy_host(config)?;
+    let gateway = gateway::plan(config)?;
     let engine = EngineConfig {
         version: ENGINE_CONFIG_VERSION,
         sessions_root: config
@@ -73,6 +80,8 @@ pub fn generate_for(
                 HarnessKind::ClaudeCode => proxy_host.as_deref(),
                 HarnessKind::Opencode => None,
             },
+            gateway.as_ref(),
+            harness,
         ),
         agents: config
             .agents
@@ -97,15 +106,42 @@ pub fn generate_for(
         // The reference file mirrors the `OPENCODE_CONFIG_CONTENT` variable.
         HarnessKind::Opencode => pretty_file(OPENCODE_CONFIG_PATH, OPENCODE_ASK_ALL_JSON)?,
     });
+    if let Some(plan) = &gateway {
+        files.push(GeneratedFile {
+            path: AGENTGATEWAY_CONFIG_PATH.to_string(),
+            contents: plan.render()?,
+        });
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
 
 /// The engine's sandbox config: as configured or the strict srt default. The model proxy host
-/// is appended to an srt domain list when not already there.
-fn sandbox_config(config: &WorkcellConfig, proxy_host: Option<&str>) -> SandboxConfig {
+/// is appended to an srt domain list when not already there. With a gateway, Claude Code also
+/// gets the gateway's loopback literal (host and port), and a file-source key path joins the
+/// deny-read list for both harnesses. `sandbox: none` is left as it is.
+fn sandbox_config(
+    config: &WorkcellConfig,
+    proxy_host: Option<&str>,
+    gateway: Option<&GatewayPlan>,
+    harness: HarnessKind,
+) -> SandboxConfig {
+    let mut extra_domains: Vec<String> = proxy_host.map(str::to_string).into_iter().collect();
+    if let Some(plan) = gateway
+        && harness == HarnessKind::ClaudeCode
+    {
+        extra_domains.push(plan.allowed_literal());
+    }
+    let extra_deny = gateway.and_then(GatewayPlan::secret_file);
     let Some(settings) = &config.sandbox else {
-        return srt_config(None, false, Vec::new(), Vec::new(), proxy_host);
+        return srt_config(
+            None,
+            false,
+            Vec::new(),
+            Vec::new(),
+            &extra_domains,
+            extra_deny,
+        );
     };
     match settings.kind {
         SandboxKind::None => SandboxConfig::None {},
@@ -114,7 +150,8 @@ fn sandbox_config(config: &WorkcellConfig, proxy_host: Option<&str>) -> SandboxC
             settings.weaker_nested.unwrap_or(false),
             settings.allowed_domains.clone().unwrap_or_default(),
             settings.deny_read.clone().unwrap_or_default(),
-            proxy_host,
+            &extra_domains,
+            extra_deny,
         ),
     }
 }
@@ -123,13 +160,19 @@ fn srt_config(
     command: Option<String>,
     weaker_nested: bool,
     mut allowed_domains: Vec<String>,
-    deny_read: Vec<String>,
-    proxy_host: Option<&str>,
+    mut deny_read: Vec<String>,
+    extra_domains: &[String],
+    extra_deny: Option<&str>,
 ) -> SandboxConfig {
-    if let Some(host) = proxy_host
-        && !allowed_domains.iter().any(|d| d == host)
+    for domain in extra_domains {
+        if !allowed_domains.contains(domain) {
+            allowed_domains.push(domain.clone());
+        }
+    }
+    if let Some(path) = extra_deny
+        && !deny_read.iter().any(|p| p == path)
     {
-        allowed_domains.push(host.to_string());
+        deny_read.push(path.to_string());
     }
     SandboxConfig::Srt {
         command: command.unwrap_or_else(|| "srt".to_string()),
@@ -512,6 +555,7 @@ mod tests {
         let mut config = load(&minimal("claude-code")).unwrap();
         config.model_proxy = Some(crate::model::ModelProxy {
             url: "ftp://example.com".into(),
+            gateway: None,
         });
         assert!(matches!(
             generate(&config),
@@ -603,6 +647,225 @@ mod tests {
                 }
             }
         }
+    }
+
+    const HOST: &str = "model-proxy.workcell.internal";
+    const LITERAL: &str = "127.0.0.1:4000";
+    const KEY_FILE: &str = "/run/secrets/example-model-key";
+
+    /// A config with a gateway. `sandbox` is spliced in before `model_proxy`. Secret `k` has a
+    /// file source and secret `e` an env source.
+    fn gateway_yaml(sandbox: &str) -> String {
+        format!(
+            "{}secrets:\n  k:\n    file: {KEY_FILE}\n  e:\n    env: EXAMPLE_MODEL_KEY\n{sandbox}\
+             model_proxy:\n  url: http://{HOST}:4000\n  gateway:\n    provider: anthropic\n    \
+             secret: k\n    upstream: https://api.example.com/v1\n",
+            minimal("claude-code")
+        )
+    }
+
+    fn srt_lists(files: &[GeneratedFile]) -> (Vec<String>, Vec<String>) {
+        match engine_sandbox(files) {
+            SandboxConfig::Srt {
+                allowed_domains,
+                deny_read,
+                ..
+            } => (allowed_domains, deny_read),
+            SandboxConfig::None {} => panic!("expected srt"),
+        }
+    }
+
+    fn domains(files: &[GeneratedFile]) -> Vec<String> {
+        srt_lists(files).0
+    }
+
+    #[test]
+    fn the_file_list_with_and_without_a_gateway() {
+        let with = gateway_yaml("");
+        assert_eq!(
+            paths(&files_for(&with, CLAUDE)),
+            [
+                AGENTGATEWAY_CONFIG_PATH,
+                CLAUDE_SETTINGS_PATH,
+                ENGINE_JSON_PATH
+            ]
+        );
+        assert_eq!(
+            paths(&files_for(&with, OPENCODE)),
+            [
+                AGENTGATEWAY_CONFIG_PATH,
+                ENGINE_JSON_PATH,
+                OPENCODE_CONFIG_PATH
+            ]
+        );
+        assert_eq!(
+            paths(&files_for(&with_proxy(""), CLAUDE)),
+            [CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH]
+        );
+        assert_eq!(
+            paths(&files_for(&with_proxy(""), OPENCODE)),
+            [ENGINE_JSON_PATH, OPENCODE_CONFIG_PATH]
+        );
+    }
+
+    #[test]
+    fn claude_gets_the_host_then_the_loopback_literal() {
+        let out = files_for(&gateway_yaml(""), CLAUDE);
+        assert_eq!(domains(&out), [HOST, LITERAL]);
+        let yaml = gateway_yaml("sandbox:\n  kind: srt\n  allowed_domains: [z.example.com]\n");
+        assert_eq!(
+            domains(&files_for(&yaml, CLAUDE)),
+            ["z.example.com", HOST, LITERAL]
+        );
+    }
+
+    #[test]
+    fn the_host_and_literal_are_added_once_and_keep_the_configured_order() {
+        for (listed, want) in [
+            (
+                format!("[{HOST}, z.example.com]"),
+                vec![HOST, "z.example.com", LITERAL],
+            ),
+            (
+                format!("[{LITERAL}, z.example.com]"),
+                vec![LITERAL, "z.example.com", HOST],
+            ),
+            (
+                format!("[{LITERAL}, a.example.com, {HOST}]"),
+                vec![LITERAL, "a.example.com", HOST],
+            ),
+            (format!("[{HOST}, {LITERAL}]"), vec![HOST, LITERAL]),
+        ] {
+            // The literal has a colon, so it is quoted inside the flow list.
+            let yaml = gateway_yaml(&format!(
+                "sandbox:\n  kind: srt\n  allowed_domains: {}\n",
+                listed.replace(LITERAL, &format!("\"{LITERAL}\""))
+            ));
+            assert_eq!(domains(&files_for(&yaml, CLAUDE)), want, "{listed}");
+        }
+    }
+
+    #[test]
+    fn opencode_gets_neither_the_host_nor_the_literal() {
+        assert!(domains(&files_for(&gateway_yaml(""), OPENCODE)).is_empty());
+        let yaml = gateway_yaml("sandbox:\n  kind: srt\n  allowed_domains: [z.example.com]\n");
+        assert_eq!(domains(&files_for(&yaml, OPENCODE)), ["z.example.com"]);
+    }
+
+    #[test]
+    fn a_file_secret_joins_deny_read_once_for_both_harnesses() {
+        for harness in [CLAUDE, OPENCODE] {
+            let out = files_for(&gateway_yaml(""), harness);
+            assert_eq!(srt_lists(&out).1, [KEY_FILE]);
+            let yaml = gateway_yaml("sandbox:\n  kind: srt\n  deny_read: [/run/other]\n");
+            assert_eq!(
+                srt_lists(&files_for(&yaml, harness)).1,
+                ["/run/other", KEY_FILE]
+            );
+            let yaml = gateway_yaml(&format!(
+                "sandbox:\n  kind: srt\n  deny_read: [{KEY_FILE}, /run/other]\n"
+            ));
+            assert_eq!(
+                srt_lists(&files_for(&yaml, harness)).1,
+                [KEY_FILE, "/run/other"]
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_none_adds_nothing_but_still_emits_the_gateway_file() {
+        let yaml = gateway_yaml("sandbox:\n  kind: none\n");
+        for harness in [CLAUDE, OPENCODE] {
+            let out = files_for(&yaml, harness);
+            assert_eq!(engine_sandbox(&out), SandboxConfig::None {});
+            assert!(paths(&out).contains(&AGENTGATEWAY_CONFIG_PATH));
+        }
+    }
+
+    #[test]
+    fn an_env_secret_renders_the_variable_form_and_adds_no_deny_read() {
+        let yaml = gateway_yaml("").replace("secret: k\n", "secret: e\n");
+        for harness in [CLAUDE, OPENCODE] {
+            let out = files_for(&yaml, harness);
+            assert!(srt_lists(&out).1.is_empty());
+            let text = &find(&out, AGENTGATEWAY_CONFIG_PATH).contents;
+            assert!(
+                text.contains("      apiKey: $EXAMPLE_MODEL_KEY\n"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("file:") && !text.contains(KEY_FILE),
+                "{text}"
+            );
+            assert!(
+                !find(&out, ENGINE_JSON_PATH)
+                    .contents
+                    .contains("EXAMPLE_MODEL_KEY")
+            );
+        }
+    }
+
+    #[test]
+    fn no_upstream_means_no_base_url() {
+        let yaml = gateway_yaml("").replace("    upstream: https://api.example.com/v1\n", "");
+        let out = files_for(&yaml, CLAUDE);
+        let text = &find(&out, AGENTGATEWAY_CONFIG_PATH).contents;
+        assert!(!text.contains("baseUrl"), "{text}");
+        assert!(text.contains("        file: /run/secrets/example-model-key\n"));
+    }
+
+    #[test]
+    fn the_gateway_output_is_deterministic_lf_and_ends_in_one_newline() {
+        for harness in [CLAUDE, OPENCODE] {
+            let first = files_for(&gateway_yaml(""), harness);
+            assert_eq!(first, files_for(&gateway_yaml(""), harness));
+            for f in &first {
+                assert!(f.contents.ends_with('\n') && !f.contents.ends_with("\n\n"));
+                assert!(!f.contents.contains('\r'), "{}", f.path);
+            }
+        }
+    }
+
+    #[test]
+    fn a_gateway_tree_holds_references_and_no_secret_value() {
+        for harness in [CLAUDE, OPENCODE] {
+            let files = files_for(&gateway_yaml(""), harness);
+            for f in &files {
+                let rest = f.contents.replace(PLACEHOLDER_CREDENTIAL, "");
+                assert!(
+                    !rest.contains("sk-") && !rest.contains("Bearer"),
+                    "{}",
+                    f.path
+                );
+                if f.path != AGENTGATEWAY_CONFIG_PATH && f.path != ENGINE_JSON_PATH {
+                    assert!(!f.contents.contains(KEY_FILE), "{}", f.path);
+                }
+            }
+            assert!(
+                find(&files, AGENTGATEWAY_CONFIG_PATH)
+                    .contents
+                    .contains(KEY_FILE)
+            );
+        }
+    }
+
+    #[test]
+    fn claude_env_is_unchanged_by_a_gateway() {
+        let engine = engine(&files_for(&gateway_yaml(""), CLAUDE));
+        let env = &engine.agents["a"].env_fixed;
+        assert_eq!(env["ANTHROPIC_BASE_URL"], format!("http://{HOST}:4000"));
+        assert_eq!(env["CLAUDE_CODE_OAUTH_TOKEN"], PLACEHOLDER_CREDENTIAL);
+        assert_eq!(env.len(), 3);
+    }
+
+    #[test]
+    fn a_config_built_with_a_bad_gateway_is_not_generated() {
+        let mut config = load(&gateway_yaml("")).unwrap();
+        config.model_proxy.as_mut().unwrap().url = format!("https://{HOST}:4000");
+        assert!(matches!(
+            generate(&config),
+            Err(GenerateError::Gateway(crate::GatewayError::UrlNotHttp))
+        ));
     }
 
     #[test]

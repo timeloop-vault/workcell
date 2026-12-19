@@ -1,0 +1,13 @@
+gateways:
+  models:
+    port: 4000
+    bindAddress: "127.0.0.1"
+llm:
+  gateways: models
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      baseUrl: https://api.example.com/v1
+      apiKey:
+        file: /run/secrets/example-model-key

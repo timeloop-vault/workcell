@@ -251,3 +251,29 @@ fn generate_refuses_a_bad_model_proxy_url_and_writes_nothing() {
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("error: "));
     assert!(nothing_written(&out));
 }
+
+#[test]
+fn generate_writes_the_agentgateway_config_for_a_gateway() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../workcell-config/tests/fixtures/gateway");
+    let tmp = TempDir::new("gateway");
+    let config = tmp.0.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::copy(fixture.join("workcell.yaml"), config.join("workcell.yaml")).unwrap();
+    let out = tmp.0.join("out");
+
+    let output = generate(&config, &out);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.lines().any(|l| l == "agentgateway/config.yaml"),
+        "{stdout}"
+    );
+    for path in ["agentgateway/config.yaml", "engine.json"] {
+        assert_eq!(
+            std::fs::read(out.join(path)).unwrap(),
+            std::fs::read(fixture.join("expected").join(path)).unwrap(),
+            "{path}"
+        );
+    }
+}

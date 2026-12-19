@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "sessions_root": "/var/lib/workcell/sessions",
+  "sandbox": {
+    "kind": "srt",
+    "command": "srt",
+    "weaker_nested": false,
+    "allowed_domains": [
+      "registry.example.com"
+    ],
+    "deny_read": [
+      "/run/secrets/other",
+      "/run/secrets/example-model-key"
+    ]
+  },
+  "agents": {
+    "coder": {
+      "harness": "opencode",
+      "command": "opencode",
+      "args": [
+        "acp"
+      ],
+      "env_passthrough": [],
+      "env_fixed": {
+        "OPENCODE_CONFIG_CONTENT": "{\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"ask\"}]}"
+      },
+      "permissions": {
+        "read": "allow",
+        "edit": "ask"
+      }
+    }
+  }
+}

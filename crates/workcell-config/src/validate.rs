@@ -123,7 +123,7 @@ fn validate(config: &WorkcellConfig) -> Result<(), ConfigError> {
 }
 
 /// Same test the engine applies to `sessions_root`.
-fn is_absolute(path: &str) -> bool {
+pub(crate) fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || std::path::Path::new(path).is_absolute()
 }
 
@@ -166,6 +166,7 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
         }
     }
     model_proxy_host(config)?;
+    crate::gateway::plan(config)?;
     Ok(())
 }
 

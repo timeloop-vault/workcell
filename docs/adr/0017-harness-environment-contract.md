@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-19
+- Amended: 2026-12-19 (ADR-0018, Proposed, answers the same-container model proxy blocker in
+  item 5)
 
 ## Context
 

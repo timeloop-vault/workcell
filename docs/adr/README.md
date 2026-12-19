@@ -34,6 +34,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0015 | [ACP step executor: event sink, agent table, approver seam, resume order](0015-acp-step-executor.md) | Accepted | 2026-12-19 |
 | 0016 | [Workcell config and generator: root YAML, output tree, engine config, named secret references](0016-workcell-config-and-generator.md) | Accepted | 2026-12-19 |
 | 0017 | [Harness environment contract: session directory, settings placement, srt launch, environment rules](0017-harness-environment-contract.md) | Accepted | 2026-12-19 |
+| 0018 | [Model proxy in the same container: one allow-listed loopback port](0018-model-proxy-over-one-loopback-port.md) | Proposed | 2026-12-19 |
 
 ## Status vocabulary
 

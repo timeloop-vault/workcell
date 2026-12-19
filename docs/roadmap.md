@@ -31,11 +31,13 @@ the design is in [`architecture.md`](architecture.md).
 
 ## Now: proxy slice (in progress)
 
-- The model proxy cannot be reached through srt's proxy when it runs in the same container. This
-  is measured. Solve it first. It touches ADR-0001 and ADR-0009
-  ([ADR-0017](adr/0017-harness-environment-contract.md), known gaps).
+- The same-container model proxy is reached through one allow-listed loopback port, with the
+  listener bound to `127.0.0.1`
+  ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). Measured with a stub
+  upstream, including one engine-driven Claude Code step. A real upstream is not tested.
 - agentgateway config generation, and a consumer for the named secrets in the generator
-  ([ADR-0016](adr/0016-workcell-config-and-generator.md)).
+  ([ADR-0016](adr/0016-workcell-config-and-generator.md)). The model path is covered by ADR-0018.
+  The MCP proxy and the egress are not.
 - Secret injection on the way out, so the sandbox never sees a secret.
 
 ## Next
@@ -83,6 +85,9 @@ One path through the whole design. It must show:
 - A2A and MCP on the control plane, beyond the first REST call.
 - Generator follow-ups (see ADR-0016):
   - Instruction files and skills, MCP servers and model choice in the config.
+- Subscription (OAuth bearer) injection through agentgateway. ADR-0011's proxy-held token mode
+  is not covered by the generated agentgateway config and has not been run through agentgateway.
+  ADR-0018 covers API-key (`x-api-key`) injection only.
 - A visual editor as a view over the workflow YAML.
 - An outer orchestrator that starts Workcells.
 - Dockerfile and Kubernetes manifests, shaped by the spike results.

@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-19
+- Amended: 2026-12-19 (ADR-0018, Proposed, lets a secret reference, a path or a variable name,
+  never a value, appear in the generated agentgateway file)
 
 ## Context
 

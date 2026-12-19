@@ -131,6 +131,58 @@ pub enum ConfigError {
     /// `model_proxy.url` is not usable. The URL is not printed, as it could carry credentials.
     #[error("model_proxy.url is not valid: {0}")]
     ModelProxyUrl(#[from] ModelProxyUrlError),
+
+    /// `model_proxy.gateway` is not usable.
+    #[error("model_proxy.gateway is not valid: {0}")]
+    Gateway(#[from] GatewayError),
+}
+
+/// Why a `model_proxy.gateway` section was refused. None of these messages quotes a URL or a
+/// secret's source.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum GatewayError {
+    /// `model_proxy.url` is not `http`; the hop to the gateway is loopback inside the container.
+    #[error("model_proxy.url must use http when a gateway is configured")]
+    UrlNotHttp,
+    /// `model_proxy.url` has no port; it is the gateway's listen port.
+    #[error("model_proxy.url needs an explicit port when a gateway is configured")]
+    UrlPortMissing,
+    /// `model_proxy.url` has a port outside 1-65535.
+    #[error("model_proxy.url port must be between 1 and 65535")]
+    UrlPortRange,
+    /// `model_proxy.url` has a path.
+    #[error("model_proxy.url must have no path when a gateway is configured")]
+    UrlHasPath,
+    /// `secret` names no entry in `secrets`.
+    #[error("secret `{secret}` is not defined in secrets")]
+    UnknownSecret {
+        /// The secret name.
+        secret: String,
+    },
+    /// The gateway's secret has a `file` source that is not an absolute path. The path is not
+    /// printed.
+    #[error(
+        "secret `{secret}` is used by the gateway, so its file source must be an absolute path"
+    )]
+    RelativeSecretFile {
+        /// The secret name.
+        secret: String,
+    },
+    /// `upstream` is not a usable URL.
+    #[error("upstream is not valid: {0}")]
+    Upstream(ModelProxyUrlError),
+    /// The gateway's secret has a `file` source with a control character (or U+2028/U+2029) in
+    /// the path. The path is not printed.
+    #[error(
+        "secret `{secret}` is used by the gateway, so its file path may not contain control characters"
+    )]
+    SecretFileControlChar {
+        /// The secret name.
+        secret: String,
+    },
+    /// `upstream` contains a control character (or U+2028/U+2029). The value is not printed.
+    #[error("upstream may not contain control characters")]
+    UpstreamControlChar,
 }
 
 /// Why a model proxy URL was refused. None of these messages quotes the URL.
@@ -189,6 +241,14 @@ pub enum GenerateError {
     /// The model proxy URL is not usable (a config built without [`crate::load`]).
     #[error("model_proxy.url is not valid: {0}")]
     ModelProxyUrl(#[from] ModelProxyUrlError),
+
+    /// The gateway section is not usable (a config built without [`crate::load`]).
+    #[error("model_proxy.gateway is not valid: {0}")]
+    Gateway(#[from] GatewayError),
+
+    /// The agentgateway config could not be serialised.
+    #[error("could not build the agentgateway config: {0}")]
+    GatewayYaml(#[from] serde_saphyr::ser::Error),
 }
 
 /// Why the output tree could not be written.

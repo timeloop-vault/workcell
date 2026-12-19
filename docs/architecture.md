@@ -112,10 +112,13 @@ as a separate process ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-eg
 ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). For Claude subscription auth, the model proxy
 holds the token and attaches it as a bearer header; the sandbox holds only a placeholder. This is
 a normal supported mode ([ADR-0011](adr/0011-claude-subscription-auth.md)). A credential inside
-the sandbox would need its own ADR amending ADR-0003. Measured limit: srt's proxy refuses a target
-that resolves to loopback or to the container's own addresses, so a model proxy in the same
-container is not reachable through srt's proxy as measured. Solving it is the first job of the
-proxy slice (see the open questions).
+the sandbox would need its own ADR amending ADR-0003. srt's proxy refuses a target that resolves to
+loopback or to the container's own addresses. The proposed answer is to bind the model listener to
+`127.0.0.1` and allow-list exactly one loopback address and port in srt, so that every other
+loopback port, the container's own addresses and every unlisted name stay refused (Figure 7;
+[ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). The key is read by
+reference, from a mounted file. Measured end to end with a stub upstream and a fake key, including
+one engine-driven Claude Code step under srt; a real upstream is not tested.
 
 **Controlled egress.** The route out for the harness's own HTTPS traffic. It allows CONNECT to
 listed hosts and refuses the rest, and it holds no secret. The two proxies call the upstreams
@@ -131,23 +134,26 @@ config ([ADR-0004](adr/0004-generic-config-and-generator.md)). The config is a d
 small root `workcell.yaml`: harness-neutral agents (the permission ceiling for now), a `harnesses`
 section with each harness's settings side by side, the selected `harness` and named secrets. Three
 optional sections cover the harness environment: `sessions_root`, `sandbox` (`kind` of `srt` or
-`none`, `command`, `weaker_nested`, `allowed_domains`, `deny_read`) and `model_proxy` (`url`).
-Instruction files and skills will sit beside it later. One harness is selected per config, in the
-file or with `--harness`, so switching harness needs no edit to any agent. The generator writes the
-same ask-for-everything permission config for the selected harness only and carries the agents'
-permission ceilings and launch data to `engine.json`, which the engine loads. That file also
-carries `sessions_root` and a `sandbox` block. With a model proxy configured and Claude Code
-selected, the generator adds the model base URL and the placeholder token to the agent's fixed
-pairs and the proxy host to the sandbox's allowed domains; for opencode it emits no model settings
-([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
-[ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). It writes a fixed output tree
-only, and its harness files are reference copies that nothing reads. The engine writes the Claude
-Code settings itself, into the session's Claude config directory
-([ADR-0017](adr/0017-harness-environment-contract.md), Accepted). The generator writes no proxy
-config yet. The `workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand
-runs it. Crate:
-[`crates/workcell-config`](../crates/workcell-config), which depends on `workcell-engine` for the
-shared types.
+`none`, `command`, `weaker_nested`, `allowed_domains`, `deny_read`) and `model_proxy` (`url`, and an
+optional `gateway` with `provider`, `secret` and `upstream`). Instruction files and skills will sit
+beside it later. One harness is selected per config, in the file or with `--harness`, so switching
+harness needs no edit to any agent. The generator writes the same ask-for-everything permission
+config for the selected harness only and carries the agents' permission ceilings and launch data to
+`engine.json`, which the engine loads. That file also carries `sessions_root` and a `sandbox` block.
+With a model proxy configured and Claude Code selected, the generator adds the model base URL and
+the placeholder token to the agent's fixed pairs and the proxy host to the sandbox's allowed
+domains; for opencode it emits no model settings ([ADR-0013](adr/0013-harness-permission-policy.md),
+Accepted; [ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). It writes a fixed output
+tree only, and its harness files are reference copies that nothing reads. The engine writes the
+Claude Code settings itself, into the session's Claude config directory
+([ADR-0017](adr/0017-harness-environment-contract.md), Accepted). When `model_proxy` has a `gateway`
+section, the generator also writes `agentgateway/config.yaml` (the model listener bound to
+`127.0.0.1`, the key as a file path or variable name, never a value), adds the literal
+`127.0.0.1:<port>` to Claude Code's allowed domains, and adds a file-source secret path to
+`deny_read` ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). The MCP and
+egress proxy config is not generated yet. The `workcell generate [--harness <name>] <config-dir>
+<out-dir>` subcommand runs it. Crate: [`crates/workcell-config`](../crates/workcell-config), which
+depends on `workcell-engine` for the shared types.
 
 Everything above except the external clients and upstreams lives in one container
 ([ADR-0001](adr/0001-one-container.md)). The implementation language is Rust
@@ -167,7 +173,7 @@ flowchart LR
         end
         subgraph AGW["agentgateway (ADR-0009), hardening baseline"]
             MCPP["MCP proxy"]
-            MODP["Model proxy: holds subscription token"]
+            MODP["Model proxy: listener on 127.0.0.1, holds the real credential"]
             EGR["Controlled egress: HTTPS CONNECT only, holds no secret"]
         end
     end
@@ -175,9 +181,9 @@ flowchart LR
     CP -->|"2. start and track work"| ENG
     ENG -->|"3. agent-session step, ACP over stdio"| HARN
     HARN -->|"4. MCP calls, secret refs only"| MCPP
-    HARN -->|"5. model calls, placeholder token"| MODP
+    HARN -->|"5. model calls via srt's proxy, one loopback port allowed, placeholder token"| MODP
     MCPP -->|"6. secrets injected"| UP
-    MODP -->|"7. bearer injected"| UP
+    MODP -->|"7. real credential injected"| UP
     HARN -->|"8. HTTPS via CONNECT, through srt's proxy"| EGR
     EGR -->|"9. allowlisted hosts, port 443"| UP
 ```
@@ -195,13 +201,16 @@ through the allowlisting egress.*
 4. The harness calls tools through the MCP proxy. It sends only secret references, never values.
 5. The harness calls models through the model proxy. For Claude subscription auth it sends only a
    placeholder token; the proxy holds the real one
-   ([ADR-0011](adr/0011-claude-subscription-auth.md)). This is the design. As measured, srt's proxy
-   refuses targets that resolve to loopback or to the container's own addresses, so the in-container
-   model proxy is not yet reachable this way.
+   ([ADR-0011](adr/0011-claude-subscription-auth.md)). The call goes through srt's proxy. srt's
+   address guard refuses loopback and the container's own addresses, so exactly one loopback
+   address and port, where the model listener binds, is allow-listed. Everything else stays
+   refused (Figure 7; [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed).
 6. The MCP proxy replaces the secret references with real secrets and sends the call straight to
    the MCP server upstream.
-7. The model proxy replaces the placeholder with the real token (an `Authorization: Bearer`
-   header) and sends the call straight to the model API upstream.
+7. The model proxy drops the placeholder, adds the real credential and sends the call straight to
+   the model API upstream. With the API-key setup measured in ADR-0018 the credential is an
+   `x-api-key` header read from a file. The subscription form, an `Authorization: Bearer` header
+   (ADR-0011), is not covered by that run.
 8. For its own HTTPS traffic the harness uses HTTPS CONNECT through srt's proxy, which enforces an
    allowlist inside the sandbox, to the edge egress.
 9. The egress lets the connection through only if the host is on the allowlist, on port 443, and
@@ -219,14 +228,15 @@ authoritative.
 
 ```mermaid
 flowchart LR
-    CFG["Config directory: workcell.yaml (agents, harnesses, selected harness, sessions_root, sandbox, model_proxy)"]
+    CFG["Config directory: workcell.yaml (agents, harnesses, selected harness, secrets, sessions_root, sandbox, model_proxy)"]
     FLAG["Command flag: --harness name"]
     LATER["Instruction files and skills: later"]
     GENR["Generator: crates/workcell-config"]
     EJ["engine.json: agent table, sessions_root, sandbox"]
     CCS["claude-code/.claude/settings.json: reference copy"]
     OCJ["opencode/opencode.json: reference copy"]
-    PXY["Proxy config: later, not built"]
+    PXY["agentgateway/config.yaml: only with model_proxy gateway, key by reference"]
+    MPX["Other proxy config (MCP, egress): later, not built"]
     ENG["Workflow engine"]
     SESS["Session home: .claude/settings.json, written by the engine"]
     OC["opencode child process"]
@@ -236,10 +246,11 @@ flowchart LR
     GENR -->|"3. write"| EJ
     GENR -.->|"4. write, if claude-code is selected"| CCS
     GENR -.->|"5. write, if opencode is selected"| OCJ
-    GENR -.->|"6. later"| PXY
-    EJ -->|"7. loader built, not wired yet"| ENG
-    ENG -->|"8. env pair OPENCODE_CONFIG_CONTENT"| OC
-    ENG -->|"9. writes the same settings at session start"| SESS
+    GENR -.->|"6. write, if model_proxy has a gateway section"| PXY
+    GENR -.->|"7. later"| MPX
+    EJ -->|"8. loader built, not wired yet"| ENG
+    ENG -->|"9. env pair OPENCODE_CONFIG_CONTENT"| OC
+    ENG -->|"10. writes the same settings at session start"| SESS
 ```
 
 *Figure 2: the generator reads the config directory, takes the selected harness from the file or
@@ -258,29 +269,36 @@ harness files in the tree are reference copies.*
    harness, its command, arguments, environment names and the agent's permission ceiling. It also
    carries `sessions_root` and the `sandbox` block. With a model proxy and Claude Code selected, it
    adds the model base URL and placeholder token to the agent's pairs and the proxy host to the
-   allowed domains. Secrets never appear in it.
+   allowed domains. With a `gateway` section it also adds the literal `127.0.0.1:<port>` to the
+   allowed domains and, for a file-source secret, that path to `deny_read`. Secret values never
+   appear in it.
 4. It writes `claude-code/.claude/settings.json` only if Claude Code is the selected harness. The
    content is the ask-for-everything form of ADR-0013. This file is a reference copy for review
-   (step 9); nothing reads it.
+   (step 10); nothing reads it.
 5. It writes `opencode/opencode.json` only if opencode is the selected harness, with the same idea.
    This file is a reference copy for review. opencode receives the same text through the
-   `OPENCODE_CONFIG_CONTENT` environment pair in `engine.json` (step 8), and nothing reads the file.
-6. A proxy config output (agentgateway) is a later slice and is not built. Named secrets have no
-   consumer until then.
-7. The engine can load `engine.json` as its agent table. The loader is built and tested, but no
+   `OPENCODE_CONFIG_CONTENT` environment pair in `engine.json` (step 9), and nothing reads the
+   file.
+6. With a `model_proxy.gateway` section it writes `agentgateway/config.yaml`, for both harnesses:
+   the model listener bound to `127.0.0.1` on the port of `model_proxy.url`, the provider and the
+   key as a reference (a file path, or a variable name for an `env` source), never a value. This is
+   the first consumer of the named secrets
+   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed).
+7. Config for the MCP proxy and the egress is a later slice and is not built.
+8. The engine can load `engine.json` as its agent table. The loader is built and tested, but no
    running engine uses it yet; the control plane will wire it. At load, it refuses an opencode
    agent whose `OPENCODE_CONFIG_CONTENT` is missing or does not parse as a JSON object.
-8. For an opencode agent the engine puts the ask-everything text in the child's environment as
+9. For an opencode agent the engine puts the ask-everything text in the child's environment as
    `OPENCODE_CONFIG_CONTENT`. This is how opencode asks today. Only opencode 2.x is supported.
    opencode under srt was run only with 1.19.6, which rejects the 2.x config form
    ([ADR-0017](adr/0017-harness-environment-contract.md)).
-9. For a Claude Code agent the engine writes the same settings text into `.claude/settings.json`
-   under the session home, which it sets as the Claude config directory, at every session start
-   ([ADR-0017](adr/0017-harness-environment-contract.md), Accepted). It never writes into the
-   step's working directory. The live run under srt confirmed that Claude Code reads it there and
-   asks the engine; with the file removed it did not ask. A repo's own `.claude/settings.json` in
-   the working directory did not override it.
-10. The generator emits model settings (base URL and placeholder token) for Claude Code only. For
+10. For a Claude Code agent the engine writes the same settings text into `.claude/settings.json`
+    under the session home, which it sets as the Claude config directory, at every session start
+    ([ADR-0017](adr/0017-harness-environment-contract.md), Accepted). It never writes into the
+    step's working directory. The live run under srt confirmed that Claude Code reads it there and
+    asks the engine; with the file removed it did not ask. A repo's own `.claude/settings.json` in
+    the working directory did not override it.
+11. The generator emits model settings (base URL and placeholder token) for Claude Code only. For
     opencode it emits only the ask-everything config, until its model settings are tested with
     opencode 2.x.
 
@@ -534,8 +552,8 @@ flowchart LR
         HARN["Harness"]
         FS["Writable: step cwd, home, tmp. Elsewhere read-only. deny_read paths unreadable"]
     end
-    SPX["srt proxy: allowed domains only"]
-    MODP["agentgateway model proxy: injects the real credential"]
+    SPX["srt proxy: allowed domains only, address guard on"]
+    MODP["agentgateway model proxy on 127.0.0.1: injects the real credential"]
     EGR["agentgateway egress: HTTPS CONNECT only"]
     UP["Upstreams"]
     NEVER["Never inside: secret values, credentials files, user or global harness config"]
@@ -545,7 +563,7 @@ flowchart LR
     ENG <-->|"3. ACP over stdio, permission requests go to the engine"| HARN
     HARN --- FS
     HARN -->|"4. all network traffic"| SPX
-    SPX -->|"5. model calls"| MODP
+    SPX -->|"5. model calls, one loopback port exempt (Figure 7)"| MODP
     SPX -->|"6. other HTTPS"| EGR
     MODP --> UP
     EGR --> UP
@@ -556,7 +574,8 @@ flowchart LR
 
 *Figure 6: the engine builds a session directory and a cleared environment, runs the harness under
 srt with writable paths limited to that session, and deletes the marked directory when the run
-completes. Edge 5 is the design; as measured, srt's proxy refuses the in-container model proxy.*
+completes. Edge 5 reaches the in-container model proxy through one allow-listed loopback port
+(ADR-0018, Proposed).*
 
 1. The engine creates `<sessions_root>/<run_id>/<agent>/` on the first step of that run and agent,
    and an empty marker file `.workcell-run` in the run directory. The step working directory must
@@ -582,7 +601,10 @@ completes. Edge 5 is the design; as measured, srt's proxy refuses the in-contain
    `allowed_domains`. srt may write only to the step's working directory, the session `home/` and
    `tmp/`. It may read everywhere except the `deny_read` paths.
 5. Model calls go to the agentgateway model proxy, which injects the real credential
-   ([ADR-0011](adr/0011-claude-subscription-auth.md)).
+   ([ADR-0011](adr/0011-claude-subscription-auth.md)). For Claude Code the generated
+   `allowed_domains` holds the model proxy's hostname and the literal `127.0.0.1:<port>`, and the
+   hostname resolves to `127.0.0.1` in the container. See Figure 7
+   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed).
 6. The harness's other HTTPS goes to the agentgateway CONNECT egress
    ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)).
 7. When the run completes, the engine deletes `<sessions_root>/<run_id>/`, only if the marker is
@@ -592,13 +614,66 @@ completes. Edge 5 is the design; as measured, srt's proxy refuses the in-contain
 
 Never inside the sandbox: secret values, credentials files such as `.credentials.json`, and any
 user or global harness config. The credential-name list can miss a name, so the sandbox and the
-proxies remain the boundary ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). As measured, the
-in-container model proxy is not reachable through srt's proxy (see the open questions), and the
-agentgateway side is not built yet. A harness can read another session's directory; this is a
-recorded limit.
+proxies remain the boundary ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). A harness can
+read another session's directory; this is a recorded limit. The model path was measured with a
+stub upstream, including an engine-driven step. A real upstream is not tested.
 
 Renders: Figure 5 and the harness environment contract
 ([ADR-0017](adr/0017-harness-environment-contract.md)). Non-normative: the text is authoritative.
+
+## Figure 7: model call path
+
+```mermaid
+flowchart LR
+    UP["Upstream model API"]
+    subgraph CTR["Container boundary: the single container"]
+        SECF["Secret file, mounted, under deny_read"]
+        subgraph SBX["Sandbox boundary: srt, no network interface"]
+            HARN["Harness: Claude Code, placeholder token only"]
+        end
+        SPX["srt proxy: allow-list plus address guard, one loopback port exempt"]
+        subgraph AGW["agentgateway"]
+            MODP["Model listener on 127.0.0.1 only"]
+            INJ["Drop placeholder, add real key"]
+        end
+    end
+    HARN -->|"1. HTTP to model-proxy hostname, placeholder token"| SPX
+    SPX -->|"2. only 127.0.0.1 and the allowed port pass"| MODP
+    MODP --> INJ
+    SECF -.->|"3. read by reference, never enters the sandbox"| INJ
+    INJ -->|"4. real key added here"| UP
+```
+
+*Figure 7: the harness holds only a placeholder. srt's proxy lets exactly one loopback address and
+port through to agentgateway's model listener. The real key is added there, outside the sandbox,
+and the call goes on to the model API.*
+
+1. Claude Code calls the model proxy's hostname, for example
+   `http://model-proxy.workcell.internal:4000`, with the placeholder token. The hostname resolves
+   to `127.0.0.1` inside the container (pod `hostAliases` or a hosts entry). The harness sends the
+   call to srt's proxy because the hostname is not in `NO_PROXY`. An IP literal base URL would
+   bypass the proxy and fail.
+2. srt's proxy checks the name against `allowed_domains`, resolves it, and runs its address guard,
+   which refuses loopback and the container's own addresses. The literal `127.0.0.1:<port>` in the
+   allow-list exempts exactly that address and port. Every other loopback port, `localhost`, the
+   pod IP and every unlisted name stay refused. The listener is bound to `127.0.0.1` only, so the
+   key-injecting port is not offered to the pod network.
+3. agentgateway reads the key from a mounted file named in its generated config. The file sits
+   under `deny_read`, so the sandbox cannot read it. The config holds the path (or a variable
+   name), never the value.
+4. agentgateway drops the placeholder and adds the real key (an `x-api-key` header in the measured
+   setup), then forwards the call to the model API. This is the one point where the secret is
+   added.
+
+The sandbox boundary encloses only the harness. The AppArmor and seccomp profiles are unchanged
+([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md)). Measured with a stub upstream and a fake
+key: the engine driving a Claude Code step under srt with the generated config, an `env` secret
+source, and `deny_read` on a single file. Not tested: a real upstream, subscription (bearer)
+injection, opencode, arm64, and agentgateway started without a `SESSION_KEY` variable.
+
+Renders: "Model proxy" and Figure 6, edge 5
+([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). Non-normative: the text is
+authoritative.
 
 ## Security model in brief
 
@@ -638,9 +713,15 @@ Renders: Figure 5 and the harness environment contract
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md). The agentgateway hardening baseline is
   mandatory ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)). References are
   expressed as named secrets in the config, each with one source, `file` or `env`, and no field for
-  a value ([ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). They appear in no
-  generated file yet. Not yet decided: how references are resolved, and how the allowlist is
-  configured and audited. Threat modelling and logging are not yet written down.
+  a value ([ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). A value is never
+  emitted. A reference (a file path or a variable name) appears only in the generated agentgateway
+  file, and only for the model proxy so far
+  ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). Not yet decided: how
+  references are resolved for the other proxies, and how the allowlist is configured and audited.
+- The model proxy path opens exactly one loopback address and port in srt's allow-list. Other
+  loopback ports, the container's own addresses and unlisted names stay refused, and the
+  AppArmor and seccomp profiles are unchanged (Figure 7).
+  Threat modelling and logging are not yet written down.
 - The sandbox stays the security boundary. The permission policy
   ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted) is a least-privilege and audit
   layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
@@ -678,16 +759,15 @@ policy (ADR-0013).
   client-credentials path once a stable agentgateway release has it.
 - **ACP adapter auth path.** How the Claude Code ACP adapter takes its token and base URL, so the
   placeholder and the proxy hold end to end.
-- **Model proxy reachable through srt.** Open for the proxy slice. srt's proxy refuses a target
-  that resolves to loopback or to the container's own addresses, and its allow-list rejects
-  single-label names. An address that bypasses the proxy leaves the harness hanging with no
-  network interface. Only a model endpoint in a separate pod behind a service name worked. So the
-  model proxy in the same container (ADR-0001, ADR-0009) is not reachable through srt's proxy as
-  measured. Solving it is the first job of the proxy slice (for example an srt setting, an
-  upstream proxy, or an address that is not the container's own).
+- **Model proxy reachable through srt.** Decided by
+  [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), pending acceptance (Proposed). One
+  allow-listed loopback port, with agentgateway's model listener bound to `127.0.0.1`; ADR-0001
+  stands. Measured with a stub upstream and a fake key, including the engine and the generated
+  config. Still open: a real upstream, subscription (bearer) injection, opencode and arm64.
+  agentgateway's stats and readiness ports still bind all interfaces by default.
 - **srt in the loop.** ADR-0012 tested srt start-up. The live run happened: real Claude Code under
   real srt asked the engine before a tool call, with the engine-placed settings (ADR-0017, "Live
-  run"). Still open: opencode 2.x under srt, a real model round trip and the agentgateway side,
+  run"). Still open: opencode 2.x under srt and a real model round trip against a real upstream,
   as are arm64 and SELinux hosts. The seccomp profile has been
   narrowed: it allows the resolved default plus five extra syscalls (unshare, clone, mount,
   umount2, pivot_root) to every process in the container. The profile is checked in under
@@ -710,9 +790,9 @@ policy (ADR-0013).
   generic form ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
   [ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). How the generator maps
   referenced instruction files, skills, MCP servers and model choice to each harness is open.
-- **The proxy config.** How the proxy slice consumes the named secrets (ADR-0016). The address
-  form for the model proxy is its own entry above
-  ([ADR-0017](adr/0017-harness-environment-contract.md)).
+- **The proxy config.** The model proxy consumes the named secrets by reference
+  ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Proposed). Open: the same for the
+  MCP proxy and the egress allowlist, and how srt's proxy chains to the CONNECT egress.
 
 ## Placeholders
 

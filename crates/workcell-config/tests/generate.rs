@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use workcell_config::{
-    CLAUDE_SETTINGS_PATH, ConfigError, ENGINE_JSON_PATH, GeneratedFile, OPENCODE_CONFIG_PATH,
-    generate, generate_for, load, write_tree,
+    AGENTGATEWAY_CONFIG_PATH, CLAUDE_SETTINGS_PATH, ConfigError, ENGINE_JSON_PATH, GatewayError,
+    GeneratedFile, OPENCODE_CONFIG_PATH, generate, generate_for, load, write_tree,
 };
 use workcell_engine::acp::{AcpExecutor, OPENCODE_CONFIG_ENV};
 use workcell_engine::{EngineConfig, HarnessKind, PermissionAction, PermissionKind};
@@ -112,6 +112,32 @@ fn golden_proxy_opencode() {
         "proxy/expected-opencode",
         &proxy_files(HarnessKind::Opencode),
     );
+}
+
+fn gateway_files(harness: HarnessKind) -> Vec<GeneratedFile> {
+    let yaml = fs::read_to_string(fixtures().join("gateway/workcell.yaml")).unwrap();
+    generate_for(&load(&yaml).unwrap(), harness).unwrap()
+}
+
+#[test]
+fn golden_gateway() {
+    check_golden("gateway/expected", &gateway_files(HarnessKind::ClaudeCode));
+}
+
+#[test]
+fn golden_gateway_opencode() {
+    check_golden(
+        "gateway/expected-opencode",
+        &gateway_files(HarnessKind::Opencode),
+    );
+}
+
+#[test]
+fn the_gateway_tree_has_the_agentgateway_file_for_both_harnesses() {
+    for harness in [HarnessKind::ClaudeCode, HarnessKind::Opencode] {
+        let files = gateway_files(harness);
+        assert!(files.iter().any(|f| f.path == AGENTGATEWAY_CONFIG_PATH));
+    }
 }
 
 #[test]
@@ -308,5 +334,21 @@ fn invalid_configs_fail_with_the_specific_error() {
     assert!(matches!(
         invalid("harness-bad-env"),
         ConfigError::InvalidEnvName { harness, env } if harness == "opencode" && env == "1BAD"
+    ));
+}
+
+#[test]
+fn invalid_gateway_configs_fail_with_the_specific_error() {
+    let e = invalid("gateway-relative-secret-file");
+    assert!(matches!(
+        &e,
+        ConfigError::Gateway(GatewayError::RelativeSecretFile { secret })
+            if secret == "example-model-key"
+    ));
+    assert!(!e.to_string().contains("run/secrets"));
+    assert!(matches!(
+        invalid("gateway-unknown-secret"),
+        ConfigError::Gateway(GatewayError::UnknownSecret { secret })
+            if secret == "example-model-key"
     ));
 }
