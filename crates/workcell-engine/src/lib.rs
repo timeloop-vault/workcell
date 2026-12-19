@@ -8,19 +8,25 @@
 //! and resumes a run from the log; the other constructs parse but are not executable yet
 //! (docs/adr/0014-workflow-engine-skeleton.md).
 
+pub mod acp;
 pub mod engine;
 pub mod error;
 pub mod event_log;
 pub mod executor;
 pub mod model;
 mod parse;
+pub mod policy;
 
 pub use engine::{Engine, EngineError, LocalEngine, RunOutcome};
 pub use error::WorkflowError;
 pub use event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
-pub use executor::{StepError, StepExecutor, StepOutput, StepRequest};
+pub use executor::{
+    EventRecorder, EventSink, StepError, StepErrorKind, StepEvents, StepEventsError, StepExecutor,
+    StepOutput, StepRequest,
+};
 pub use model::{
     AgentSession, Catch, Document, Duration, DurationParts, FlowDirective, ForTask, Listen,
     PermissionAction, PermissionKind, Retry, SemVer, SwitchCase, Task, TaskKind, TryTask, Workflow,
 };
 pub use parse::parse_workflow;
+pub use policy::{Decision, PolicyError, SetBy, check_narrowing, effective};

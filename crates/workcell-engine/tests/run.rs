@@ -5,7 +5,8 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 use workcell_engine::{
-    Engine, EngineError, EventKind::*, EventLog, LocalEngine, NewEvent, RunOutcome, TaskKind,
+    Engine, EngineError, EventKind, EventKind::*, EventLog, LocalEngine, NewEvent, RunOutcome,
+    StepErrorKind, StepEvents, StepEventsError, TaskKind,
 };
 
 fn engine(log: &EventLog, exec: &FakeExecutor) -> LocalEngine<FakeExecutor> {
@@ -598,7 +599,7 @@ async fn executor_message_is_kept_in_outcome_and_event() {
     let failed = events.iter().find(|e| e.kind == StepFailed).unwrap();
     assert_eq!(
         failed.payload,
-        json!({"message": "model quota exceeded: try later"})
+        json!({"kind": "failed", "message": "model quota exceeded: try later"})
     );
     let run_failed = events.last().unwrap();
     assert_eq!(run_failed.kind, RunFailed);
@@ -607,4 +608,134 @@ async fn executor_message_is_kept_in_outcome_and_event() {
         Value::from("model quota exceeded: try later")
     );
     assert_eq!(exec.call_names(), ["one"]);
+}
+
+#[tokio::test]
+async fn emitted_events_land_in_the_log_between_step_start_and_completion() {
+    let (log, exec) = setup();
+    exec.emit(
+        "two",
+        vec![
+            (SessionStarted, json!({"session_id": "s-1"})),
+            (PromptSent, json!({"n": 1})),
+            (TurnEnded, json!({"stop_reason": "end_turn"})),
+        ],
+    );
+    engine(&log, &exec)
+        .run("r", &steps(&["one", "two"]), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        shape(&log, "r"),
+        [
+            run_ev(RunStarted),
+            step_ev(StepStarted, "/do/0/one", 1),
+            step_ev(StepCompleted, "/do/0/one", 1),
+            step_ev(StepStarted, "/do/1/two", 1),
+            step_ev(SessionStarted, "/do/1/two", 1),
+            step_ev(PromptSent, "/do/1/two", 1),
+            step_ev(TurnEnded, "/do/1/two", 1),
+            step_ev(StepCompleted, "/do/1/two", 1),
+            run_ev(RunCompleted),
+        ]
+    );
+    let logged = events(&log, "r");
+    assert_eq!(logged[4].payload, json!({"session_id": "s-1"}));
+}
+
+#[tokio::test]
+async fn rerun_hands_earlier_attempt_events_to_the_executor() {
+    let (log, exec) = setup();
+    exec.fail_first("two", 1, "boom");
+    exec.emit("two", vec![(SessionStarted, json!({"session_id": "s-1"}))]);
+    let workflow = steps(&["one", "two"]);
+    let eng = engine(&log, &exec);
+    eng.run("r", &workflow, json!({})).await.unwrap();
+    let first = exec.calls();
+    assert!(first[0].prior_events.is_empty());
+    assert!(first[1].prior_events.is_empty());
+    exec.clear_calls();
+
+    eng.run("r", &workflow, json!({})).await.unwrap();
+    let calls = exec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].attempt, 2);
+    let prior: Vec<_> = calls[0]
+        .prior_events
+        .iter()
+        .map(|e| (e.kind, e.step_path.clone().unwrap(), e.attempt.unwrap()))
+        .collect();
+    let path = "/do/1/two".to_owned();
+    assert_eq!(
+        prior,
+        [
+            (StepStarted, path.clone(), 1),
+            (SessionStarted, path.clone(), 1),
+            (StepFailed, path, 1),
+        ]
+    );
+    assert_eq!(
+        calls[0].prior_events[1].payload,
+        json!({"session_id": "s-1"})
+    );
+}
+
+#[tokio::test]
+async fn executor_validation_failure_stops_the_run_with_nothing_logged() {
+    let (log, exec) = setup();
+    exec.reject_workflows("unknown agent `a`");
+    let err = engine(&log, &exec)
+        .run("r", &steps(&["one"]), json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, EngineError::ExecutorRejected(e)
+            if e.message == "unknown agent `a`" && e.kind == StepErrorKind::Failed),
+        "{err:?}"
+    );
+    assert!(events(&log, "r").is_empty());
+    assert!(exec.calls().is_empty());
+}
+
+#[tokio::test]
+async fn step_error_kind_is_recorded_in_step_failed() {
+    for (kind, text) in [
+        (StepErrorKind::Failed, "failed"),
+        (StepErrorKind::PermissionDenied, "permission_denied"),
+        (StepErrorKind::Cancelled, "cancelled"),
+    ] {
+        let (log, exec) = setup();
+        exec.fail_always("one", "nope");
+        exec.fail_kind("one", kind);
+        engine(&log, &exec)
+            .run("r", &steps(&["one"]), json!({}))
+            .await
+            .unwrap();
+        let logged = events(&log, "r");
+        let failed = logged.iter().find(|e| e.kind == StepFailed).unwrap();
+        assert_eq!(failed.payload, json!({"kind": text, "message": "nope"}));
+    }
+}
+
+#[tokio::test]
+async fn engine_owned_kinds_cannot_be_emitted() {
+    let (events, recorder) = StepEvents::recorder();
+    for kind in [
+        RunStarted,
+        StepStarted,
+        StepCompleted,
+        StepFailed,
+        RunCompleted,
+        RunFailed,
+    ] {
+        let err = events.emit(kind, json!({})).await.unwrap_err();
+        assert!(matches!(err, StepEventsError::EngineOwnedKind(k) if k == kind));
+    }
+    assert!(recorder.events().is_empty());
+    events.emit(TurnEnded, json!({"a": 1})).await.unwrap();
+    assert_eq!(recorder.events(), [(TurnEnded, json!({"a": 1}))]);
+    StepEvents::discard()
+        .emit(EventKind::PromptSent, json!({}))
+        .await
+        .unwrap();
 }

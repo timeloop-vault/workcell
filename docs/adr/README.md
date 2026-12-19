@@ -31,6 +31,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0012 | [Sandbox runtime in the pod: srt with custom seccomp and AppArmor profiles](0012-sandbox-runtime-in-the-pod.md) | Accepted | 2026-12-18 |
 | 0013 | [Harness permission policy: the engine decides, by tool kind](0013-harness-permission-policy.md) | Accepted | 2026-12-19 |
 | 0014 | [Workflow engine skeleton: sequential steps, strict parser, SQLite event log](0014-workflow-engine-skeleton.md) | Proposed | 2026-12-19 |
+| 0015 | [ACP step executor: event sink, agent table, approver seam, resume order](0015-acp-step-executor.md) | Proposed | 2026-12-19 |
 
 ## Status vocabulary
 

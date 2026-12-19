@@ -34,8 +34,38 @@ Accepted). Crate: [`crates/workcell-engine`](../crates/workcell-engine). A first
 the whole workflow subset, an append-only SQLite event log, and a run-to-outcome `Engine` that
 executes sequential `do` and agent steps through a pluggable `StepExecutor`. The other constructs
 (`fork`, `for`, `switch`, `listen`, `wait`, `try`/`catch`) are parsed but fail up front as not
-executable yet. No real executor exists yet, so nothing starts a harness; the ACP driver, approvals
-and the permission policy are still to build. The rest of this paragraph is the design target.
+executable yet.
+
+The ACP step executor `AcpExecutor` is built too
+([ADR-0015](adr/0015-acp-step-executor.md), Proposed). It starts a harness as a child process with
+a cleared environment, drives it over ACP on stdio and answers its permission requests from the
+policy. How it fits:
+
+- **Seam.** The engine gives each step a step-scoped event sink and the step's earlier events. The
+  engine stays the only writer of the log. The executor may emit five ACP event kinds:
+  `session_started`, `prompt_sent`, `permission_decided`, `tool_call_unasked` and `turn_ended`.
+  Message text chunks and raw tool input are not logged, and environment values never are.
+- **Agents and validation.** The executor holds an agent table (name to harness and permission
+  ceiling) built in code, because the config crate does not exist yet. Before anything is logged,
+  the engine asks the executor to validate the workflow. It refuses an unknown agent, a step that
+  widens the ceiling, and a step that sets `session`.
+- **Policy.** The effective action for a tool-call kind is the lower of the ceiling and the step
+  entry. An unlisted kind, or a request with no kind, is denied.
+- **Approver.** `ask` goes to an `Approver` trait object under a timeout (300 s by default). With
+  no approver, or on timeout, it is a deny. No approver ships yet, and holds do not survive an
+  engine restart.
+- **Resume.** A logged turn that ended `end_turn` finishes the step without a harness. Otherwise
+  the executor tries `session/resume`, then `session/load`, then a new session, and sends the
+  prompt again.
+- **Harnesses.** A `Harness` trait with Claude Code and opencode implementations gives the launch
+  command and environment. It writes no config files. The engine spawns the child itself, not
+  through the ACP crate's launcher, and connects to its pipes with the crate's byte-stream
+  transport. It owns the child's lifetime: kill on drop, a short grace period after stdin closes,
+  and a group kill on Unix. The child's stderr is kept as a bounded tail and never logged.
+
+It has been tested only against a fake ACP agent, not a real harness and not under srt. Approvals
+through the control plane, cancel, and the generator-fed agent table are still to build. Figure 5
+shows one agent step.
 
 **Sandboxed harness.** A sandbox runtime (Anthropic sandbox-runtime, which uses bubblewrap on
 Linux) wrapping a coding agent such as opencode or Claude Code through its ACP adapter. The
@@ -193,20 +223,25 @@ do.*
 
 1. Every tool call makes the harness send a permission request over ACP to the engine, which runs
    outside the sandbox. The harness config asks for everything, and it is the same for every
-   workflow and step ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted).
+   workflow and step ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). The generator
+   is meant to write it. Today the opencode harness sets its form through the environment, and
+   nothing writes the Claude Code form.
 2. The engine looks up the effective policy by ACP tool-call kind (read, search, edit, delete,
    move, execute, fetch, think, other). Unlisted kinds are denied.
 3. The policy is the agent definition's ceiling, narrowed by the step. A step may only narrow it,
    and widening is rejected when the workflow is validated. The result is allow, deny or ask.
-4. For ask, the engine holds the request open and raises an approval through the control plane.
-5. The control plane puts the question to a human approver. A timeout, or no approver
-   configured, means deny.
+4. For ask, the engine holds the request open and raises an approval. Built today: an `Approver`
+   trait object under a timeout, as in Figure 5. The route through the control plane is the
+   target.
+5. The target is for the control plane to put the question to a human approver. A timeout, or no
+   approver configured, means deny. No approver exists yet, so today every ask is a deny.
 6. The approver approves or denies.
-7. The control plane returns the result to the engine.
+7. The result returns to the engine.
 8. The engine answers the harness, once only and never "always". A deny has the harness's own
    effect: opencode ends the turn, Claude Code continues. A turn ended by a deny gives the step a
    `permission_denied` outcome that the workflow can catch.
-9. Every request and decision goes to the event log.
+9. Every request and decision goes to the event log, as `permission_decided`. A tool call that ran
+   with no request is logged as `tool_call_unasked`.
 10. The policy is a least-privilege and audit layer, not the security boundary. An allowed call
     still runs inside the sandbox: files are limited by the sandbox, network by the egress, and
     MCP calls by the MCP proxy, which is where per-tool MCP rules would be enforced.
@@ -225,8 +260,8 @@ flowchart LR
     MOD["Typed model"]
     ENG["LocalEngine, behind the Engine trait"]
     NEX["Check: not executable yet"]
-    EXE["StepExecutor: fake in tests"]
-    ACP["ACP driver: not built yet"]
+    EXE["StepExecutor trait"]
+    ACP["AcpExecutor: drives a harness over ACP (Figure 5)"]
     LOG["Event log: SQLite events table"]
     YAML -->|"1. read"| PAR
     PAR -->|"2a. accepted"| MOD
@@ -234,7 +269,7 @@ flowchart LR
     MOD -->|"3. run(run_id, workflow, input)"| ENG
     ENG -->|"4. check the whole tree first"| NEX
     ENG -->|"5. run each agent step"| EXE
-    EXE -.->|"6. later"| ACP
+    EXE -->|"6. implemented by"| ACP
     ENG -->|"7. append events, fold to resume"| LOG
 ```
 
@@ -251,19 +286,123 @@ runs agent steps through a pluggable executor, and records everything in the eve
    whether to spawn the call.
 4. Before it writes anything, the engine walks the whole tree. `fork`, `for`, `switch`, `listen`,
    `wait`, `try`, an `if`, and a `then` that names a task fail with a typed "not executable yet"
-   error.
-5. The engine runs each agent step in order, through the `StepExecutor` trait. Tests use a fake.
-   A failed step ends the run as `Failed`; the caller gets an outcome, not an error.
-6. The real executor is the ACP driver of [ADR-0010](adr/0010-drive-harnesses-over-acp.md). It is
-   not built yet.
+   error. It then asks the executor to validate the workflow, still before anything is written.
+5. The engine runs each agent step in order, through the `StepExecutor` trait. Tests also use a
+   fake. A failed step ends the run as `Failed`; the caller gets an outcome, not an error.
+6. The real executor is the ACP driver of [ADR-0010](adr/0010-drive-harnesses-over-acp.md), built
+   as `AcpExecutor` ([ADR-0015](adr/0015-acp-step-executor.md), Proposed). Figure 5 shows it.
 7. The engine appends `run_started`, `step_started`, `step_completed`, `step_failed`,
-   `run_completed` and `run_failed` events. State is derived by folding a run's events, with no
-   state table. Calling `run` again with the same run id skips completed steps. A step can run
-   twice after a crash, so executors must tolerate it.
+   `run_completed` and `run_failed` events, and writes the five ACP kinds that an executor emits
+   through its step sink. State is derived by folding a run's events, with no state table. Calling
+   `run` again with the same run id skips completed steps. A step can run twice after a crash, so
+   executors must tolerate it.
 
 Renders: "Workflow engine" in this document
-([ADR-0014](adr/0014-workflow-engine-skeleton.md), Proposed). Non-normative: the text is
-authoritative.
+([ADR-0014](adr/0014-workflow-engine-skeleton.md) and
+[ADR-0015](adr/0015-acp-step-executor.md), Proposed). Non-normative: the text is authoritative.
+
+## Figure 5: one ACP agent step
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant ENG as LocalEngine
+    participant EXE as AcpExecutor
+    participant HAR as Harness process
+    participant POL as Policy
+    participant APP as Approver
+    participant LOG as Event log
+    ENG->>EXE: validate(workflow), once, before anything is logged
+    ENG->>LOG: step_started
+    ENG->>EXE: execute(request with prior events and a step sink)
+    EXE->>EXE: read the resume plan from the prior events
+    alt a logged turn ended with end_turn
+        EXE-->>ENG: finish from the log, no harness launched
+    else no finished turn
+        EXE->>HAR: launch the child, cleared environment, names only
+        EXE->>HAR: initialize
+        EXE->>HAR: session/resume, else session/load, else session/new
+        EXE->>LOG: session_started and prompt_sent, through the sink
+        EXE->>HAR: session/prompt
+        loop while the turn runs
+            HAR-->>EXE: session/update, message chunk or tool call
+            opt a tool call ran with no permission request
+                EXE->>LOG: tool_call_unasked
+            end
+            HAR->>EXE: session/request_permission
+            EXE->>POL: effective action for the tool kind
+            POL-->>EXE: allow, deny or ask
+            opt the action is ask
+                EXE->>APP: approve(request), under a timeout
+                APP-->>EXE: approved or denied, no answer means deny
+            end
+            EXE->>LOG: permission_decided
+            EXE-->>HAR: allow_once or reject_once option
+        end
+        HAR-->>EXE: prompt response with the stop reason
+        EXE->>LOG: turn_ended
+        EXE->>HAR: session/close if advertised, then close the connection and end the child
+        EXE-->>ENG: step output, or a step error with a kind
+    end
+    ENG->>LOG: step_completed or step_failed
+```
+
+*Figure 5: the engine hands a step to the ACP executor, which launches or reattaches to a harness,
+streams its updates, answers each permission request from the policy and the optional approver, and
+logs the turn; the engine then records the step result.*
+
+1. Once per run, before the engine writes anything, the engine calls `validate` on the executor.
+2. The engine logs `step_started` for the attempt.
+3. The engine calls `execute`. The request carries the step's earlier events and a sink that
+   appends under this step and attempt. The engine is still the only writer.
+4. The executor reads the resume plan from those earlier events.
+5. If the latest logged turn ended with `end_turn`, the step finishes from that record. No harness
+   is launched and nothing is sent. The run goes to message 24.
+6. Otherwise the executor launches the harness as a child process with a cleared environment. The
+   child gets only the variables the harness lists by name, its fixed non-secret pairs and a small
+   per-platform base (`PATH` and the like). Nothing else of the engine's environment reaches it.
+7. It sends `initialize` and reads the advertised capabilities.
+8. With a stored session id it tries `session/resume`, then `session/load`. If neither works, or
+   there is no stored id, it starts a new session.
+9. It logs `session_started` and `prompt_sent`. Neither holds an environment value;
+   `session_started` lists the pass-through, fixed and base variable names.
+   `session_started` also lists, in `attach_failed`, the reattach methods that failed first, by
+   name only.
+10. It sends the prompt. On a re-run it sends the same prompt again.
+11. The harness streams updates. The executor keeps the message text. Updates replayed by
+    `session/load` are not counted.
+12. A tool call that reaches `in_progress`, `completed` or `failed` with no permission request for
+    its id is logged once as `tool_call_unasked`. A request counts as asked the moment it arrives,
+    so an update that comes while the answer is pending is not logged as unasked.
+13. A permission request arrives. The executor answers it off the connection loop, so updates keep
+    flowing while it waits.
+14. The executor asks the policy: the lower of the agent ceiling and the step entry, by tool kind.
+15. The policy returns allow, deny or ask. An unlisted kind or no kind is deny.
+16. For ask, the executor calls the approver, if there is one. It waits at most the ask timeout.
+17. The approver approves or denies. A timeout, or no approver, is a deny.
+18. The executor logs `permission_decided` with the action, who set it and the answer.
+19. It answers with the allow-once or reject-once option, picked by option kind. Never an "always"
+    option. If `permission_decided` cannot be written, the executor never answers allow. It picks
+    reject-once, or cancelled if none is offered, and the step fails naming the log failure.
+    Messages 11 to 19 repeat while the turn runs.
+20. The prompt response gives the stop reason.
+21. The executor logs `turn_ended` with the stop reason, the full text and the denied requests.
+22. It closes the session if the harness advertised `session/close`, then closes the connection.
+    The child gets a short grace period to exit, then the engine kills it. A dropped step kills it
+    at once.
+23. It returns the step output, or a step error whose kind is `failed`, `permission_denied` or
+    `cancelled`. A `cancelled` turn after a deny is `permission_denied`. Its message names only
+    the count and the tool kinds, never titles.
+24. The engine logs `step_completed` with the output, or `step_failed` with the kind and message.
+
+The diagram shows the permission request after the update for brevity. Messages 11 to 19 can
+interleave in any order. The harnesses were observed to ask one request at a time
+([ADR-0013](adr/0013-harness-permission-policy.md)), but the executor does not rely on it: each
+request is answered in its own task. Not shown: the executor never sends `session/cancel`,
+because the engine has no cancel API yet.
+
+Renders: "Workflow engine" and Figure 3 in this document
+([ADR-0015](adr/0015-acp-step-executor.md), Proposed). Non-normative: the text is authoritative.
 
 ## Security model in brief
 
@@ -278,6 +417,12 @@ authoritative.
   - The proxy layer: holds secret values and injects them on egress.
   - The control plane and workflow engine: allowed to hold secrets, but the goal is that they
     carry references only. How far we get is still open; see the open questions.
+- The harness child that the engine starts has a cleared environment. The engine's own
+  environment may hold secrets (the third zone above), so inheriting it would break the first
+  zone's rule. The child gets only an allow-list: variables the harness lists by name, its fixed
+  non-secret pairs and a small per-platform base. The event log records names only, never values.
+  A variable that is passed by name still passes its value, so real harness auth goes through the
+  proxies, not the environment ([ADR-0015](adr/0015-acp-step-executor.md)).
 - Egress is an allowlist, enforced twice: by the sandbox runtime inside the sandbox, and by
   agentgateway at the container edge (ADR-0009). The harness's own HTTPS traffic leaves the pod
   only through the controlled egress to listed hosts.
@@ -331,6 +476,13 @@ policy (ADR-0013).
 - **Engine data flow.** The first engine slice stores expressions as opaque strings and rejects
   `input`, `output` and `export`. How data moves between steps, and the expression language, are
   open ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
+- **ACP executor gaps** ([ADR-0015](adr/0015-acp-step-executor.md)). The approval API shape and
+  timeouts (also ADR-0013). Cancel, including `session/cancel` for a held request. What the
+  `session` field means; it is refused for now. On Windows only the harness child is killed, so a
+  grandchild it started can outlive it; the Unix group kill is untested. The full environment
+  contract for a sandboxed harness (base list owner, home and config directories, secret
+  references, what srt adds) needs its own ADR in the srt slice. Tests used a fake agent only, so
+  a real Claude Code and opencode, and srt, are unchecked.
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
   and which do not (MCP config differs across harnesses)? Permissions now have a generic form
   ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). How does the generator map the

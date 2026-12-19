@@ -1,14 +1,16 @@
 //! Shared helpers: a scriptable fake executor and small workflow builders.
 #![allow(dead_code)]
 
+pub mod fake;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use workcell_engine::{
-    Event, EventKind, EventLog, StepError, StepExecutor, StepOutput, StepRequest, Workflow,
-    parse_workflow,
+    Event, EventKind, EventLog, StepError, StepErrorKind, StepExecutor, StepOutput, StepRequest,
+    Workflow, parse_workflow,
 };
 
 #[derive(Default)]
@@ -17,6 +19,12 @@ struct Script {
     /// Remaining failures per step name, with the message to fail with.
     failures: BTreeMap<String, (u32, String)>,
     calls: Vec<StepRequest>,
+    /// Events each step emits through its sink, before it returns.
+    emits: BTreeMap<String, Vec<(EventKind, Value)>>,
+    /// Failure kind per step name; absent means `Failed`.
+    kinds: BTreeMap<String, StepErrorKind>,
+    /// When set, `validate` rejects every workflow with this message.
+    reject: Option<String>,
 }
 
 /// Records every request. Cloning shares the script and the record.
@@ -48,6 +56,29 @@ impl FakeExecutor {
             .insert(name.to_owned(), (times, message.to_owned()));
     }
 
+    /// Make step `name` emit `events` through its sink before it returns.
+    pub fn emit(&self, name: &str, events: Vec<(EventKind, Value)>) {
+        self.script
+            .lock()
+            .unwrap()
+            .emits
+            .insert(name.to_owned(), events);
+    }
+
+    /// Make failures of step `name` carry `kind`.
+    pub fn fail_kind(&self, name: &str, kind: StepErrorKind) {
+        self.script
+            .lock()
+            .unwrap()
+            .kinds
+            .insert(name.to_owned(), kind);
+    }
+
+    /// Make `validate` reject every workflow.
+    pub fn reject_workflows(&self, message: &str) {
+        self.script.lock().unwrap().reject = Some(message.to_owned());
+    }
+
     /// Make step `name` always fail.
     pub fn fail_always(&self, name: &str, message: &str) {
         self.fail_first(name, u32::MAX, message);
@@ -71,23 +102,43 @@ impl FakeExecutor {
 }
 
 impl StepExecutor for FakeExecutor {
-    async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {
-        let mut script = self.script.lock().unwrap();
-        script.calls.push(request.clone());
-        if let Some((left, message)) = script.failures.get_mut(&request.name)
-            && *left > 0
-        {
-            *left -= 1;
-            return Err(StepError {
-                message: message.clone(),
-            });
+    fn validate(&self, _workflow: &Workflow) -> Result<(), StepError> {
+        match &self.script.lock().unwrap().reject {
+            Some(message) => Err(StepError::failed(message.clone())),
+            None => Ok(()),
         }
-        let output = script
-            .outputs
-            .get(&request.name)
-            .cloned()
-            .unwrap_or_else(|| json!(format!("out:{}", request.name)));
-        Ok(StepOutput { output })
+    }
+
+    async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {
+        let (emits, failure, output) = {
+            let mut script = self.script.lock().unwrap();
+            script.calls.push(request.clone());
+            let emits = script.emits.get(&request.name).cloned().unwrap_or_default();
+            let kind = script.kinds.get(&request.name).copied().unwrap_or_default();
+            let failure = match script.failures.get_mut(&request.name) {
+                Some((left, message)) if *left > 0 => {
+                    *left -= 1;
+                    Some(StepError {
+                        kind,
+                        message: message.clone(),
+                    })
+                }
+                _ => None,
+            };
+            let output = script
+                .outputs
+                .get(&request.name)
+                .cloned()
+                .unwrap_or_else(|| json!(format!("out:{}", request.name)));
+            (emits, failure, output)
+        };
+        for (kind, payload) in emits {
+            request.events.emit(kind, payload).await.unwrap();
+        }
+        match failure {
+            Some(err) => Err(err),
+            None => Ok(StepOutput { output }),
+        }
     }
 }
 

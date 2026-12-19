@@ -3,12 +3,15 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
-use crate::executor::{StepExecutor, StepRequest};
+use crate::executor::{
+    EmitFuture, EventSink, StepError, StepEvents, StepEventsError, StepExecutor, StepRequest,
+};
 use crate::model::{AgentSession, FlowDirective, Task, TaskKind, Workflow};
 
 /// How a run ended. A `Waiting` variant for human approval comes in a later slice.
@@ -44,6 +47,10 @@ pub enum EngineError {
         /// The construct, such as `wait` or `if`.
         construct: String,
     },
+
+    /// The step executor rejected the workflow before the run started.
+    #[error("the step executor rejected the workflow: {0}")]
+    ExecutorRejected(StepError),
 
     /// The run exists but was started with a different workflow.
     #[error("run `{run_id}` was started with a different workflow")]
@@ -131,11 +138,15 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         input: Value,
     ) -> Result<RunOutcome, EngineError> {
         validate(&workflow.tasks, "/do")?;
+        self.executor
+            .validate(workflow)
+            .map_err(EngineError::ExecutorRejected)?;
         let mut steps = Vec::new();
         plan(&workflow.tasks, "/do", &mut steps);
 
         let workflow_json = serde_json::to_value(workflow)?;
-        let mut state = fold(&self.load(run_id).await?)?;
+        let logged = self.load(run_id).await?;
+        let mut state = fold(&logged)?;
         match &state.started {
             None => {
                 let payload = json!({ "workflow": workflow_json, "input": input });
@@ -167,6 +178,12 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
             }
             let attempt = state.attempts.get(&step.path).copied().unwrap_or(0) + 1;
             state.attempts.insert(step.path.clone(), attempt);
+            // Only earlier runs of this call can have logged events for this step.
+            let prior_events: Vec<Event> = logged
+                .iter()
+                .filter(|e| e.step_path.as_deref() == Some(step.path.as_str()))
+                .cloned()
+                .collect();
             self.append(step_event(
                 run_id,
                 &step.path,
@@ -183,6 +200,13 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
                 call: step.call.clone(),
                 run_input: input.clone(),
                 prior_outputs: state.completed.clone(),
+                prior_events,
+                events: StepEvents::new(Arc::new(LogSink {
+                    log: self.log.clone(),
+                    run_id: run_id.to_owned(),
+                    step_path: step.path.clone(),
+                    attempt,
+                })),
             };
             match self.executor.execute(request).await {
                 Ok(done) => {
@@ -198,13 +222,13 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
                     state.completed.insert(step.path, done.output);
                 }
                 Err(failure) => {
-                    let message = failure.message;
+                    let StepError { kind, message } = failure;
                     self.append(step_event(
                         run_id,
                         &step.path,
                         attempt,
                         EventKind::StepFailed,
-                        json!({ "message": message }),
+                        json!({ "kind": kind, "message": message }),
                     ))
                     .await?;
                     let payload = json!({ "step_path": step.path, "message": message });
@@ -223,6 +247,26 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
             .await?;
         Ok(RunOutcome::Completed {
             output: last_output,
+        })
+    }
+}
+
+/// Appends executor events to the log under one step attempt.
+struct LogSink {
+    log: EventLog,
+    run_id: String,
+    step_path: String,
+    attempt: u32,
+}
+
+impl EventSink for LogSink {
+    fn emit(&self, kind: EventKind, payload: Value) -> EmitFuture {
+        let log = self.log.clone();
+        let event = step_event(&self.run_id, &self.step_path, self.attempt, kind, payload);
+        Box::pin(async move {
+            // EventLog is blocking rusqlite, so keep it off the async threads.
+            tokio::task::spawn_blocking(move || log.append(event)).await??;
+            Ok::<(), StepEventsError>(())
         })
     }
 }
@@ -298,6 +342,12 @@ fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                     _ => {}
                 }
             }
+            // ACP activity is audit data; it does not change run or step state.
+            EventKind::SessionStarted
+            | EventKind::PromptSent
+            | EventKind::PermissionDecided
+            | EventKind::ToolCallUnasked
+            | EventKind::TurnEnded => {}
         }
     }
     Ok(state)
@@ -398,9 +448,7 @@ mod tests {
             let key = (request.step_path.clone(), request.attempt);
             self.calls.lock().unwrap().push(key.clone());
             if self.fail.lock().unwrap().contains(&key) {
-                return Err(StepError {
-                    message: "boom".to_owned(),
-                });
+                return Err(StepError::failed("boom"));
             }
             Ok(StepOutput {
                 output: json!(format!("out:{}", request.name)),

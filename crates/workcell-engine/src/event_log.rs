@@ -40,6 +40,16 @@ pub enum EventKind {
     RunCompleted,
     /// A run failed.
     RunFailed,
+    /// The harness session was created or resumed. Emitted by an executor.
+    SessionStarted,
+    /// A prompt was sent to the harness. Emitted by an executor.
+    PromptSent,
+    /// The permission policy answered a tool-call request. Emitted by an executor.
+    PermissionDecided,
+    /// A tool call appeared without a preceding permission request. Emitted by an executor.
+    ToolCallUnasked,
+    /// The harness turn ended. Emitted by an executor.
+    TurnEnded,
 }
 
 impl EventKind {
@@ -52,6 +62,11 @@ impl EventKind {
             Self::StepFailed => "step_failed",
             Self::RunCompleted => "run_completed",
             Self::RunFailed => "run_failed",
+            Self::SessionStarted => "session_started",
+            Self::PromptSent => "prompt_sent",
+            Self::PermissionDecided => "permission_decided",
+            Self::ToolCallUnasked => "tool_call_unasked",
+            Self::TurnEnded => "turn_ended",
         }
     }
 
@@ -64,8 +79,25 @@ impl EventKind {
             "step_failed" => Self::StepFailed,
             "run_completed" => Self::RunCompleted,
             "run_failed" => Self::RunFailed,
+            "session_started" => Self::SessionStarted,
+            "prompt_sent" => Self::PromptSent,
+            "permission_decided" => Self::PermissionDecided,
+            "tool_call_unasked" => Self::ToolCallUnasked,
+            "turn_ended" => Self::TurnEnded,
             other => return Err(EventLogError::UnknownKind(other.to_owned())),
         })
+    }
+
+    /// True for the ACP activity kinds, which an executor emits through `StepEvents`.
+    pub fn is_acp_activity(self) -> bool {
+        matches!(
+            self,
+            Self::SessionStarted
+                | Self::PromptSent
+                | Self::PermissionDecided
+                | Self::ToolCallUnasked
+                | Self::TurnEnded
+        )
     }
 
     /// True for events about one step attempt, which carry a step path and an attempt number.
@@ -73,7 +105,7 @@ impl EventKind {
         matches!(
             self,
             Self::StepStarted | Self::StepCompleted | Self::StepFailed
-        )
+        ) || self.is_acp_activity()
     }
 }
 
