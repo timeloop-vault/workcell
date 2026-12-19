@@ -7,8 +7,8 @@ the design is in [`architecture.md`](architecture.md).
 
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
-- ADR-0001 to ADR-0019 (see the [index](adr/README.md)). All are Accepted except ADR-0014 and
-  ADR-0019, which are still Proposed.
+- ADR-0001 to ADR-0019 (see the [index](adr/README.md)). All are Accepted except ADR-0014, which
+  is still Proposed.
 - Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -31,7 +31,7 @@ the design is in [`architecture.md`](architecture.md).
   - Control plane REST API, `workcell serve`: start, status and list of runs by workflow name,
     with the engine config loader wired in, a run registry with a guard against concurrent runs
     of one run id, auto-resume of interrupted runs, and an event log in WAL mode. Loopback by
-    default, no authentication ([ADR-0019](adr/0019-control-plane-rest-api.md), Proposed).
+    default, no authentication ([ADR-0019](adr/0019-control-plane-rest-api.md)).
 
 ## Now: proxy slice (in progress)
 

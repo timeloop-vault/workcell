@@ -1,6 +1,6 @@
 # 0019. Control plane REST API: start, status and list of runs
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context

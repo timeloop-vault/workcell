@@ -18,7 +18,7 @@ another agent, or a later outer orchestrator. They only talk to the control plan
 work to the workflow engine. It may be the same process as the engine
 ([ADR-0002](adr/0002-control-plane-and-engine-may-merge.md)). Crate:
 [`crates/workcell`](../crates/workcell). Only REST is built, as `workcell serve`
-([ADR-0019](adr/0019-control-plane-rest-api.md), Proposed). It is an axum server in the same
+([ADR-0019](adr/0019-control-plane-rest-api.md)). It is an axum server in the same
 process as the engine. It loads the engine config and the workflows (by `document.name`, from a
 directory), then serves `POST /v1/runs` (start, answers 202), `GET /v1/runs/{run_id}` (status),
 `GET /v1/runs` (list) and `GET /openapi.json`. It listens on `127.0.0.1:8080` by default, has no
@@ -755,7 +755,7 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
 authentication (see the security model).
 
 Renders: "Control plane" and "Workflow engine" in this document, and
-`crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md), Proposed).
+`crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md)).
 Non-normative: the text is authoritative.
 
 ## Security model in brief
@@ -809,7 +809,7 @@ Non-normative: the text is authoritative.
   any other address unless `--allow-non-loopback` is given. Anyone who can reach the port can
   start runs and read their status, which includes run output. Keep it loopback-only, or put
   something that authenticates in front of it
-  ([ADR-0019](adr/0019-control-plane-rest-api.md), Proposed). Error bodies carry no file paths or
+  ([ADR-0019](adr/0019-control-plane-rest-api.md)). Error bodies carry no file paths or
   configuration.
 - The sandbox stays the security boundary. The permission policy
   ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted) is a least-privilege and audit
