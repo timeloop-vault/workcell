@@ -22,3 +22,9 @@ agent-client-protocol = { version = "5.9" }
 async-process = "2"
 futures-lite = "2"
 rustix = { version = "1", default-features = false, features = ["std", "process"] }
+workcell-engine = { path = "crates/workcell-engine" }
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+utoipa = "6"
+uuid = { version = "1", features = ["v4"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }

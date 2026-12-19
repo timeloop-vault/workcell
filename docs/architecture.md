@@ -14,10 +14,16 @@ This is the design before any implementation. The decisions behind it are record
 **External clients.** Anything outside the pod that asks Workcell to do work: a person, a script,
 another agent, or a later outer orchestrator. They only talk to the control plane.
 
-**Control plane.** The front door. It exposes A2A, MCP and REST to external clients and passes
+**Control plane.** The front door. The target is A2A, MCP and REST for external clients, passing
 work to the workflow engine. It may be the same process as the engine
-([ADR-0002](adr/0002-control-plane-and-engine-may-merge.md)). Planned crate:
-[`crates/workcell`](../crates/workcell).
+([ADR-0002](adr/0002-control-plane-and-engine-may-merge.md)). Crate:
+[`crates/workcell`](../crates/workcell). Only REST is built, as `workcell serve`
+([ADR-0019](adr/0019-control-plane-rest-api.md), Proposed). It is an axum server in the same
+process as the engine. It loads the engine config and the workflows (by `document.name`, from a
+directory), then serves `POST /v1/runs` (start, answers 202), `GET /v1/runs/{run_id}` (status),
+`GET /v1/runs` (list) and `GET /openapi.json`. It listens on `127.0.0.1:8080` by default, has no
+authentication, and refuses a non-loopback address unless `--allow-non-loopback` is given. A2A and
+MCP, cancel, the approval API and authentication are not built. Figure 8 shows one run.
 
 **Workflow engine.** A small in-process engine. It keeps step states in an SQLite event log, runs
 steps in dependency order, expands parallel and foreach steps at runtime, waits for approvals,
@@ -36,6 +42,18 @@ executes sequential `do` and agent steps through a pluggable `StepExecutor`. The
 (`fork`, `for`, `switch`, `listen`, `wait`, `try`/`catch`) are parsed but fail up front as not
 executable yet.
 
+A run registry sits on top of the engine
+([ADR-0019](adr/0019-control-plane-rest-api.md)). It guards each run id: a start is refused (409)
+when the id is active or already in the log. Different runs may run together. The status of a run
+is derived from its events: `running`, `completed`, `failed` or `interrupted` (started, not
+finished and not active). At start-up the server resumes interrupted runs by running them again,
+and the engine skips completed steps. A failed run stays failed. The guard lives in the memory of
+one `workcell serve` process, so exactly one `serve` process may use a database file. This is not
+enforced. The event log opens with the write-ahead log, `synchronous=FULL` and a 5 s busy
+timeout. A committed event survives power loss, and a second process that opens the file to read
+waits up to the timeout and does not block the server. Inside the server the log is one
+connection behind a lock, so a status read can wait briefly behind an event write.
+
 The ACP step executor `AcpExecutor` is built too
 ([ADR-0015](adr/0015-acp-step-executor.md)). It starts a harness as a child process with
 a cleared environment, drives it over ACP on stdio and answers its permission requests from the
@@ -47,9 +65,9 @@ policy. How it fits:
   Message text chunks and raw tool input are not logged, and environment values never are.
 - **Agents and validation.** The executor holds an agent table (name to harness, launch data and
   permission ceiling). The engine can load it from the engine config that the generator writes
-  ([ADR-0016](adr/0016-workcell-config-and-generator.md)). The loader is built and tested but not
-  yet wired into a running engine; the control plane will do that. ADR-0015 built the table in
-  code. Before anything is logged, the engine asks the executor to validate the workflow. It
+  ([ADR-0016](adr/0016-workcell-config-and-generator.md)). `workcell serve` wires the loader: it
+  reads `engine.json`, builds the harness environment and the agent table, and gives the executor
+  no approver. ADR-0015 built the table in code. Before anything is logged, the engine asks the executor to validate the workflow. It
   refuses an unknown agent, a step that widens the ceiling, and a step that sets `session`.
   Separately, at load, it refuses an engine config in which an opencode agent has no
   `OPENCODE_CONFIG_CONTENT` that parses as a JSON object, because that opencode would not ask.
@@ -86,8 +104,9 @@ policy. How it fits:
 It has been tested against a fake ACP agent. One live run exists: real Claude Code under real srt,
 with a stub model and no credentials, asked the engine before a tool call
 (ADR-0017, "Live run"). A real model round trip, opencode 2.x and the proxies are untested.
-Approvals through the control plane and cancel are still to build. Figure 5 shows one agent
-step.
+A REST call now starts a run (Figure 8), but no live run through `serve` with a real harness has
+been done. The approval API and cancel are still to build, so every `ask` is a deny. Figure 5 shows
+one agent step.
 
 **Sandboxed harness.** A sandbox runtime (Anthropic sandbox-runtime, which uses bubblewrap on
 Linux) wrapping a coding agent such as opencode or Claude Code through its ACP adapter. The
@@ -192,7 +211,8 @@ flowchart LR
 harness reaches the outside through the two secret-injecting proxies or, for its own HTTPS traffic,
 through the allowlisting egress.*
 
-1. External clients call the control plane over A2A, MCP or REST.
+1. External clients call the control plane over A2A, MCP or REST. Only REST is built so far
+   (Figure 8).
 2. The control plane hands the work to the workflow engine, which records step state in SQLite.
 3. For an `agent-session` step the engine starts the harness inside the sandbox and drives it over
    ACP on stdio ([ADR-0010](adr/0010-drive-harnesses-over-acp.md)). The sandbox runs in strict mode
@@ -285,9 +305,9 @@ harness files in the tree are reference copies.*
    the first consumer of the named secrets
    ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted).
 7. Config for the MCP proxy and the egress is a later slice and is not built.
-8. The engine can load `engine.json` as its agent table. The loader is built and tested, but no
-   running engine uses it yet; the control plane will wire it. At load, it refuses an opencode
-   agent whose `OPENCODE_CONFIG_CONTENT` is missing or does not parse as a JSON object.
+8. The engine can load `engine.json` as its agent table, and `workcell serve` does so
+   ([ADR-0019](adr/0019-control-plane-rest-api.md)). At load, it refuses an opencode agent whose
+   `OPENCODE_CONFIG_CONTENT` is missing or does not parse as a JSON object.
 9. For an opencode agent the engine puts the ask-everything text in the child's environment as
    `OPENCODE_CONFIG_CONTENT`. This is how opencode asks today. Only opencode 2.x is supported.
    opencode under srt was run only with 1.19.6, which rejects the 2.x config form
@@ -675,6 +695,69 @@ Renders: "Model proxy" and Figure 6, edge 5
 ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Non-normative: the text is
 authoritative.
 
+## Figure 8: one run, end to end
+
+```mermaid
+flowchart LR
+    CALL["REST caller"]
+    subgraph CPS["Control plane process: workcell serve"]
+        API["REST API: axum"]
+        REG["Run registry: per-run-id guard"]
+        ENG["LocalEngine"]
+        EXE["AcpExecutor"]
+    end
+    LOG["SQLite event log: WAL"]
+    subgraph SBX["srt sandbox"]
+        HARN["Harness"]
+    end
+    MODP["Model proxy: one loopback port"]
+    PROV["Model provider"]
+    CALL -->|"1. POST /v1/runs"| API
+    API -->|"2. start run id"| REG
+    REG -->|"3. spawn run"| ENG
+    ENG -->|"4. append events"| LOG
+    ENG -->|"5. agent step"| EXE
+    EXE -->|"6. ACP over stdio"| HARN
+    HARN -->|"7. model call"| MODP
+    MODP -->|"8. real key added"| PROV
+    CALL -.->|"9. GET /v1/runs/ID"| API
+    API -.->|"10. read status"| REG
+    REG -.->|"11. fold events"| LOG
+```
+
+*Figure 8: a REST call starts a run through the run registry and the engine, the engine records
+events and drives a sandboxed harness, and a later GET reads the status back from the event log.*
+
+1. The caller sends `POST /v1/runs` with a workflow name, an optional `input` and an optional
+   `run_id`. The server makes a UUID when there is no run id. An unknown workflow is a 404, a bad
+   body or run id a 400.
+2. The API checks that the engine can run the workflow (a 422 if not, with nothing recorded), then
+   passes the run id, the workflow (loaded by name at start-up) and the input to the registry.
+3. The registry refuses an id that is active or already in the log (409). Otherwise it spawns the
+   run on `LocalEngine` and the API answers 202 with a `Location` header.
+4. The engine appends the run's events to the SQLite log. The log is the only state.
+5. For an `agent-session` step the engine asks `AcpExecutor` to run it (Figure 5).
+6. The executor starts the harness inside srt and drives it over ACP on stdio. There is no
+   approver, so every `ask` is a deny (Figure 3).
+7. The harness sends model calls through srt's proxy to the one allow-listed loopback port
+   (Figure 7).
+8. The model proxy adds the real key and forwards the call to the provider
+   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). `serve` does not start
+   the model proxy yet. It must already be running, and nothing in `serve` checks it.
+9. The caller sends `GET /v1/runs/{run_id}` (dashed: the read path). `GET /v1/runs` lists every
+   known run the same way.
+10. The API asks the registry for the status.
+11. The registry reads the run's events and folds them into `running`, `completed`, `failed` or
+    `interrupted`. At start-up, before it listens, `serve` resumes interrupted runs through the
+    same registry.
+
+`GET /openapi.json` serves the OpenAPI document, generated with utoipa. The API has no
+authentication (see the security model).
+
+Renders: "Control plane" and "Workflow engine" in this document, and
+`crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md), Proposed).
+Non-normative: the text is authoritative.
+
 ## Security model in brief
 
 - "Sandbox" means one srt (sandbox-runtime) instance and everything inside it: the harness, the
@@ -722,6 +805,12 @@ authoritative.
   loopback ports, the container's own addresses and unlisted names stay refused, and the
   AppArmor and seccomp profiles are unchanged (Figure 7).
   Threat modelling and logging are not yet written down.
+- The REST API has no authentication. It listens on `127.0.0.1` by default, and `serve` refuses
+  any other address unless `--allow-non-loopback` is given. Anyone who can reach the port can
+  start runs and read their status, which includes run output. Keep it loopback-only, or put
+  something that authenticates in front of it
+  ([ADR-0019](adr/0019-control-plane-rest-api.md), Proposed). Error bodies carry no file paths or
+  configuration.
 - The sandbox stays the security boundary. The permission policy
   ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted) is a least-privilege and audit
   layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
@@ -785,6 +874,11 @@ policy (ADR-0013).
   ([ADR-0017](adr/0017-harness-environment-contract.md)). Decided and deferred: a start-up time
   limit for ACP `initialize`, and removing the session directories of failed runs that are never
   retried.
+- **Control plane gaps** ([ADR-0019](adr/0019-control-plane-rest-api.md)). Authentication for the
+  REST API; today it is loopback-only by default. Cancel of a run. Who starts agentgateway, and
+  whether `serve` checks that the proxy hostname resolves to `127.0.0.1`; `serve` does neither.
+  A2A and MCP on the control plane. A lock that keeps a second `serve` process off the same
+  database file; today it is an assumption and not enforced.
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
   and which do not (MCP config differs across harnesses)? Permissions and launch now have a
   generic form ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
@@ -797,6 +891,7 @@ policy (ADR-0013).
 ## Placeholders
 
 The engine crate holds the first slice described above. The generator crate reads the config
-directory and writes the output tree of Figure 2. The control plane binary has only the `generate`
-subcommand so far. No Dockerfile or Kubernetes manifests exist yet. They follow the spikes, because
-the spikes decided what the image contains and which privileges the pod needs.
+directory and writes the output tree of Figure 2. The `workcell` binary has two subcommands,
+`generate` and `serve` (REST only, Figure 8). No Dockerfile or Kubernetes manifests exist yet.
+They follow the spikes, because the spikes decided what the image contains and which privileges
+the pod needs.

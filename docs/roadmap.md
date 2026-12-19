@@ -7,8 +7,8 @@ the design is in [`architecture.md`](architecture.md).
 
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
-- ADR-0001 to ADR-0017 (see the [index](adr/README.md)). All are Accepted except ADR-0014,
-  which is still Proposed.
+- ADR-0001 to ADR-0019 (see the [index](adr/README.md)). All are Accepted except ADR-0014 and
+  ADR-0019, which are still Proposed.
 - Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -28,8 +28,14 @@ the design is in [`architecture.md`](architecture.md).
     [ADR-0016](adr/0016-workcell-config-and-generator.md).
   - Harness environment (session directories, Claude Code settings placement, srt launch,
     run-end clean-up): [ADR-0017](adr/0017-harness-environment-contract.md).
+  - Control plane REST API, `workcell serve`: start, status and list of runs by workflow name,
+    with the engine config loader wired in, a run registry with a guard against concurrent runs
+    of one run id, auto-resume of interrupted runs, and an event log in WAL mode. Loopback by
+    default, no authentication ([ADR-0019](adr/0019-control-plane-rest-api.md), Proposed).
 
 ## Now: proxy slice (in progress)
+
+The control plane slice is done (see Done). The work in progress is the proxy slice.
 
 - The same-container model proxy is reached through one allow-listed loopback port, with the
   listener bound to `127.0.0.1`
@@ -42,7 +48,10 @@ the design is in [`architecture.md`](architecture.md).
 
 ## Next
 
-- Control plane: a REST call starts a run, with the engine config loader wired in.
+- Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
+  - Authentication for the REST API, before it may listen beyond loopback.
+  - Start agentgateway from `serve`, and check that the proxy hostname resolves to `127.0.0.1`.
+  - A live run through `serve` with a real harness.
 - Open items from the engine slices:
   - Cancel API and `session/cancel`
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
@@ -58,8 +67,6 @@ the design is in [`architecture.md`](architecture.md).
     ([ADR-0017](adr/0017-harness-environment-contract.md)).
   - opencode 2.x under srt ([ADR-0017](adr/0017-harness-environment-contract.md)).
   - Data flow between steps and the expression language
-    ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
-  - A guard against concurrent runs of one run id
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
 - Test what ADR-0012 leaves untested: arm64, SELinux hosts, a model round trip in a harness, and a
   comparison against containerd's own default profile.
@@ -78,11 +85,17 @@ One path through the whole design. It must show:
 - Model calls go through the model proxy, and the secret is injected outside the sandbox. The
   sandbox never sees it.
 - The harness has no other route out of the pod.
-- A REST call starts the run, and step state is recorded in SQLite.
+- A REST call starts the run, and step state is recorded in SQLite. Both exist now
+  ([ADR-0019](adr/0019-control-plane-rest-api.md)).
+
+Built so far: the REST start, the SQLite step state, the engine, the executor, srt launch and the
+model proxy path measured with a stub upstream. Still missing for the prototype: one live run
+through `serve` with a real harness and a real model upstream, started with agentgateway running
+beside it, and a way to approve or cancel a step.
 
 ## Later, unscheduled
 
-- A2A and MCP on the control plane, beyond the first REST call.
+- A2A and MCP on the control plane, beyond the REST start, status and list calls.
 - Generator follow-ups (see ADR-0016):
   - Instruction files and skills, MCP servers and model choice in the config.
 - Subscription (OAuth bearer) injection through agentgateway. ADR-0011's proxy-held token mode

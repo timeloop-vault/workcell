@@ -1,0 +1,459 @@
+//! The control plane REST API: the router, its handlers, the JSON types and the OpenAPI document.
+//!
+//! The router is generic over the engine, so a test can drive it with a stub executor and
+//! `tower::ServiceExt::oneshot`, without a socket or a real harness.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::{OpenApi, ToSchema};
+use workcell_engine::{
+    Engine, RunFailure, RunPhase, RunRegistry, RunStatus, StartError, StepPhase, StepStatus,
+    Workflow,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The longest run id a caller may send.
+const MAX_RUN_ID_LEN: usize = 128;
+
+/// The workflows the server knows, keyed by `document.name`.
+pub type WorkflowMap = BTreeMap<String, Workflow>;
+
+/// The body of `POST /v1/runs`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartRunRequest {
+    /// The name of a workflow the server loaded (`document.name`).
+    pub workflow: String,
+    /// The run input. Any JSON value; `null` when absent.
+    #[serde(default)]
+    pub input: Value,
+    /// An optional run id of 1 to 128 characters: letters, digits, `.`, `_` and `-`, starting with
+    /// a letter or digit and not ending with a dot. The server generates a UUID when absent.
+    #[serde(default)]
+    pub run_id: Option<String>,
+}
+
+/// Where a run is.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    /// The run is active in this server.
+    Running,
+    /// The run completed.
+    Completed,
+    /// The run failed. Starting the same workflow again with a new run id is a new run.
+    Failed,
+    /// The run started, did not finish and is not active.
+    Interrupted,
+}
+
+/// Where a step is.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    /// The latest attempt started and has not ended.
+    Running,
+    /// The latest attempt completed.
+    Completed,
+    /// The latest attempt failed.
+    Failed,
+}
+
+/// One step of a run.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StepBody {
+    /// The step path, such as `/do/0/build`.
+    pub step_path: String,
+    /// The task name.
+    pub name: String,
+    /// Where the step is.
+    pub state: StepState,
+    /// How many times the step started.
+    pub attempts: u32,
+    /// The failure message, while the step is failed.
+    pub error: Option<String>,
+}
+
+/// Why a run failed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RunFailureBody {
+    /// The failed step, when a step caused the failure.
+    pub step_path: Option<String>,
+    /// The failure message.
+    pub message: String,
+}
+
+/// The status of one run.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RunBody {
+    /// The run id.
+    pub run_id: String,
+    /// The workflow name, once the run has started.
+    pub workflow: Option<String>,
+    /// Where the run is.
+    pub state: RunState,
+    /// The steps seen so far, in order of first appearance.
+    pub steps: Vec<StepBody>,
+    /// The output, once the run completed. Any JSON value.
+    pub output: Option<Value>,
+    /// The failure, while the run is failed.
+    pub error: Option<RunFailureBody>,
+    /// When the run started (UTC, RFC 3339).
+    pub started_at: Option<String>,
+    /// When the run completed or failed (UTC, RFC 3339).
+    pub ended_at: Option<String>,
+}
+
+/// The body of `GET /v1/runs`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RunListBody {
+    /// Every known run, oldest first.
+    pub runs: Vec<RunBody>,
+}
+
+/// The inside of every error response.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ErrorDetail {
+    /// A stable snake_case code.
+    pub code: String,
+    /// A human-readable message. It never carries file paths or configuration.
+    pub message: String,
+}
+
+/// The body of every error response.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ErrorBody {
+    /// What went wrong.
+    pub error: ErrorDetail,
+}
+
+impl From<RunPhase> for RunState {
+    fn from(phase: RunPhase) -> Self {
+        match phase {
+            RunPhase::Running => Self::Running,
+            RunPhase::Completed => Self::Completed,
+            RunPhase::Failed => Self::Failed,
+            RunPhase::Interrupted => Self::Interrupted,
+        }
+    }
+}
+
+impl From<StepPhase> for StepState {
+    fn from(phase: StepPhase) -> Self {
+        match phase {
+            StepPhase::Running => Self::Running,
+            StepPhase::Completed => Self::Completed,
+            StepPhase::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<StepStatus> for StepBody {
+    fn from(step: StepStatus) -> Self {
+        Self {
+            step_path: step.step_path,
+            name: step.name,
+            state: step.state.into(),
+            attempts: step.attempts,
+            error: step.error,
+        }
+    }
+}
+
+impl From<RunFailure> for RunFailureBody {
+    fn from(failure: RunFailure) -> Self {
+        Self {
+            step_path: failure.step_path,
+            message: failure.message,
+        }
+    }
+}
+
+impl From<RunStatus> for RunBody {
+    fn from(status: RunStatus) -> Self {
+        Self {
+            run_id: status.run_id,
+            workflow: status.workflow,
+            state: status.state.into(),
+            steps: status.steps.into_iter().map(Into::into).collect(),
+            output: status.output,
+            error: status.error.map(Into::into),
+            started_at: status.started_at,
+            ended_at: status.ended_at,
+        }
+    }
+}
+
+/// An error response: a status and the one error shape.
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+    }
+
+    /// A 500 with a generic message. The detail goes to stderr only.
+    fn internal(context: &str, detail: &dyn std::fmt::Display) -> Self {
+        eprintln!("internal error: {context}: {detail}");
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "internal error",
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = ErrorBody {
+            error: ErrorDetail {
+                code: self.code.to_owned(),
+                message: self.message,
+            },
+        };
+        (self.status, axum::Json(body)).into_response()
+    }
+}
+
+/// True for a run id a caller may send: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, and not ending with a
+/// dot (the engine refuses such a name in a session path).
+pub fn is_valid_run_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    let Some(first) = bytes.first() else {
+        return false;
+    };
+    bytes.len() <= MAX_RUN_ID_LEN
+        && first.is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !id.ends_with('.')
+}
+
+struct AppState<E> {
+    registry: RunRegistry<E>,
+    workflows: Arc<WorkflowMap>,
+}
+
+impl<E> Clone for AppState<E> {
+    fn clone(&self) -> Self {
+        Self {
+            registry: self.registry.clone(),
+            workflows: Arc::clone(&self.workflows),
+        }
+    }
+}
+
+/// The OpenAPI document of this API.
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "Workcell control plane",
+        description = "Start workflow runs and read their status.",
+        version = "0.1.0"
+    ),
+    paths(start_run, get_run, list_runs),
+    components(schemas(
+        StartRunRequest,
+        RunBody,
+        RunListBody,
+        RunState,
+        StepBody,
+        StepState,
+        RunFailureBody,
+        ErrorBody,
+        ErrorDetail
+    ))
+)]
+struct ApiDoc;
+
+/// The OpenAPI document, as served at `GET /openapi.json`.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    ApiDoc::openapi()
+}
+
+/// Builds the router over a registry and the workflows a request may name.
+pub fn router<E: Engine + 'static>(
+    registry: RunRegistry<E>,
+    workflows: Arc<WorkflowMap>,
+) -> Router {
+    Router::new()
+        .route("/v1/runs", get(list_runs::<E>).post(start_run::<E>))
+        .route("/v1/runs/{run_id}", get(get_run::<E>))
+        .route("/openapi.json", get(openapi_document))
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        .with_state(AppState {
+            registry,
+            workflows,
+        })
+}
+
+async fn not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint")
+}
+
+async fn method_not_allowed() -> ApiError {
+    ApiError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        "method not allowed for this endpoint",
+    )
+}
+
+async fn openapi_document() -> axum::Json<utoipa::openapi::OpenApi> {
+    axum::Json(openapi())
+}
+
+/// Start a run of a named workflow.
+#[utoipa::path(
+    post,
+    path = "/v1/runs",
+    request_body = StartRunRequest,
+    responses(
+        (status = 202, description = "The run was accepted and is running", body = RunBody,
+            headers(("Location" = String, description = "The URL of the run"))),
+        (status = 400, description = "Malformed body, unknown field or bad run id (invalid_request)",
+            body = ErrorBody),
+        (status = 404, description = "No workflow has that name (workflow_not_found)",
+            body = ErrorBody),
+        (status = 409, description = "The run id is active or already in the log (run_exists)",
+            body = ErrorBody),
+        (status = 422,
+            description = "The workflow exists but the engine cannot run it (workflow_not_runnable)",
+            body = ErrorBody),
+        (status = 500, description = "Internal error (internal_error)", body = ErrorBody)
+    )
+)]
+async fn start_run<E: Engine + 'static>(
+    State(state): State<AppState<E>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: StartRunRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request(format!("invalid request body: {e}")))?;
+    let run_id = match request.run_id {
+        Some(id) if is_valid_run_id(&id) => id,
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "run_id must be 1 to 128 characters of letters, digits, '.', '_' and '-', \
+                 start with a letter or digit and not end with '.'",
+            ));
+        }
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+    let workflow = state.workflows.get(&request.workflow).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "workflow_not_found",
+            format!("no workflow named `{}`", request.workflow),
+        )
+    })?;
+    match state
+        .registry
+        .start(run_id.clone(), workflow.clone(), request.input)
+        .await
+    {
+        Ok(()) => {}
+        Err(StartError::AlreadyExists { run_id }) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "run_exists",
+                format!("run `{run_id}` already exists"),
+            ));
+        }
+        Err(StartError::NotRunnable { message }) => {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workflow_not_runnable",
+                message,
+            ));
+        }
+        Err(error) => return Err(ApiError::internal("start run", &error)),
+    }
+    let status = state
+        .registry
+        .status(&run_id)
+        .await
+        .map_err(|e| ApiError::internal("read status of a started run", &e))?
+        .ok_or_else(|| ApiError::internal("read status of a started run", &"run not found"))?;
+    let location = HeaderValue::from_str(&format!("/v1/runs/{run_id}"))
+        .map_err(|e| ApiError::internal("build location header", &e))?;
+    Ok((
+        StatusCode::ACCEPTED,
+        [(header::LOCATION, location)],
+        axum::Json(RunBody::from(status)),
+    )
+        .into_response())
+}
+
+/// Read the status of one run.
+#[utoipa::path(
+    get,
+    path = "/v1/runs/{run_id}",
+    params(("run_id" = String, Path, description = "The run id")),
+    responses(
+        (status = 200, description = "The run status", body = RunBody),
+        (status = 404, description = "No such run (run_not_found)", body = ErrorBody),
+        (status = 500, description = "Internal error (internal_error)", body = ErrorBody)
+    )
+)]
+async fn get_run<E: Engine + 'static>(
+    State(state): State<AppState<E>>,
+    Path(run_id): Path<String>,
+) -> Result<axum::Json<RunBody>, ApiError> {
+    match state.registry.status(&run_id).await {
+        Ok(Some(status)) => Ok(axum::Json(status.into())),
+        Ok(None) => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            format!("no run `{run_id}`"),
+        )),
+        Err(error) => Err(ApiError::internal("read run status", &error)),
+    }
+}
+
+/// List every known run.
+#[utoipa::path(
+    get,
+    path = "/v1/runs",
+    responses(
+        (status = 200, description = "Every known run", body = RunListBody),
+        (status = 500, description = "Internal error (internal_error)", body = ErrorBody)
+    )
+)]
+async fn list_runs<E: Engine + 'static>(
+    State(state): State<AppState<E>>,
+) -> Result<axum::Json<RunListBody>, ApiError> {
+    let runs = state
+        .registry
+        .list()
+        .await
+        .map_err(|e| ApiError::internal("list runs", &e))?;
+    Ok(axum::Json(RunListBody {
+        runs: runs.into_iter().map(Into::into).collect(),
+    }))
+}

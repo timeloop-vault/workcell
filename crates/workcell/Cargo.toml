@@ -10,3 +10,15 @@ workspace = true
 
 [dependencies]
 workcell-config = { path = "../workcell-config" }
+workcell-engine.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "time"] }
+
+[dev-dependencies]
+tower.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "time", "macros", "sync"] }

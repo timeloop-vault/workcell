@@ -12,8 +12,24 @@ Status: early design with a first implementation. The foundation is in place (gu
 architecture doc). The Rust workspace has a workflow engine, an ACP step executor and a config
 generator (`workcell generate [--harness <name>] <config-dir> <out-dir>`). The harness
 environment is built too: srt launch and per-run session directories
-([ADR-0017](docs/adr/0017-harness-environment-contract.md)). The control plane and the proxies
-are not built yet. See [docs/roadmap.md](docs/roadmap.md).
+([ADR-0017](docs/adr/0017-harness-environment-contract.md)). The control plane has a REST API
+(`workcell serve`, [ADR-0019](docs/adr/0019-control-plane-rest-api.md)) that starts, reads and
+lists runs. The proxies are not built yet. See [docs/roadmap.md](docs/roadmap.md).
+
+```
+workcell serve --config <engine.json> --workflows <dir> --db <file> \
+    [--listen <addr:port>] [--allow-non-loopback]
+```
+
+The API has no authentication and listens on `127.0.0.1:8080` by default. A non-loopback address
+is refused unless you pass `--allow-non-loopback`. Workflows are loaded by name from the
+directory. `serve` does not start the model proxy.
+
+```
+curl -X POST http://127.0.0.1:8080/v1/runs -H 'content-type: application/json' \
+    -d '{"workflow": "example-flow", "input": {"task": "say hello"}, "run_id": "demo-1"}'
+curl http://127.0.0.1:8080/v1/runs/demo-1
+```
 
 ## Docs
 

@@ -1,11 +1,15 @@
-//! Workcell binary. Skeleton: it will host the control plane. For now it also runs the config
-//! generator through the `generate` subcommand.
+//! Workcell binary: the config generator (`generate`) and the control plane (`serve`).
+
+mod api;
+mod serve;
 
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: workcell [generate [--harness <name>] <config-dir> <out-dir>]";
+const USAGE: &str = "usage: workcell [generate [--harness <name>] <config-dir> <out-dir>]\n       \
+workcell serve --config <engine.json> --workflows <dir> --db <file> [--listen <addr:port>] \
+[--allow-non-loopback]";
 
 /// The parsed `generate` arguments.
 #[derive(Debug, PartialEq)]
@@ -61,7 +65,7 @@ fn parse_generate_args(args: &[String]) -> Result<GenerateArgs<'_>, ArgError> {
 /// Returns the startup banner.
 fn banner() -> String {
     format!(
-        "{} {}\nThis is a skeleton: only the generate subcommand works yet.\n{USAGE}",
+        "{} {}\nThis is a skeleton: only generate and serve work yet.\n{USAGE}",
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION")
     )
@@ -96,6 +100,7 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        [cmd, rest @ ..] if cmd == "serve" => serve::run(rest, out, err),
         _ => {
             let _ = writeln!(err, "{USAGE}");
             ExitCode::from(2)
