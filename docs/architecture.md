@@ -27,7 +27,9 @@ to them over ACP on stdio ([ADR-0010](adr/0010-drive-harnesses-over-acp.md),
 [ADR-0005](adr/0005-concurrency-is-the-workflows-concern.md)). Workflows are YAML, a subset of
 Serverless Workflow ([ADR-0008](adr/0008-workflow-format-serverless-workflow-subset.md)). An agent
 step is the custom call `agent-session:<version>@default`; a session lives inside one task, and a
-later step can continue it. Planned
+later step can continue it. Proposed: the engine is the single decision point for harness
+permission requests and answers each one from the step's policy
+([ADR-0013](adr/0013-harness-permission-policy.md), Proposed). Planned
 crate: [`crates/workcell-engine`](../crates/workcell-engine).
 
 **Sandboxed harness.** A sandbox runtime (Anthropic sandbox-runtime, which uses bubblewrap on
@@ -41,6 +43,8 @@ now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted).
 references, adds the real credentials on the way out, and forwards the call. Proposed: agentgateway
 as a separate process in the same container (not a sidecar container), run under a mandatory
 hardening baseline ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Proposed).
+Per-tool MCP rules would be enforced here, not in the engine
+([ADR-0013](adr/0013-harness-permission-policy.md), Proposed).
 
 **Model proxy.** Same idea for model APIs, including streamed (SSE) responses. Proposed:
 agentgateway as a separate process
@@ -61,7 +65,9 @@ is static musl, upstream's container image is glibc-based) and whether the musl 
 same there.
 
 **Generator.** Turns the generic config into the files a specific harness needs, plus the engine
-config ([ADR-0004](adr/0004-generic-config-and-generator.md)). Planned crate:
+config ([ADR-0004](adr/0004-generic-config-and-generator.md)). Proposed: it writes the same
+ask-for-everything permission config for every harness and carries the agents' permission ceilings
+to the engine config ([ADR-0013](adr/0013-harness-permission-policy.md), Proposed). Planned crate:
 [`crates/workcell-config`](../crates/workcell-config).
 
 Everything above except the external clients and upstreams lives in one container
@@ -153,6 +159,59 @@ config.*
 Renders: "Generator" and "Open questions" in this document
 ([ADR-0004](adr/0004-generic-config-and-generator.md)). Non-normative: the text is authoritative.
 
+## Figure 3: permission flow
+
+```mermaid
+flowchart LR
+    subgraph SBX["srt sandbox"]
+        HARN["Harness: makes a tool call"]
+    end
+    ENG["Workflow engine: looks up the effective policy"]
+    POL["Policy: agent ceiling, narrowed by the step"]
+    CP["Control plane: approval"]
+    HUM["Human approver"]
+    LOG["Event log"]
+    LIM["Sandbox boundary: files, egress, MCP proxy"]
+    HARN -->|"1. permission request over ACP"| ENG
+    ENG -->|"2. look up by tool-call kind"| POL
+    POL -->|"3. allow, deny or ask"| ENG
+    ENG -->|"4. ask: raise approval"| CP
+    CP -->|"5. ask a person, timeout means deny"| HUM
+    HUM -->|"6. approve or deny"| CP
+    CP -->|"7. result"| ENG
+    ENG -->|"8. answer, once only"| HARN
+    ENG -->|"9. request and decision"| LOG
+    HARN -.->|"10. an allowed call still runs inside"| LIM
+```
+
+*Figure 3: the engine answers each harness permission request from the step's policy, asks a human
+when the policy says ask, and logs the decision; the sandbox still limits what an allowed call can
+do.*
+
+1. Every tool call makes the harness send a permission request over ACP to the engine, which runs
+   outside the sandbox. The harness config asks for everything, and it is the same for every
+   workflow and step ([ADR-0013](adr/0013-harness-permission-policy.md), Proposed).
+2. The engine looks up the effective policy by ACP tool-call kind (read, search, edit, delete,
+   move, execute, fetch, think, other). Unlisted kinds are denied.
+3. The policy is the agent definition's ceiling, narrowed by the step. A step may only narrow it,
+   and widening is rejected when the workflow is validated. The result is allow, deny or ask.
+4. For ask, the engine holds the request open and raises an approval through the control plane.
+5. The control plane puts the question to a human approver. A timeout, or no approver
+   configured, means deny.
+6. The approver approves or denies.
+7. The control plane returns the result to the engine.
+8. The engine answers the harness, once only and never "always". A deny has the harness's own
+   effect: opencode ends the turn, Claude Code continues. A turn ended by a deny gives the step a
+   `permission_denied` outcome that the workflow can catch.
+9. Every request and decision goes to the event log.
+10. The policy is a least-privilege and audit layer, not the security boundary. An allowed call
+    still runs inside the sandbox: files are limited by the sandbox, network by the egress, and
+    MCP calls by the MCP proxy, which is where per-tool MCP rules would be enforced.
+
+Renders: "Workflow engine", "Generator" and "Security model in brief" in this document
+([ADR-0013](adr/0013-harness-permission-policy.md), Proposed). Non-normative: the text is
+authoritative.
+
 ## Security model in brief
 
 - "Sandbox" means one srt (sandbox-runtime) instance and everything inside it: the harness, the
@@ -173,12 +232,17 @@ Renders: "Generator" and "Open questions" in this document
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md). The agentgateway hardening baseline is
   mandatory once ADR-0009 is accepted
   ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)). Not yet decided: how
-  references are expressed and resolved, how the allowlist is configured and audited, and the
-  harness permission policy. Threat modelling and logging are not yet written down.
+  references are expressed and resolved, and how the allowlist is configured and audited. Threat
+  modelling and logging are not yet written down.
+- The sandbox stays the security boundary. The proposed permission policy
+  ([ADR-0013](adr/0013-harness-permission-policy.md), Proposed) is a least-privilege and audit
+  layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
+  human a say. It must never be relied on to contain a compromised or misbehaving harness, to limit
+  paths or hosts, to protect secrets, or to limit what an allowed shell command does.
 
 ## Spikes
 
-Four spikes are done. Each is throwaway code in its own directory under `spikes/` and ended with
+Five spikes are done. Each is throwaway code in its own directory under `spikes/` and ended with
 an ADR.
 
 - **Spike A, sandbox in a pod** (`spikes/sandbox-in-pod/`): sandbox-runtime runs in a pod. See
@@ -190,14 +254,18 @@ an ADR.
   [ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md).
 - **Spike D, subscription auth** (`spikes/subscription-auth/`): Claude Code on a subscription
   through the model proxy. See [ADR-0011](adr/0011-claude-subscription-auth.md).
+- **Spike E, permission policy** (`spikes/permission-policy/`): with an ask-for-everything config,
+  the engine can decide harness tool calls over ACP. See
+  [ADR-0013](adr/0013-harness-permission-policy.md) (Proposed).
 
 ## Open questions
 
 Answered by the spikes: sandbox in a pod and whether Node stays (ADR-0012), driving harnesses
-(ADR-0010), proxy fit and hardening (ADR-0009), subscription auth (ADR-0011).
+(ADR-0010), proxy fit and hardening (ADR-0009), subscription auth (ADR-0011), harness permission
+policy (ADR-0013, proposed).
 
-- **Harness permission policy.** ACP permission requests do not map cleanly to per-step policy.
-  Workcell may need to own the harness config. A later ADR decides.
+- **MCP rules per agent and step.** Per-tool MCP rules would be enforced at the MCP proxy. How the
+  proxy learns the rules for each agent and each step is open.
 - **agentgateway bearer injection.** Injecting `Authorization: Bearer` works against a stub with
   explicit removal of client headers. Confirm it against the real upstream, and the OAuth
   client-credentials path once a stable agentgateway release has it.
@@ -209,8 +277,9 @@ Answered by the spikes: sandbox in a pod and whether Node stays (ADR-0012), driv
 - **Who holds the session key.** agentgateway needs a session key for MCP sessions. Which
   component generates and holds it, and where it is stored.
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
-  and which do not (MCP config and permissions differ across harnesses)? How does the generator
-  map generic config to each harness?
+  and which do not (MCP config differs across harnesses)? Permissions now have a generic form
+  ([ADR-0013](adr/0013-harness-permission-policy.md), Proposed). How does the generator map the
+  rest of the generic config to each harness?
 
 ## Placeholders
 

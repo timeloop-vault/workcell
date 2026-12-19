@@ -29,6 +29,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0010 | [Drive harnesses over ACP; an agent step is a custom call task](0010-drive-harnesses-over-acp.md) | Accepted | 2026-12-18 |
 | 0011 | [Claude subscription auth: proxy-held token first, in-sandbox credential by exception](0011-claude-subscription-auth.md) | Accepted | 2026-12-18 |
 | 0012 | [Sandbox runtime in the pod: srt with custom seccomp and AppArmor profiles](0012-sandbox-runtime-in-the-pod.md) | Accepted | 2026-12-18 |
+| 0013 | [Harness permission policy: the engine decides, by tool kind](0013-harness-permission-policy.md) | Proposed | 2026-12-19 |
 
 ## Status vocabulary
 

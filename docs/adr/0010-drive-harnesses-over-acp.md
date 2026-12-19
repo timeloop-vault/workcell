@@ -107,7 +107,8 @@ Bad:
   candidate is that Workcell's generator (ADR-0004) writes each harness's permission config to
   "ask" for gated tools and isolates it from user or global config, with the engine answering
   per step policy. The alternative is auto-allow in the harness with the srt sandbox as the
-  only control.
+  only control. Addressed by
+  [ADR-0013](0013-harness-permission-policy.md) (Proposed).
 - Whether a Rust-native Claude adapter, or a native `claude` ACP mode, appears and removes the
   Node dependency.
 - The exact persistent path layout inside the container. This belongs with spike A.
