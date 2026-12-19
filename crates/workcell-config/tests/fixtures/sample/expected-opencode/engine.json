@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "agents": {
+    "coder": {
+      "harness": "opencode",
+      "command": "opencode",
+      "args": [
+        "acp"
+      ],
+      "env_passthrough": [],
+      "env_fixed": {
+        "OPENCODE_CONFIG_CONTENT": "{\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"ask\"}]}"
+      },
+      "permissions": {
+        "read": "allow",
+        "search": "allow",
+        "edit": "ask",
+        "execute": "ask"
+      }
+    },
+    "reviewer": {
+      "harness": "opencode",
+      "command": "opencode",
+      "args": [
+        "acp"
+      ],
+      "env_passthrough": [],
+      "env_fixed": {
+        "OPENCODE_CONFIG_CONTENT": "{\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"ask\"}]}"
+      },
+      "permissions": {
+        "read": "allow",
+        "search": "allow"
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 version: 1
+harness: opencode
 agents:
   a:
-    harness: opencode
     permissions:
       read: maybe

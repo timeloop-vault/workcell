@@ -1,4 +1,4 @@
 version: 2
+harness: opencode
 agents:
-  a:
-    harness: opencode
+  a: {}

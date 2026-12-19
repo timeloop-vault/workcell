@@ -5,12 +5,63 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: workcell [generate <config-dir> <out-dir>]";
+const USAGE: &str = "usage: workcell [generate [--harness <name>] <config-dir> <out-dir>]";
+
+/// The parsed `generate` arguments.
+#[derive(Debug, PartialEq)]
+struct GenerateArgs<'a> {
+    /// The harness name from `--harness`, already checked to be a known name.
+    harness: Option<&'a str>,
+    config_dir: &'a str,
+    out_dir: &'a str,
+}
+
+/// Why `generate` arguments were refused. Both are usage errors.
+#[derive(Debug, PartialEq)]
+enum ArgError {
+    /// Wrong shape: bad flag, missing value or wrong number of positionals.
+    Usage,
+    /// `--harness` named a harness that does not exist (carries only the given name).
+    UnknownHarness(String),
+}
+
+/// Parses the arguments after `generate`. `--harness <name>` and `--harness=<name>` are accepted
+/// before the two positionals.
+fn parse_generate_args(args: &[String]) -> Result<GenerateArgs<'_>, ArgError> {
+    let mut harness = None;
+    let mut positionals = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let value = if arg == "--harness" {
+            Some(iter.next().ok_or(ArgError::Usage)?.as_str())
+        } else {
+            arg.strip_prefix("--harness=")
+        };
+        if let Some(name) = value {
+            if workcell_config::parse_harness(name).is_none() {
+                return Err(ArgError::UnknownHarness(name.to_string()));
+            }
+            harness = Some(name);
+        } else if arg.starts_with("--") {
+            return Err(ArgError::Usage);
+        } else {
+            positionals.push(arg.as_str());
+        }
+    }
+    match positionals[..] {
+        [config_dir, out_dir] => Ok(GenerateArgs {
+            harness,
+            config_dir,
+            out_dir,
+        }),
+        _ => Err(ArgError::Usage),
+    }
+}
 
 /// Returns the startup banner.
 fn banner() -> String {
     format!(
-        "{} {}\nThis is a skeleton: only the generate subcommand works yet.",
+        "{} {}\nThis is a skeleton: only the generate subcommand works yet.\n{USAGE}",
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION")
     )
@@ -24,15 +75,27 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
             let _ = writeln!(out, "{}", banner());
             ExitCode::SUCCESS
         }
-        [cmd, config_dir, out_dir] if cmd == "generate" => {
-            match generate(Path::new(config_dir), Path::new(out_dir), out) {
+        [cmd, rest @ ..] if cmd == "generate" => match parse_generate_args(rest) {
+            Ok(parsed) => match generate(&parsed, out) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(message) => {
                     let _ = writeln!(err, "error: {message}");
                     ExitCode::from(1)
                 }
+            },
+            Err(ArgError::UnknownHarness(name)) => {
+                let _ = writeln!(
+                    err,
+                    "unknown harness {name:?}: valid harnesses are claude-code, opencode"
+                );
+                let _ = writeln!(err, "{USAGE}");
+                ExitCode::from(2)
             }
-        }
+            Err(ArgError::Usage) => {
+                let _ = writeln!(err, "{USAGE}");
+                ExitCode::from(2)
+            }
+        },
         _ => {
             let _ = writeln!(err, "{USAGE}");
             ExitCode::from(2)
@@ -40,19 +103,28 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
     }
 }
 
-/// Loads `<config_dir>/workcell.yaml`, generates the output tree into `out_dir` and prints one
-/// relative path per written file. Errors are returned as messages that never carry file contents.
-fn generate(config_dir: &Path, out_dir: &Path, out: &mut dyn Write) -> Result<(), String> {
-    let path = config_dir.join("workcell.yaml");
+/// Loads `<config_dir>/workcell.yaml`, generates the output tree for the `--harness` override or
+/// else the config's own harness into `out_dir`, then prints `harness: <name>` and one relative
+/// path per written file. Nothing is printed on failure. Errors are returned as messages that never
+/// carry file contents.
+fn generate(args: &GenerateArgs<'_>, out: &mut dyn Write) -> Result<(), String> {
+    let path = Path::new(args.config_dir).join("workcell.yaml");
     let yaml = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let config = workcell_config::load(&yaml).map_err(|e| e.to_string())?;
-    let files = workcell_config::generate(&config).map_err(|e| e.to_string())?;
-    workcell_config::write_tree(&files, out_dir).map_err(|e| e.to_string())?;
+    let harness = args
+        .harness
+        .and_then(workcell_config::parse_harness)
+        .unwrap_or(config.harness);
+    let files = workcell_config::generate_for(&config, harness).map_err(|e| e.to_string())?;
+    workcell_config::write_tree(&files, Path::new(args.out_dir)).map_err(|e| e.to_string())?;
+    let mut text = format!("harness: {}\n", workcell_config::harness_name(harness));
     for file in &files {
-        writeln!(out, "{}", file.path).map_err(|e| format!("cannot write output: {e}"))?;
+        text.push_str(&file.path);
+        text.push('\n');
     }
-    Ok(())
+    out.write_all(text.as_bytes())
+        .map_err(|e| format!("cannot write output: {e}"))
 }
 
 fn main() -> ExitCode {
@@ -98,17 +170,86 @@ mod tests {
         assert!(err.contains("usage:"));
     }
 
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
     #[test]
     fn generate_with_wrong_argument_count_is_a_usage_error() {
         for args in [
             &["generate"][..],
             &["generate", "only-one"],
             &["generate", "a", "b", "c"],
+            &["generate", "--harness", "opencode", "only-one"],
         ] {
-            let (code, _, err) = run_args(args);
+            let (code, out, err) = run_args(args);
             assert_eq!(code, ExitCode::from(2));
+            assert!(out.is_empty());
             assert!(err.contains("usage:"));
         }
+    }
+
+    #[test]
+    fn parse_without_a_flag() {
+        let args = strings(&["cfg", "out"]);
+        assert_eq!(
+            parse_generate_args(&args),
+            Ok(GenerateArgs {
+                harness: None,
+                config_dir: "cfg",
+                out_dir: "out"
+            })
+        );
+    }
+
+    #[test]
+    fn parse_flag_with_separate_value_and_with_equals() {
+        for raw in [
+            &["--harness", "opencode", "cfg", "out"][..],
+            &["--harness=opencode", "cfg", "out"],
+        ] {
+            let args = strings(raw);
+            let parsed = parse_generate_args(&args).unwrap();
+            assert_eq!(parsed.harness, Some("opencode"));
+            assert_eq!((parsed.config_dir, parsed.out_dir), ("cfg", "out"));
+        }
+    }
+
+    #[test]
+    fn parse_flag_without_a_value_is_a_usage_error() {
+        assert_eq!(
+            parse_generate_args(&strings(&["cfg", "out", "--harness"])),
+            Err(ArgError::Usage)
+        );
+    }
+
+    #[test]
+    fn parse_unknown_harness_carries_only_the_given_name() {
+        assert_eq!(
+            parse_generate_args(&strings(&["--harness", "nope", "cfg", "out"])),
+            Err(ArgError::UnknownHarness("nope".to_string()))
+        );
+        assert_eq!(
+            parse_generate_args(&strings(&["--harness=nope", "cfg", "out"])),
+            Err(ArgError::UnknownHarness("nope".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_unknown_flag_is_a_usage_error() {
+        assert_eq!(
+            parse_generate_args(&strings(&["--bogus", "cfg", "out"])),
+            Err(ArgError::Usage)
+        );
+    }
+
+    #[test]
+    fn unknown_harness_names_the_valid_ones_and_exits_2() {
+        let (code, out, err) = run_args(&["generate", "--harness", "nope", "a", "b"]);
+        assert_eq!(code, ExitCode::from(2));
+        assert!(out.is_empty());
+        assert!(err.contains("claude-code") && err.contains("opencode"));
+        assert!(err.contains("usage:"));
     }
 
     #[test]

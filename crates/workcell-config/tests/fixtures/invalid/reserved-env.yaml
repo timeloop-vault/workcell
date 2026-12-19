@@ -1,5 +1,7 @@
 version: 1
-agents:
-  a:
-    harness: opencode
+harness: opencode
+harnesses:
+  opencode:
     env: [OPENCODE_CONFIG_CONTENT]
+agents:
+  a: {}

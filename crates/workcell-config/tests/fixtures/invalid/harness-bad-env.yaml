@@ -1,0 +1,7 @@
+version: 1
+harness: claude-code
+harnesses:
+  opencode:
+    env: ["1BAD"]
+agents:
+  a: {}

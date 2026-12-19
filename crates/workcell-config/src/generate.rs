@@ -1,6 +1,6 @@
 //! The generator: a validated [`WorkcellConfig`] to the fixed output tree, and the writer.
 //!
-//! The tree holds `engine.json` always, plus one harness permissions file per harness in use.
+//! The tree holds `engine.json` always, plus the permissions file of the selected harness.
 //! Secrets never reach any file.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,7 +10,7 @@ use workcell_engine::acp::{CLAUDE_EXECUTABLE_ENV, OPENCODE_CONFIG_ENV};
 use workcell_engine::{AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, HarnessKind};
 
 use crate::error::{GenerateError, WriteError};
-use crate::model::{Agent, WorkcellConfig};
+use crate::model::{Agent, HarnessSettings, WorkcellConfig};
 
 /// Path of the engine config in the output tree.
 pub const ENGINE_JSON_PATH: &str = "engine.json";
@@ -38,27 +38,40 @@ pub struct GeneratedFile {
     pub contents: String,
 }
 
-/// Generate the output tree, sorted by path. The result depends only on `config`.
+/// Generate the output tree for the harness the config selects, sorted by path. The result
+/// depends only on `config`.
 pub fn generate(config: &WorkcellConfig) -> Result<Vec<GeneratedFile>, GenerateError> {
+    generate_for(config, config.harness)
+}
+
+/// Generate the output tree with `harness` in place of the one the config selects (the
+/// command-line override). Every agent is bound to `harness`, using that harness's entry in
+/// `harnesses` or the defaults. Only that harness's permissions file is written.
+pub fn generate_for(
+    config: &WorkcellConfig,
+    harness: HarnessKind,
+) -> Result<Vec<GeneratedFile>, GenerateError> {
     let engine = EngineConfig {
         version: ENGINE_CONFIG_VERSION,
         agents: config
             .agents
             .iter()
-            .map(|(name, agent)| (name.clone(), agent_config(agent)))
+            .map(|(name, agent)| {
+                (
+                    name.clone(),
+                    agent_config(harness, config.harness_settings(harness), agent),
+                )
+            })
             .collect(),
     };
     let mut files = vec![GeneratedFile {
         path: ENGINE_JSON_PATH.to_string(),
         contents: engine.to_json()?,
     }];
-    let uses = |kind| config.agents.values().any(|a| a.harness == kind);
-    if uses(HarnessKind::ClaudeCode) {
-        files.push(pretty_file(CLAUDE_SETTINGS_PATH, CLAUDE_ASK_ALL_JSON)?);
-    }
-    if uses(HarnessKind::Opencode) {
-        files.push(pretty_file(OPENCODE_CONFIG_PATH, OPENCODE_ASK_ALL_JSON)?);
-    }
+    files.push(match harness {
+        HarnessKind::ClaudeCode => pretty_file(CLAUDE_SETTINGS_PATH, CLAUDE_ASK_ALL_JSON)?,
+        HarnessKind::Opencode => pretty_file(OPENCODE_CONFIG_PATH, OPENCODE_ASK_ALL_JSON)?,
+    });
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
@@ -74,14 +87,20 @@ fn pretty_file(path: &str, compact: &str) -> Result<GeneratedFile, GenerateError
 }
 
 /// Apply the harness defaults and build the engine's view of one agent.
-fn agent_config(agent: &Agent) -> AgentConfig {
-    let (command, args) = match agent.harness {
+fn agent_config(
+    harness: HarnessKind,
+    settings: Option<&HarnessSettings>,
+    agent: &Agent,
+) -> AgentConfig {
+    let (command, args) = match harness {
         HarnessKind::ClaudeCode => ("claude-agent-acp", Vec::new()),
         HarnessKind::Opencode => ("opencode", vec!["acp".to_string()]),
     };
-    let mut passthrough: BTreeSet<String> = agent.env.iter().cloned().collect();
+    let mut passthrough: BTreeSet<String> = settings
+        .map(|s| s.env.iter().cloned().collect())
+        .unwrap_or_default();
     let mut env_fixed = BTreeMap::new();
-    match agent.harness {
+    match harness {
         HarnessKind::ClaudeCode => {
             passthrough.insert(CLAUDE_EXECUTABLE_ENV.to_string());
         }
@@ -93,9 +112,11 @@ fn agent_config(agent: &Agent) -> AgentConfig {
         }
     }
     AgentConfig {
-        harness: agent.harness,
-        command: agent.command.clone().unwrap_or_else(|| command.to_string()),
-        args: agent.args.clone().unwrap_or(args),
+        harness,
+        command: settings
+            .and_then(|s| s.command.clone())
+            .unwrap_or_else(|| command.to_string()),
+        args: settings.and_then(|s| s.args.clone()).unwrap_or(args),
         env_passthrough: passthrough.into_iter().collect(),
         env_fixed,
         permissions: agent.permissions.clone(),
@@ -146,53 +167,111 @@ mod tests {
     use crate::validate::{SAMPLE, load};
     use workcell_engine::EngineConfig;
 
-    fn files(yaml: &str) -> Vec<GeneratedFile> {
-        generate(&load(yaml).unwrap()).unwrap()
+    const CLAUDE: HarnessKind = HarnessKind::ClaudeCode;
+    const OPENCODE: HarnessKind = HarnessKind::Opencode;
+
+    fn files_for(yaml: &str, harness: HarnessKind) -> Vec<GeneratedFile> {
+        generate_for(&load(yaml).unwrap(), harness).unwrap()
     }
 
     fn find<'a>(files: &'a [GeneratedFile], path: &str) -> &'a GeneratedFile {
         files.iter().find(|f| f.path == path).unwrap()
     }
 
-    fn only(harness: &str) -> String {
-        format!("version: 1\nagents:\n  a:\n    harness: {harness}\n")
+    fn engine(files: &[GeneratedFile]) -> EngineConfig {
+        EngineConfig::from_json(&find(files, ENGINE_JSON_PATH).contents).unwrap()
+    }
+
+    fn paths(files: &[GeneratedFile]) -> Vec<&str> {
+        files.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    fn minimal(harness: &str) -> String {
+        format!("version: 1\nharness: {harness}\nagents:\n  a: {{}}\n  b: {{}}\n")
     }
 
     #[test]
-    fn sample_generates_the_whole_tree() {
-        let out = files(SAMPLE);
-        let paths: Vec<_> = out.iter().map(|f| f.path.as_str()).collect();
+    fn generate_equals_generate_for_the_selected_harness() {
+        let config = load(SAMPLE).unwrap();
         assert_eq!(
-            paths,
-            [CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH, OPENCODE_CONFIG_PATH]
+            generate(&config).unwrap(),
+            generate_for(&config, CLAUDE).unwrap()
+        );
+        let other = load(&SAMPLE.replacen("harness: claude-code", "harness: opencode", 1)).unwrap();
+        assert_eq!(
+            generate(&other).unwrap(),
+            generate_for(&other, OPENCODE).unwrap()
         );
     }
 
     #[test]
-    fn engine_json_loads_in_the_engine_with_defaults_applied() {
-        let out = files(SAMPLE);
-        let engine = EngineConfig::from_json(&find(&out, ENGINE_JSON_PATH).contents).unwrap();
-        let coder = &engine.agents["coder"];
-        assert_eq!(coder.command, "claude-agent-acp");
-        assert!(coder.args.is_empty());
+    fn each_selection_writes_only_its_own_file() {
+        let claude = files_for(SAMPLE, CLAUDE);
+        assert_eq!(paths(&claude), [CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH]);
+        let opencode = files_for(SAMPLE, OPENCODE);
+        assert_eq!(paths(&opencode), [ENGINE_JSON_PATH, OPENCODE_CONFIG_PATH]);
+    }
+
+    #[test]
+    fn claude_binds_every_agent_with_its_settings() {
+        let engine = engine(&files_for(SAMPLE, CLAUDE));
+        assert_eq!(engine.agents.len(), 2);
+        for agent in engine.agents.values() {
+            assert_eq!(agent.harness, CLAUDE);
+            assert_eq!(agent.command, "claude-agent-acp");
+            assert!(agent.args.is_empty());
+            assert_eq!(
+                agent.env_passthrough,
+                ["CLAUDE_CODE_EXECUTABLE", "EXAMPLE_FLAG"]
+            );
+            assert!(agent.env_fixed.is_empty());
+        }
+        assert_eq!(engine.agents["coder"].permissions.len(), 4);
+        assert_eq!(engine.agents["reviewer"].permissions.len(), 2);
+    }
+
+    #[test]
+    fn opencode_binds_every_agent_with_its_settings() {
+        let out = files_for(SAMPLE, OPENCODE);
+        let engine = engine(&out);
+        assert_eq!(engine.agents.len(), 2);
+        for agent in engine.agents.values() {
+            assert_eq!(agent.harness, OPENCODE);
+            assert_eq!(agent.command, "opencode");
+            assert_eq!(agent.args, ["acp"]);
+            assert!(agent.env_passthrough.is_empty());
+            assert_eq!(agent.env_fixed[OPENCODE_CONFIG_ENV], OPENCODE_ASK_ALL_JSON);
+        }
+        let from_env: serde_json::Value =
+            serde_json::from_str(&engine.agents["coder"].env_fixed[OPENCODE_CONFIG_ENV]).unwrap();
+        let from_file: serde_json::Value =
+            serde_json::from_str(&find(&out, OPENCODE_CONFIG_PATH).contents).unwrap();
+        assert_eq!(from_env, from_file);
+    }
+
+    #[test]
+    fn a_selected_harness_without_an_entry_uses_the_defaults() {
+        let claude = engine(&files_for(&minimal("claude-code"), CLAUDE));
+        let a = &claude.agents["a"];
         assert_eq!(
-            coder.env_passthrough,
-            ["CLAUDE_CODE_EXECUTABLE", "EXAMPLE_FLAG"]
+            (a.command.as_str(), a.args.is_empty()),
+            ("claude-agent-acp", true)
         );
-        assert!(coder.env_fixed.is_empty());
-        let reviewer = &engine.agents["reviewer"];
-        assert_eq!(reviewer.command, "opencode");
-        assert_eq!(reviewer.args, ["acp"]);
-        assert!(reviewer.env_passthrough.is_empty());
-        assert_eq!(reviewer.permissions.len(), 2);
+        assert_eq!(a.env_passthrough, ["CLAUDE_CODE_EXECUTABLE"]);
+        let opencode = engine(&files_for(&minimal("claude-code"), OPENCODE));
+        let b = &opencode.agents["b"];
+        assert_eq!(
+            (b.command.as_str(), b.args.as_slice()),
+            ("opencode", ["acp".to_string()].as_slice())
+        );
+        assert!(b.env_passthrough.is_empty());
     }
 
     #[test]
     fn overrides_win_and_passthrough_is_sorted_and_unique() {
-        let yaml = "version: 1\nagents:\n  a:\n    harness: claude-code\n    command: other\n    \
-                    args: [--x]\n    env: [ZED, ALPHA, ZED, CLAUDE_CODE_EXECUTABLE]\n";
-        let out = files(yaml);
-        let engine = EngineConfig::from_json(&find(&out, ENGINE_JSON_PATH).contents).unwrap();
+        let yaml = "version: 1\nharness: claude-code\nharnesses:\n  claude-code:\n    command: other\n    \
+                    args: [--x]\n    env: [ZED, ALPHA, ZED, CLAUDE_CODE_EXECUTABLE]\nagents:\n  a: {}\n";
+        let engine = engine(&files_for(yaml, CLAUDE));
         let a = &engine.agents["a"];
         assert_eq!(a.command, "other");
         assert_eq!(a.args, ["--x"]);
@@ -204,61 +283,42 @@ mod tests {
 
     #[test]
     fn generation_is_deterministic_and_sorted() {
-        let first = files(SAMPLE);
-        assert_eq!(first, files(SAMPLE));
-        let mut sorted = first.clone();
-        sorted.sort_by(|a, b| a.path.cmp(&b.path));
-        assert_eq!(first, sorted);
-    }
-
-    #[test]
-    fn opencode_env_and_file_are_the_same_json() {
-        let out = files(SAMPLE);
-        let engine = EngineConfig::from_json(&find(&out, ENGINE_JSON_PATH).contents).unwrap();
-        let env_value = &engine.agents["reviewer"].env_fixed[OPENCODE_CONFIG_ENV];
-        let from_env: serde_json::Value = serde_json::from_str(env_value).unwrap();
-        let from_file: serde_json::Value =
-            serde_json::from_str(&find(&out, OPENCODE_CONFIG_PATH).contents).unwrap();
-        assert_eq!(from_env, from_file);
-        assert_eq!(env_value, OPENCODE_ASK_ALL_JSON);
-    }
-
-    #[test]
-    fn only_the_harnesses_in_use_get_files() {
-        let claude: Vec<_> = files(&only("claude-code"))
-            .into_iter()
-            .map(|f| f.path)
-            .collect();
-        assert_eq!(claude, [CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH]);
-        let opencode: Vec<_> = files(&only("opencode"))
-            .into_iter()
-            .map(|f| f.path)
-            .collect();
-        assert_eq!(opencode, [ENGINE_JSON_PATH, OPENCODE_CONFIG_PATH]);
+        for harness in [CLAUDE, OPENCODE] {
+            let first = files_for(SAMPLE, harness);
+            assert_eq!(first, files_for(SAMPLE, harness));
+            let mut sorted = first.clone();
+            sorted.sort_by(|a, b| a.path.cmp(&b.path));
+            assert_eq!(first, sorted);
+        }
+        assert_ne!(files_for(SAMPLE, CLAUDE), files_for(SAMPLE, OPENCODE));
     }
 
     #[test]
     fn contents_are_lf_with_one_trailing_newline() {
-        for f in files(SAMPLE) {
-            assert!(
-                f.contents.ends_with("}\n") && !f.contents.ends_with("\n\n"),
-                "{}",
-                f.path
-            );
-            assert!(!f.contents.contains('\r'), "{}", f.path);
+        for harness in [CLAUDE, OPENCODE] {
+            for f in files_for(SAMPLE, harness) {
+                assert!(
+                    f.contents.ends_with("}\n") && !f.contents.ends_with("\n\n"),
+                    "{}",
+                    f.path
+                );
+                assert!(!f.contents.contains('\r'), "{}", f.path);
+            }
         }
     }
 
     #[test]
     fn no_file_contains_a_secret_name_or_source() {
-        for f in files(SAMPLE) {
-            for needle in [
-                "model-api-key",
-                "git-token",
-                "/run/secrets/example",
-                "EXAMPLE_GIT_TOKEN",
-            ] {
-                assert!(!f.contents.contains(needle), "{} has {needle}", f.path);
+        for harness in [CLAUDE, OPENCODE] {
+            for f in files_for(SAMPLE, harness) {
+                for needle in [
+                    "example-model-key",
+                    "example-git-token",
+                    "/run/secrets/example",
+                    "EXAMPLE_GIT_TOKEN",
+                ] {
+                    assert!(!f.contents.contains(needle), "{} has {needle}", f.path);
+                }
             }
         }
     }
@@ -266,7 +326,7 @@ mod tests {
     #[test]
     fn write_tree_writes_bytes_verbatim() {
         let dir = std::env::temp_dir().join(format!("workcell-config-test-{}", std::process::id()));
-        let out = files(SAMPLE);
+        let out = files_for(SAMPLE, CLAUDE);
         write_tree(&out, &dir).unwrap();
         for f in &out {
             let bytes = std::fs::read(dir.join(&f.path)).unwrap();

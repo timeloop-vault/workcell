@@ -18,15 +18,14 @@
       }
     },
     "reviewer": {
-      "harness": "opencode",
-      "command": "opencode",
-      "args": [
-        "acp"
+      "harness": "claude-code",
+      "command": "claude-agent-acp",
+      "args": [],
+      "env_passthrough": [
+        "CLAUDE_CODE_EXECUTABLE",
+        "EXAMPLE_FLAG"
       ],
-      "env_passthrough": [],
-      "env_fixed": {
-        "OPENCODE_CONFIG_CONTENT": "{\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"ask\"}]}"
-      },
+      "env_fixed": {},
       "permissions": {
         "read": "allow",
         "search": "allow"

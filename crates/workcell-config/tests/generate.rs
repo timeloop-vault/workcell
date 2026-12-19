@@ -1,6 +1,7 @@
 //! Golden and behaviour tests for the config generator.
 //!
-//! The golden files live in `tests/fixtures/sample/expected/`. To regenerate them after an
+//! The golden files live in `tests/fixtures/sample/expected/` (the file's own selection,
+//! claude-code) and `expected-opencode/` (`generate_for` with opencode). To regenerate them after an
 //! intended change, run `UPDATE_GOLDEN=1 cargo test -p workcell-config --test generate golden`
 //! and review the diff. The files must stay LF; `.gitattributes` enforces that.
 
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use workcell_config::{
     CLAUDE_SETTINGS_PATH, ConfigError, ENGINE_JSON_PATH, GeneratedFile, OPENCODE_CONFIG_PATH,
-    generate, load, write_tree,
+    generate, generate_for, load, write_tree,
 };
 use workcell_engine::acp::{AcpExecutor, OPENCODE_CONFIG_ENV};
 use workcell_engine::{EngineConfig, HarnessKind, PermissionAction, PermissionKind};
@@ -22,6 +23,11 @@ fn fixtures() -> PathBuf {
 fn sample_files() -> Vec<GeneratedFile> {
     let yaml = fs::read_to_string(fixtures().join("sample/workcell.yaml")).unwrap();
     generate(&load(&yaml).unwrap()).unwrap()
+}
+
+fn sample_files_for(harness: HarnessKind) -> Vec<GeneratedFile> {
+    let yaml = fs::read_to_string(fixtures().join("sample/workcell.yaml")).unwrap();
+    generate_for(&load(&yaml).unwrap(), harness).unwrap()
 }
 
 fn find<'a>(files: &'a [GeneratedFile], path: &str) -> &'a GeneratedFile {
@@ -54,45 +60,65 @@ fn list_files(dir: &Path) -> Vec<String> {
     out
 }
 
-#[test]
-fn golden() {
-    let expected = fixtures().join("sample/expected");
-    let files = sample_files();
+fn check_golden(dir: &str, files: &[GeneratedFile]) {
+    let expected = fixtures().join(dir);
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         assert!(
             std::env::var_os("CI").is_none(),
             "UPDATE_GOLDEN is set in CI; refusing to rewrite the golden files"
         );
         fs::remove_dir_all(&expected).ok();
-        write_tree(&files, &expected).unwrap();
+        write_tree(files, &expected).unwrap();
         return;
     }
     let generated: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(generated, list_files(&expected), "set of paths differs");
-    for f in &files {
+    for f in files {
         let want = fs::read(expected.join(&f.path)).unwrap();
         assert!(
             want == f.contents.as_bytes(),
-            "{} differs from its golden file; run with UPDATE_GOLDEN=1 if intended",
+            "{dir}/{} differs from its golden file; run with UPDATE_GOLDEN=1 if intended",
             f.path
         );
     }
 }
 
 #[test]
-fn generation_is_deterministic() {
-    assert_eq!(sample_files(), sample_files());
+fn golden() {
+    check_golden("sample/expected", &sample_files());
 }
 
 #[test]
-fn every_tool_asks() {
-    let files = sample_files();
-    let claude = json(&find(&files, CLAUDE_SETTINGS_PATH).contents);
-    assert_eq!(claude["permissions"]["ask"], serde_json::json!(["*"]));
-    assert_eq!(claude["permissions"]["defaultMode"], "default");
+fn golden_opencode() {
+    check_golden(
+        "sample/expected-opencode",
+        &sample_files_for(HarnessKind::Opencode),
+    );
+}
 
-    let opencode = json(&find(&files, OPENCODE_CONFIG_PATH).contents);
-    let rules = opencode["permissions"].as_array().unwrap();
+#[test]
+fn generation_is_deterministic() {
+    assert_eq!(sample_files(), sample_files());
+    assert_eq!(
+        sample_files_for(HarnessKind::Opencode),
+        sample_files_for(HarnessKind::Opencode)
+    );
+}
+
+#[test]
+fn the_selected_harness_gets_its_own_file_only() {
+    let claude = sample_files();
+    let paths: Vec<_> = claude.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, [CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH]);
+    let settings = json(&find(&claude, CLAUDE_SETTINGS_PATH).contents);
+    assert_eq!(settings["permissions"]["ask"], serde_json::json!(["*"]));
+    assert_eq!(settings["permissions"]["defaultMode"], "default");
+
+    let opencode = sample_files_for(HarnessKind::Opencode);
+    let paths: Vec<_> = opencode.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, [ENGINE_JSON_PATH, OPENCODE_CONFIG_PATH]);
+    let config = json(&find(&opencode, OPENCODE_CONFIG_PATH).contents);
+    let rules = config["permissions"].as_array().unwrap();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0]["action"], "*");
     assert_eq!(rules[0]["resource"], "*");
@@ -100,32 +126,28 @@ fn every_tool_asks() {
 }
 
 #[test]
-fn the_engine_loads_the_generated_config() {
+fn the_engine_loads_the_claude_code_config() {
     let files = sample_files();
     let config = EngineConfig::from_json(&find(&files, ENGINE_JSON_PATH).contents).unwrap();
-    assert_eq!(config.agents["coder"].harness, HarnessKind::ClaudeCode);
-    assert_eq!(config.agents["reviewer"].harness, HarnessKind::Opencode);
-
     let table = config.agent_table();
     assert_eq!(table.len(), 2);
 
+    for name in ["coder", "reviewer"] {
+        let agent = &table[name];
+        assert_eq!(agent.harness.name(), "claude-code");
+        let spec = agent.harness.launch();
+        assert_eq!(spec.command, "claude-agent-acp");
+        assert!(spec.args.is_empty());
+        assert_eq!(
+            spec.env_passthrough,
+            ["CLAUDE_CODE_EXECUTABLE", "EXAMPLE_FLAG"]
+        );
+        assert!(spec.env_fixed.is_empty());
+    }
     let coder = &table["coder"];
-    assert_eq!(coder.harness.name(), "claude-code");
-    let spec = coder.harness.launch();
-    assert_eq!(spec.command, "claude-agent-acp");
-    assert!(spec.args.is_empty());
-    assert_eq!(
-        spec.env_passthrough,
-        ["CLAUDE_CODE_EXECUTABLE", "EXAMPLE_FLAG"]
-    );
-    assert!(spec.env_fixed.is_empty());
     assert_eq!(coder.permissions.len(), 4);
     assert_eq!(
         coder.permissions[&PermissionKind::Read],
-        PermissionAction::Allow
-    );
-    assert_eq!(
-        coder.permissions[&PermissionKind::Search],
         PermissionAction::Allow
     );
     assert_eq!(
@@ -136,30 +158,42 @@ fn the_engine_loads_the_generated_config() {
         coder.permissions[&PermissionKind::Execute],
         PermissionAction::Ask
     );
-
-    let reviewer = &table["reviewer"];
-    assert_eq!(reviewer.harness.name(), "opencode");
-    let spec = reviewer.harness.launch();
-    assert_eq!(spec.command, "opencode");
-    assert_eq!(spec.args, ["acp"]);
-    assert!(spec.env_passthrough.is_empty());
-    assert_eq!(
-        json(&spec.env_fixed[OPENCODE_CONFIG_ENV]),
-        json(&find(&files, OPENCODE_CONFIG_PATH).contents)
-    );
-    assert_eq!(reviewer.permissions.len(), 2);
-    assert_eq!(
-        reviewer.permissions[&PermissionKind::Read],
-        PermissionAction::Allow
-    );
+    assert_eq!(table["reviewer"].permissions.len(), 2);
 
     // Building an executor runs nothing.
     let _executor = AcpExecutor::from_agents(table);
 }
 
 #[test]
+fn the_engine_loads_the_opencode_config() {
+    let files = sample_files_for(HarnessKind::Opencode);
+    let config = EngineConfig::from_json(&find(&files, ENGINE_JSON_PATH).contents).unwrap();
+    let table = config.agent_table();
+    assert_eq!(table.len(), 2);
+
+    for name in ["coder", "reviewer"] {
+        let agent = &table[name];
+        assert_eq!(agent.harness.name(), "opencode");
+        let spec = agent.harness.launch();
+        assert_eq!(spec.command, "opencode");
+        assert_eq!(spec.args, ["acp"]);
+        assert!(spec.env_passthrough.is_empty());
+        assert_eq!(
+            json(&spec.env_fixed[OPENCODE_CONFIG_ENV]),
+            json(&find(&files, OPENCODE_CONFIG_PATH).contents)
+        );
+    }
+    assert_eq!(table["coder"].permissions.len(), 4);
+    assert_eq!(table["reviewer"].permissions.len(), 2);
+    let _executor = AcpExecutor::from_agents(table);
+}
+
+#[test]
 fn no_generated_file_mentions_a_secret() {
-    for f in sample_files() {
+    for f in sample_files()
+        .into_iter()
+        .chain(sample_files_for(HarnessKind::Opencode))
+    {
         for needle in [
             "example-model-key",
             "/run/secrets",
@@ -235,13 +269,22 @@ fn invalid_configs_fail_with_the_specific_error() {
         ConfigError::DuplicateKey { .. }
     ));
     assert!(matches!(
+        invalid("agent-names-a-harness"),
+        ConfigError::Yaml { .. }
+    ));
+    assert!(matches!(
         invalid("reserved-env"),
-        ConfigError::ReservedEnv { agent, env }
-            if agent == "a" && env == "OPENCODE_CONFIG_CONTENT"
+        ConfigError::ReservedEnv { harness, env }
+            if harness == "opencode" && env == "OPENCODE_CONFIG_CONTENT"
     ));
     assert!(matches!(
         invalid("secret-env-passed-through"),
-        ConfigError::SecretEnvPassedThrough { agent, secret }
-            if agent == "a" && secret == "example-git-token"
+        ConfigError::SecretEnvPassedThrough { harness, secret }
+            if harness == "opencode" && secret == "example-git-token"
+    ));
+    // The bad entry is on opencode while the file selects claude-code.
+    assert!(matches!(
+        invalid("harness-bad-env"),
+        ConfigError::InvalidEnvName { harness, env } if harness == "opencode" && env == "1BAD"
     ));
 }

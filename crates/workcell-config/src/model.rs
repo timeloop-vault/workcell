@@ -17,6 +17,11 @@ use workcell_engine::{HarnessKind, PermissionAction, PermissionKind};
 pub struct WorkcellConfig {
     /// The file format version; must be [`crate::CONFIG_VERSION`].
     pub version: u32,
+    /// The harness every agent runs on, unless a generation call picks another.
+    pub harness: HarnessKind,
+    /// Harness name to its settings. Optional; a harness without an entry uses its defaults.
+    #[serde(default)]
+    pub harnesses: BTreeMap<HarnessKey, HarnessSettings>,
     /// Agent name to its definition.
     pub agents: BTreeMap<String, Agent>,
     /// Secret name to where its value comes from. Optional.
@@ -24,12 +29,65 @@ pub struct WorkcellConfig {
     pub secrets: BTreeMap<String, SecretSource>,
 }
 
-/// One agent: its harness, optional launch overrides and its permission ceiling.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+impl WorkcellConfig {
+    /// The settings written for `harness`, if the file has an entry for it.
+    #[must_use]
+    pub fn harness_settings(&self, harness: HarnessKind) -> Option<&HarnessSettings> {
+        self.harnesses.get(&HarnessKey(harness))
+    }
+}
+
+/// A [`HarnessKind`] usable as a map key.
+///
+/// The engine's `HarnessKind` has no `Ord`, and the engine is not changed for this, so the
+/// `harnesses` map is keyed by this wrapper. It reads the same names (`claude-code`,
+/// `opencode`); an unknown name is a parse error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct HarnessKey(pub HarnessKind);
+
+impl HarnessKey {
+    fn rank(self) -> u8 {
+        match self.0 {
+            HarnessKind::ClaudeCode => 0,
+            HarnessKind::Opencode => 1,
+        }
+    }
+}
+
+impl PartialOrd for HarnessKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HarnessKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank().cmp(&other.rank())
+    }
+}
+
+/// The name of a harness as written in `workcell.yaml` and on the command line.
+#[must_use]
+pub fn harness_name(harness: HarnessKind) -> &'static str {
+    match harness {
+        HarnessKind::ClaudeCode => "claude-code",
+        HarnessKind::Opencode => "opencode",
+    }
+}
+
+/// The harness called `name` (`claude-code` or `opencode`), or `None` for any other text.
+#[must_use]
+pub fn parse_harness(name: &str) -> Option<HarnessKind> {
+    [HarnessKind::ClaudeCode, HarnessKind::Opencode]
+        .into_iter()
+        .find(|h| harness_name(*h) == name)
+}
+
+/// The launch settings of one harness. Every field is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Agent {
-    /// The harness that runs this agent.
-    pub harness: HarnessKind,
+pub struct HarnessSettings {
     /// The command to run; the harness default when absent.
     #[serde(default)]
     pub command: Option<String>,
@@ -39,6 +97,12 @@ pub struct Agent {
     /// Names of variables passed through from the engine's environment.
     #[serde(default)]
     pub env: Vec<String>,
+}
+
+/// One agent. It names no harness; it holds only harness-neutral content.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
     /// The permission ceiling (docs/adr/0013-harness-permission-policy.md). A kind not listed
     /// is denied.
     #[serde(default)]

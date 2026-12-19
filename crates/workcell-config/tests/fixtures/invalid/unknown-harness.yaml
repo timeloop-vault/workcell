@@ -1,4 +1,4 @@
 version: 1
+harness: emacs
 agents:
-  a:
-    harness: emacs
+  a: {}

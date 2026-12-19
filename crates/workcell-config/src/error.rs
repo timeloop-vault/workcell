@@ -53,37 +53,37 @@ pub enum ConfigError {
         name: String,
     },
 
-    /// An agent's `command` is empty.
-    #[error("agent `{agent}` has an empty command")]
+    /// A harness entry's `command` is empty.
+    #[error("harness `{harness}` has an empty command")]
     EmptyCommand {
-        /// The agent name.
-        agent: String,
+        /// The harness name.
+        harness: String,
     },
 
-    /// An agent's `env` entry is not a valid environment variable name.
-    #[error("agent `{agent}` lists `{env}` in env, which is not a valid variable name")]
+    /// A harness entry's `env` entry is not a valid environment variable name.
+    #[error("harness `{harness}` lists `{env}` in env, which is not a valid variable name")]
     InvalidEnvName {
-        /// The agent name.
-        agent: String,
+        /// The harness name.
+        harness: String,
         /// The offending entry.
         env: String,
     },
 
-    /// An agent's `env` lists a variable the generator sets itself.
-    #[error("agent `{agent}` lists `{env}` in env, which is reserved")]
+    /// A harness entry's `env` lists a variable the generator sets itself.
+    #[error("harness `{harness}` lists `{env}` in env, which is reserved")]
     ReservedEnv {
-        /// The agent name.
-        agent: String,
+        /// The harness name.
+        harness: String,
         /// The reserved name.
         env: String,
     },
 
-    /// An agent's `env` lists the variable a secret reads from, which would carry the secret
+    /// A harness entry's `env` lists the variable a secret reads from, which would carry the secret
     /// into the sandbox (docs/adr/0003-no-secrets-in-the-sandbox.md).
-    #[error("agent `{agent}` passes through the variable that secret `{secret}` reads from")]
+    #[error("harness `{harness}` passes through the variable that secret `{secret}` reads from")]
     SecretEnvPassedThrough {
-        /// The agent name.
-        agent: String,
+        /// The harness name.
+        harness: String,
         /// The secret name.
         secret: String,
     },

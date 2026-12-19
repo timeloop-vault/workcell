@@ -4,7 +4,7 @@ use serde_saphyr::options::DuplicateKeyPolicy;
 use workcell_engine::acp::OPENCODE_CONFIG_ENV;
 
 use crate::error::ConfigError;
-use crate::model::{SecretSource, WorkcellConfig};
+use crate::model::{SecretSource, WorkcellConfig, harness_name};
 
 /// The only config version this crate reads.
 pub const CONFIG_VERSION: u32 = 1;
@@ -80,26 +80,31 @@ fn validate(config: &WorkcellConfig) -> Result<(), ConfigError> {
         }
     }
 
-    for (name, agent) in &config.agents {
+    for name in config.agents.keys() {
         if !is_name(name) {
             return Err(ConfigError::InvalidAgentName { name: name.clone() });
         }
-        if agent.command.as_deref() == Some("") {
+    }
+
+    // Every harness entry is checked, selected or not, so switching never surfaces a new error.
+    for (key, settings) in &config.harnesses {
+        let harness = harness_name(key.0);
+        if settings.command.as_deref() == Some("") {
             return Err(ConfigError::EmptyCommand {
-                agent: name.clone(),
+                harness: harness.to_string(),
             });
         }
-        for env in &agent.env {
+        for env in &settings.env {
             if !is_env_name(env) {
                 return Err(ConfigError::InvalidEnvName {
-                    agent: name.clone(),
+                    harness: harness.to_string(),
                     env: env.clone(),
                 });
             }
             // Environment names are case-insensitive on Windows, so compare that way everywhere.
             if env.eq_ignore_ascii_case(OPENCODE_CONFIG_ENV) {
                 return Err(ConfigError::ReservedEnv {
-                    agent: name.clone(),
+                    harness: harness.to_string(),
                     env: env.clone(),
                 });
             }
@@ -108,7 +113,7 @@ fn validate(config: &WorkcellConfig) -> Result<(), ConfigError> {
                 .find(|(_, var)| var.eq_ignore_ascii_case(env))
             {
                 return Err(ConfigError::SecretEnvPassedThrough {
-                    agent: name.clone(),
+                    harness: harness.to_string(),
                     secret: (*secret).to_string(),
                 });
             }
@@ -120,32 +125,37 @@ fn validate(config: &WorkcellConfig) -> Result<(), ConfigError> {
 #[cfg(test)]
 pub(crate) const SAMPLE: &str = r#"
 version: 1
-agents:
-  coder:
-    harness: claude-code
+harness: claude-code
+harnesses:
+  claude-code:
     command: claude-agent-acp
     args: []
     env: [EXAMPLE_FLAG]
+  opencode:
+    command: opencode
+    args: [acp]
+agents:
+  coder:
     permissions:
       read: allow
       search: allow
       edit: ask
       execute: ask
   reviewer:
-    harness: opencode
     permissions:
       read: allow
       search: allow
 secrets:
-  model-api-key:
-    file: /run/secrets/example
-  git-token:
+  example-model-key:
+    file: /run/secrets/example-model-key
+  example-git-token:
     env: EXAMPLE_GIT_TOKEN
 "#;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::HarnessKey;
     use workcell_engine::{HarnessKind, PermissionAction, PermissionKind};
 
     fn err(yaml: &str) -> ConfigError {
@@ -161,36 +171,43 @@ mod tests {
     #[test]
     fn sample_loads() {
         let config = load(SAMPLE).unwrap();
+        assert_eq!(config.harness, HarnessKind::ClaudeCode);
         assert_eq!(config.agents.len(), 2);
-        assert_eq!(config.agents["coder"].harness, HarnessKind::ClaudeCode);
         assert_eq!(
             config.agents["coder"].permissions[&PermissionKind::Edit],
             PermissionAction::Ask
         );
-        assert_eq!(config.agents["reviewer"].command, None);
+        let claude = config.harness_settings(HarnessKind::ClaudeCode).unwrap();
+        assert_eq!(claude.command.as_deref(), Some("claude-agent-acp"));
+        assert_eq!(claude.env, ["EXAMPLE_FLAG"]);
+        let opencode = &config.harnesses[&HarnessKey(HarnessKind::Opencode)];
+        assert_eq!(opencode.args.as_deref(), Some(&["acp".to_string()][..]));
         assert_eq!(
-            config.secrets["git-token"],
+            config.secrets["example-git-token"],
             SecretSource::Env("EXAMPLE_GIT_TOKEN".into())
         );
     }
 
     #[test]
     fn optional_parts_may_be_absent() {
-        let config = load("version: 1\nagents:\n  a:\n    harness: opencode\n").unwrap();
-        let a = &config.agents["a"];
-        assert!(a.env.is_empty() && a.permissions.is_empty() && a.args.is_none());
-        assert!(config.secrets.is_empty());
+        let config = load("version: 1\nharness: opencode\nagents:\n  a: {}\n").unwrap();
+        assert!(config.agents["a"].permissions.is_empty());
+        assert!(config.harnesses.is_empty() && config.secrets.is_empty());
+        assert!(config.harness_settings(HarnessKind::Opencode).is_none());
     }
 
     #[test]
     fn required_parts_are_required() {
-        assert!(matches!(err("version: 1\n"), ConfigError::Yaml { .. }));
         assert!(matches!(
-            err("agents:\n  a:\n    harness: opencode\n"),
+            err("version: 1\nharness: opencode\n"),
             ConfigError::Yaml { .. }
         ));
         assert!(matches!(
             err("version: 1\nagents:\n  a: {}\n"),
+            ConfigError::Yaml { .. }
+        ));
+        assert!(matches!(
+            err("harness: opencode\nagents:\n  a: {}\n"),
             ConfigError::Yaml { .. }
         ));
     }
@@ -200,8 +217,12 @@ mod tests {
         for yaml in [
             sample_with("version: 1", "version: 1\nextra: 1"),
             sample_with(
-                "    harness: opencode",
-                "    harness: opencode\n    extra: 1",
+                "    permissions:\n      read: allow\n      search: allow\n      edit",
+                "    extra: 1\n    permissions:\n      read: allow\n      search: allow\n      edit",
+            ),
+            sample_with(
+                "    command: opencode",
+                "    command: opencode\n    extra: 1",
             ),
             sample_with(
                 "    env: EXAMPLE_GIT_TOKEN",
@@ -213,9 +234,23 @@ mod tests {
     }
 
     #[test]
-    fn unknown_harness_kind_and_action_are_refused() {
+    fn an_agent_may_not_name_a_harness_or_launch_settings() {
+        for field in [
+            "harness: opencode",
+            "command: opencode",
+            "args: [acp]",
+            "env: [EXAMPLE_FLAG]",
+        ] {
+            let yaml = sample_with("  coder:\n", &format!("  coder:\n    {field}\n"));
+            assert!(matches!(err(&yaml), ConfigError::Yaml { .. }), "{field}");
+        }
+    }
+
+    #[test]
+    fn unknown_harness_and_action_are_refused() {
         for yaml in [
-            sample_with("harness: opencode", "harness: other"),
+            sample_with("harness: claude-code", "harness: other"),
+            sample_with("  opencode:\n    command", "  emacs:\n    command"),
             sample_with("edit: ask", "bogus: ask"),
             sample_with("edit: ask", "edit: maybe"),
         ] {
@@ -225,9 +260,9 @@ mod tests {
 
     #[test]
     fn a_secret_needs_exactly_one_source() {
-        let none = "version: 1\nagents: {}\nsecrets:\n  s: {}\n";
+        let none = "version: 1\nharness: opencode\nagents: {}\nsecrets:\n  s: {}\n";
         assert!(matches!(err(none), ConfigError::Yaml { .. }));
-        let two = "version: 1\nagents: {}\nsecrets:\n  s:\n    file: /run/secrets/example\n    env: EXAMPLE\n";
+        let two = "version: 1\nharness: opencode\nagents: {}\nsecrets:\n  s:\n    file: /run/secrets/example\n    env: EXAMPLE\n";
         let e = err(two);
         assert!(matches!(e, ConfigError::Yaml { .. }));
         assert!(!e.to_string().contains("/run/secrets/example"));
@@ -235,14 +270,15 @@ mod tests {
 
     #[test]
     fn duplicate_keys_are_refused() {
-        let agents =
-            "version: 1\nagents:\n  a:\n    harness: opencode\n  a:\n    harness: opencode\n";
+        let agents = "version: 1\nharness: opencode\nagents:\n  a: {}\n  a: {}\n";
         assert!(matches!(
             err(agents),
             ConfigError::DuplicateKey { key: Some(k) } if k == "a"
         ));
-        let secrets = "version: 1\nagents: {}\nsecrets:\n  s:\n    env: A\n  s:\n    env: B\n";
+        let secrets = "version: 1\nharness: opencode\nagents: {}\nsecrets:\n  s:\n    env: A\n  s:\n    env: B\n";
         assert!(matches!(err(secrets), ConfigError::DuplicateKey { .. }));
+        let harnesses = "version: 1\nharness: opencode\nharnesses:\n  opencode: {}\n  opencode: {}\nagents: {}\n";
+        assert!(matches!(err(harnesses), ConfigError::DuplicateKey { .. }));
     }
 
     #[test]
@@ -267,21 +303,22 @@ mod tests {
             ConfigError::InvalidAgentName { name } if name == "co der"
         ));
         assert!(matches!(
-            err(&sample_with("  git-token:", "  \"git.token\":")),
+            err(&sample_with("  example-git-token:", "  \"git.token\":")),
             ConfigError::InvalidSecretName { name } if name == "git.token"
         ));
         assert!(matches!(
-            err(&sample_with("  git-token:", "  \"\":")),
+            err(&sample_with("  example-git-token:", "  \"\":")),
             ConfigError::InvalidSecretName { .. }
         ));
     }
 
     #[test]
-    fn empty_command_is_refused() {
-        assert!(matches!(
-            err(&sample_with("command: claude-agent-acp", "command: \"\"")),
-            ConfigError::EmptyCommand { agent } if agent == "coder"
-        ));
+    fn empty_command_is_refused_and_names_the_harness() {
+        let e = err(&sample_with("command: claude-agent-acp", "command: \"\""));
+        assert!(matches!(&e, ConfigError::EmptyCommand { harness } if harness == "claude-code"));
+        let e = err(&sample_with("command: opencode", "command: \"\""));
+        assert!(matches!(&e, ConfigError::EmptyCommand { harness } if harness == "opencode"));
+        assert!(e.to_string().contains("harness `opencode`"));
     }
 
     #[test]
@@ -289,13 +326,22 @@ mod tests {
         for bad in ["1BAD", "A-B", "", "A B"] {
             let yaml = sample_with("env: [EXAMPLE_FLAG]", &format!("env: [\"{bad}\"]"));
             assert!(
-                matches!(err(&yaml), ConfigError::InvalidEnvName { agent, .. } if agent == "coder"),
+                matches!(err(&yaml), ConfigError::InvalidEnvName { harness, .. } if harness == "claude-code"),
                 "{bad}"
             );
         }
         assert!(matches!(
             err(&sample_with("env: EXAMPLE_GIT_TOKEN", "env: 1BAD")),
-            ConfigError::InvalidSecretEnvName { secret } if secret == "git-token"
+            ConfigError::InvalidSecretEnvName { secret } if secret == "example-git-token"
+        ));
+    }
+
+    #[test]
+    fn a_harness_that_is_not_selected_is_still_validated() {
+        let yaml = sample_with("    args: [acp]", "    args: [acp]\n    env: [\"1BAD\"]");
+        assert!(matches!(
+            err(&yaml),
+            ConfigError::InvalidEnvName { harness, env } if harness == "opencode" && env == "1BAD"
         ));
     }
 
@@ -303,8 +349,8 @@ mod tests {
     fn the_reserved_env_is_refused() {
         assert!(matches!(
             err(&sample_with("env: [EXAMPLE_FLAG]", "env: [OPENCODE_CONFIG_CONTENT]")),
-            ConfigError::ReservedEnv { agent, env }
-                if agent == "coder" && env == "OPENCODE_CONFIG_CONTENT"
+            ConfigError::ReservedEnv { harness, env }
+                if harness == "claude-code" && env == "OPENCODE_CONFIG_CONTENT"
         ));
     }
 
@@ -312,7 +358,7 @@ mod tests {
     fn the_reserved_env_is_refused_in_any_case() {
         assert!(matches!(
             err(&sample_with("env: [EXAMPLE_FLAG]", "env: [opencode_config_content]")),
-            ConfigError::ReservedEnv { agent, .. } if agent == "coder"
+            ConfigError::ReservedEnv { harness, .. } if harness == "claude-code"
         ));
     }
 
@@ -324,7 +370,7 @@ mod tests {
         ));
         assert!(matches!(
             &e,
-            ConfigError::SecretEnvPassedThrough { secret, .. } if secret == "git-token"
+            ConfigError::SecretEnvPassedThrough { secret, .. } if secret == "example-git-token"
         ));
     }
 
@@ -348,7 +394,7 @@ mod tests {
             "  s: ~\n".to_string(),
         ];
         for form in forms {
-            let yaml = format!("version: 1\nagents: {{}}\nsecrets:\n{form}");
+            let yaml = format!("version: 1\nharness: opencode\nagents: {{}}\nsecrets:\n{form}");
             let e = err(&yaml);
             let text = format!("{e} {e:?}");
             assert!(matches!(e, ConfigError::Yaml { .. }), "{form}: {text}");
@@ -366,8 +412,8 @@ mod tests {
         ));
         assert!(matches!(
             &e,
-            ConfigError::SecretEnvPassedThrough { agent, secret }
-                if agent == "coder" && secret == "git-token"
+            ConfigError::SecretEnvPassedThrough { harness, secret }
+                if harness == "claude-code" && secret == "example-git-token"
         ));
         assert!(!e.to_string().contains("EXAMPLE_GIT_TOKEN"));
     }
@@ -375,8 +421,8 @@ mod tests {
     #[test]
     fn an_empty_secret_file_is_refused() {
         assert!(matches!(
-            err(&sample_with("file: /run/secrets/example", "file: \"\"")),
-            ConfigError::EmptySecretFile { secret } if secret == "model-api-key"
+            err(&sample_with("file: /run/secrets/example-model-key", "file: \"\"")),
+            ConfigError::EmptySecretFile { secret } if secret == "example-model-key"
         ));
     }
 
@@ -384,7 +430,10 @@ mod tests {
     fn secret_errors_do_not_print_the_source() {
         let bad_env = err(&sample_with("env: EXAMPLE_GIT_TOKEN", "env: 1BAD"));
         assert!(!bad_env.to_string().contains("1BAD"));
-        let empty = err(&sample_with("file: /run/secrets/example", "file: \"\""));
+        let empty = err(&sample_with(
+            "file: /run/secrets/example-model-key",
+            "file: \"\"",
+        ));
         assert!(!empty.to_string().contains("/run/secrets"));
     }
 }

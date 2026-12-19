@@ -1,17 +1,21 @@
 version: 1
-agents:
-  coder:
-    harness: claude-code
+harness: claude-code
+harnesses:
+  claude-code:
     command: claude-agent-acp
     args: []
     env: [EXAMPLE_FLAG]
+  opencode:
+    command: opencode
+    args: [acp]
+agents:
+  coder:
     permissions:
       read: allow
       search: allow
       edit: ask
       execute: ask
   reviewer:
-    harness: opencode
     permissions:
       read: allow
       search: allow
