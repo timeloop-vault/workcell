@@ -480,7 +480,9 @@ accepted), and writes plain OCI JSON:
   ENOSYS (errno 38), so libc falls back to `clone`, as in the Docker default for a container
   without CAP_SYS_ADMIN.
 - The generated profile is checked in as `seccomp/spike-bwrap.json` (md5
-  `b03866653cf0035645cad086a1b2a7f6`). It is no longer git-ignored.
+  `cbef7a12574324b27eceecf45a1dd4ff`). It is no longer git-ignored. The test runs installed the
+  same JSON as written on Windows with CRLF line endings (md5
+  `b03866653cf0035645cad086a1b2a7f6`); the content is identical.
 
 **Five extras, not eight.** Against the resolved profile, each of the eight was removed alone
 and rungs 20 and 21 were run.
@@ -543,7 +545,7 @@ connection outside the sandbox. This was the environment, not the profile: the o
 the same tests in the same hour. The probe's test domains were then changed. The allowed domain
 is now `example.org` (control line, `net-allowed`, `net-noproxy` and `allowedDomains` in the four
 `probe/settings-*.json` files) and the denied domain is now `example.net` (it was `example.org`).
-In the final run with the narrowed profile (md5 `b03866653cf0035645cad086a1b2a7f6`) every
+In the final run with the narrowed profile (CRLF copy, md5 `b03866653cf0035645cad086a1b2a7f6`) every
 `net-allowed`, `net-denied` and `net-noproxy` test passes: strict mode on rungs 15 and 21 (SKIP on
 13 and 20, as before) and weak mode on all four rungs, with and without the helper, at both
 sysctl values. The allowed-network checks are therefore verified under the narrowed profile. The
@@ -789,7 +791,7 @@ Notes from the tight-profile run, on a colima VM with the containerd runtime (me
   streamed them over stdin.
 - `seccomp/make-profile.sh` needs `jq` and `curl`. `bash run.sh seccomp` still regenerates and
   installs the profile; the checked-in `seccomp/spike-bwrap.json` is the tested one (md5
-  `b03866653cf0035645cad086a1b2a7f6`). The generator reads `EXTRA_SYSCALLS`, `ARCH` and `OUT`.
+  `cbef7a12574324b27eceecf45a1dd4ff`). The generator reads `EXTRA_SYSCALLS`, `ARCH` and `OUT`.
 - The kernel's default log rate limit drops AppArmor denial lines. The run set
   `kernel.printk_ratelimit=0` on the node (there was no auditd in the VM).
 

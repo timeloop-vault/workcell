@@ -72,6 +72,6 @@ jq --arg names "$EXTRA_SYSCALLS" --arg arch "$ARCH" --arg scmp "$scmp_arch" '
                then [{"names": $extra, "action": "SCMP_ACT_ALLOW"}] else [] end)
       )
     }
-' < "$tmp" > "$out"
+' < "$tmp" | tr -d '\r' > "$out" # jq on Windows writes CRLF; the checked-in file and its md5 are LF
 
 echo "wrote $out (from $URL; ARCH=$ARCH; extras: ${EXTRA_SYSCALLS:-none})"

@@ -205,8 +205,9 @@ the matching `-denials.txt` and `-logs/`, `k3s-seccomp-ab-summary.tsv` and
   unconditional extras rule only, so moby's namespace-flag mask on `clone` no longer applies.
   `clone3` answers ENOSYS (errno 38), so libc falls back to `clone`, as in the Docker default for
   a container without CAP_SYS_ADMIN. The generated profile is checked in as
-  `seccomp/spike-bwrap.json` (md5 `b03866653cf0035645cad086a1b2a7f6`) and is no longer
-  git-ignored.
+  `seccomp/spike-bwrap.json` (md5 `cbef7a12574324b27eceecf45a1dd4ff`) and is no longer
+  git-ignored. The test runs installed the same JSON as written on Windows with CRLF line
+  endings (md5 `b03866653cf0035645cad086a1b2a7f6`); the content is identical.
 - **The measured minimum is five extras, not eight.** Against the resolved profile, each of the
   eight was removed alone and rungs 20 and 21 were run.
 
@@ -253,7 +254,7 @@ the matching `-denials.txt` and `-logs/`, `k3s-seccomp-ab-summary.tsv` and
   connection outside the sandbox. This was the environment, not the profile: the old profile
   failed the same tests in the same hour. The probe's test domains were changed: the allowed
   domain is now `example.org` and the denied domain is now `example.net`. In the final run with
-  the narrowed profile (md5 `b03866653cf0035645cad086a1b2a7f6`) every `net-allowed`,
+  the narrowed profile (CRLF copy, md5 `b03866653cf0035645cad086a1b2a7f6`) every `net-allowed`,
   `net-denied` and `net-noproxy` test passes, in strict mode on rungs 15 and 21 and in weak mode
   on all four rungs, with and without the helper. The allowed-network checks are verified under
   the narrowed profile. The A/B and errno tables come from the first run.
