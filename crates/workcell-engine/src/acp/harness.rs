@@ -1,5 +1,7 @@
 //! The harness abstraction (docs/adr/0010-drive-harnesses-over-acp.md): how to launch one
-//! harness and how to read the end of its turn. A harness writes no config files.
+//! harness and how to read the end of its turn. A harness writes no config files. The launch
+//! spec of each harness comes from the engine config ([`crate::config`]); the `new` constructors
+//! give plain defaults.
 
 use std::collections::BTreeMap;
 
@@ -7,11 +9,6 @@ use super::turn::{DeniedRequest, TurnOutcome, classify_turn};
 
 /// The environment variable opencode reads its config from.
 pub const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
-
-/// The opencode config that makes every tool call ask the ACP client
-/// (docs/adr/0013-harness-permission-policy.md, Decision 2).
-pub const OPENCODE_ASK_ALL: &str =
-    r#"{"permissions":[{"action":"*","resource":"*","effect":"ask"}]}"#;
 
 /// The environment variable that tells the Claude Code adapter which Claude Code to run.
 pub const CLAUDE_EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
@@ -109,8 +106,7 @@ pub trait Harness: Send + Sync {
 /// Claude Code through the `claude-agent-acp` adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeCode {
-    command: String,
-    args: Vec<String>,
+    launch: LaunchSpec,
 }
 
 impl ClaudeCode {
@@ -125,10 +121,16 @@ impl ClaudeCode {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        Self {
-            command: command.into(),
-            args: args.into_iter().map(Into::into).collect(),
-        }
+        Self::with_launch(
+            LaunchSpec::new(command)
+                .args(args)
+                .pass_through(CLAUDE_EXECUTABLE_ENV),
+        )
+    }
+
+    /// Launch with exactly this spec.
+    pub fn with_launch(launch: LaunchSpec) -> Self {
+        Self { launch }
     }
 }
 
@@ -144,35 +146,46 @@ impl Harness for ClaudeCode {
     }
 
     fn launch(&self) -> LaunchSpec {
-        LaunchSpec::new(&self.command)
-            .args(self.args.clone())
-            .pass_through(CLAUDE_EXECUTABLE_ENV)
+        self.launch.clone()
     }
 }
 
 /// opencode in `acp` mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opencode {
-    command: String,
-    args: Vec<String>,
+    launch: LaunchSpec,
 }
 
 impl Opencode {
     /// `opencode acp`.
+    ///
+    /// Warning: this sets no ask-everything config. The caller must supply
+    /// `OPENCODE_CONFIG_CONTENT` in the launch environment (as `EngineConfig::agent_table` does
+    /// from a generated engine config), or opencode will not ask for permission.
     pub fn new() -> Self {
         Self::with_command("opencode", ["acp"])
     }
 
     /// Launch another command instead.
+    ///
+    /// Warning: this sets no ask-everything config. The caller must supply
+    /// `OPENCODE_CONFIG_CONTENT` in the launch environment (as `EngineConfig::agent_table` does
+    /// from a generated engine config), or opencode will not ask for permission.
     pub fn with_command<I, S>(command: impl Into<String>, args: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        Self {
-            command: command.into(),
-            args: args.into_iter().map(Into::into).collect(),
-        }
+        Self::with_launch(LaunchSpec::new(command).args(args))
+    }
+
+    /// Launch with exactly this spec.
+    ///
+    /// Warning: the spec must carry `OPENCODE_CONFIG_CONTENT` in `env_fixed` (as
+    /// `EngineConfig::agent_table` supplies from a generated engine config), or opencode will not
+    /// ask for permission.
+    pub fn with_launch(launch: LaunchSpec) -> Self {
+        Self { launch }
     }
 }
 
@@ -188,9 +201,7 @@ impl Harness for Opencode {
     }
 
     fn launch(&self) -> LaunchSpec {
-        LaunchSpec::new(&self.command)
-            .args(self.args.clone())
-            .fixed(OPENCODE_CONFIG_ENV, OPENCODE_ASK_ALL)
+        self.launch.clone()
     }
 }
 
@@ -209,18 +220,23 @@ mod tests {
     }
 
     #[test]
-    fn opencode_launch_spec_has_the_ask_everything_config() {
+    fn opencode_default_launch_spec_has_no_environment() {
         let spec = Opencode::new().launch();
         assert_eq!(spec.command, "opencode");
         assert_eq!(spec.args, ["acp"]);
         assert!(spec.env_passthrough.is_empty());
-        assert_eq!(
-            spec.env_fixed.get(OPENCODE_CONFIG_ENV).map(String::as_str),
-            Some(r#"{"permissions":[{"action":"*","resource":"*","effect":"ask"}]}"#)
-        );
-        // The fixed value is valid JSON with one ask-all rule.
-        let json: serde_json::Value = serde_json::from_str(OPENCODE_ASK_ALL).unwrap();
-        assert_eq!(json["permissions"][0]["effect"], "ask");
+        assert!(spec.env_fixed.is_empty());
+        assert_eq!(Opencode::new().name(), "opencode");
+    }
+
+    #[test]
+    fn with_launch_uses_the_spec_verbatim() {
+        let spec = LaunchSpec::new("x")
+            .args(["a"])
+            .pass_through("P")
+            .fixed(OPENCODE_CONFIG_ENV, "v");
+        assert_eq!(Opencode::with_launch(spec.clone()).launch(), spec);
+        assert_eq!(ClaudeCode::with_launch(spec.clone()).launch(), spec);
     }
 
     #[test]

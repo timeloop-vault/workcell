@@ -608,7 +608,7 @@ async fn handle_permission(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::harness::{ClaudeCode, Opencode};
+    use crate::acp::harness::{ClaudeCode, OPENCODE_CONFIG_ENV, Opencode};
     use crate::model::{Document, SemVer};
     use PermissionAction::{Allow, Ask, Deny};
     use PermissionKind::{Edit, Execute, Read};
@@ -770,7 +770,11 @@ mod tests {
 
     #[test]
     fn opencode_config_value_is_not_logged() {
-        let spec = Opencode::new().launch();
+        let spec = Opencode::with_launch(LaunchSpec::new("opencode").args(["acp"]).fixed(
+            OPENCODE_CONFIG_ENV,
+            r#"{"permissions":[{"action":"*","resource":"*","effect":"ask"}]}"#,
+        ))
+        .launch();
         let payload = session_started_payload(
             &test_plan("opencode", spec, &[]),
             "s",

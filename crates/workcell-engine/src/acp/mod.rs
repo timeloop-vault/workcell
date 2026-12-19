@@ -15,8 +15,7 @@ pub use approver::{Approval, ApprovalFuture, ApprovalRequest, Approver};
 pub use error::AcpError;
 pub use executor::{AcpExecutor, DEFAULT_ASK_TIMEOUT};
 pub use harness::{
-    CLAUDE_EXECUTABLE_ENV, ClaudeCode, Harness, LaunchSpec, OPENCODE_ASK_ALL, OPENCODE_CONFIG_ENV,
-    Opencode,
+    CLAUDE_EXECUTABLE_ENV, ClaudeCode, Harness, LaunchSpec, OPENCODE_CONFIG_ENV, Opencode,
 };
 pub use process::BASE_ENV;
 pub use turn::{

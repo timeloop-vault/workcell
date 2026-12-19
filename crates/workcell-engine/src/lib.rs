@@ -9,6 +9,7 @@
 //! (docs/adr/0014-workflow-engine-skeleton.md).
 
 pub mod acp;
+pub mod config;
 pub mod engine;
 pub mod error;
 pub mod event_log;
@@ -17,6 +18,9 @@ pub mod model;
 mod parse;
 pub mod policy;
 
+pub use config::{
+    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, HarnessKind,
+};
 pub use engine::{Engine, EngineError, LocalEngine, RunOutcome};
 pub use error::WorkflowError;
 pub use event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
