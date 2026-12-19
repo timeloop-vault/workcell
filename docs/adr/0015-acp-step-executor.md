@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-19
-- Amended: 2026-12-19 (ADR-0016, Proposed, changes two details: the agent table can now come from
+- Amended: 2026-12-19 (ADR-0016, Accepted, changes two details: the agent table can now come from
   a generated engine config, and the opencode ask-everything value comes from that config instead
   of an engine constant)
 

@@ -28,7 +28,7 @@ Each spike lived in `spikes/<name>/` as throwaway code and ended with a proposed
 ## Built on the branch: first implementation slices
 
 - The generator, first version
-  ([ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed): config model, validation,
+  ([ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted): config model, validation,
   harness permission files, engine config, and the `workcell generate` subcommand.
 
 ## Next

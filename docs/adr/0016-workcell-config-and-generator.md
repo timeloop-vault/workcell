@@ -1,6 +1,6 @@
 # 0016. Workcell config and generator: root YAML, output tree, engine config, named secret references
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context

@@ -109,7 +109,7 @@ file or with `--harness`, so switching harness needs no edit to any agent. The g
 same ask-for-everything permission config for the selected harness only and carries the agents'
 permission ceilings and launch data to `engine.json`, which the engine loads
 ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
-[ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed). It writes a fixed output tree
+[ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). It writes a fixed output tree
 only. It does not place the Claude Code settings file in a session directory, and it writes no
 proxy config yet. The `workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand
 runs it. Crate:
@@ -240,7 +240,7 @@ The output is deterministic: no timestamps, no absolute paths, files sorted by p
 with the other harness selected gives a different, equally deterministic tree.
 
 Renders: "Generator" and "Open questions" in this document
-([ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed;
+([ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted;
 [ADR-0004](adr/0004-generic-config-and-generator.md)). Non-normative: the text is authoritative.
 
 ## Figure 3: permission flow
@@ -483,7 +483,7 @@ Renders: "Workflow engine" and Figure 3 in this document
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md). The agentgateway hardening baseline is
   mandatory ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)). References are
   expressed as named secrets in the config, each with one source, `file` or `env`, and no field for
-  a value ([ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed). They appear in no
+  a value ([ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). They appear in no
   generated file yet. Not yet decided: how references are resolved, and how the allowlist is
   configured and audited. Threat modelling and logging are not yet written down.
 - The sandbox stays the security boundary. The permission policy
@@ -544,7 +544,7 @@ policy (ADR-0013).
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
   and which do not (MCP config differs across harnesses)? Permissions and launch now have a
   generic form ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
-  [ADR-0016](adr/0016-workcell-config-and-generator.md), Proposed). How the generator maps
+  [ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). How the generator maps
   referenced instruction files, skills, MCP servers and model choice to each harness is open.
 - **Harness environment and the proxy config.** Who places the Claude Code settings file in a
   session directory, and where harness home and config directories live. How the proxy slice
