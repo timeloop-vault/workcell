@@ -5,9 +5,11 @@
 const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
 const API = 'http://127.0.0.1:8080';
-const DB = '/var/lib/wce2e/db/workcell.db';
+// ADR-0022: this script runs as the control-plane uid 1002 (run.sh drops to it), the owner of the
+// database and of the capture dir; /work/hello.txt is removed beforehand by run.sh as uid 1000.
+const DB = '/var/lib/wce2e/db/serve/workcell.db';
 const OUT = '/work/hello.txt';
-const CAPTURE_DIR = '/var/lib/wce2e/state';
+const CAPTURE_DIR = '/var/lib/wce2e/state/serve';
 const WAIT_MS = Number(process.env.WCE2E_RUN_WAIT_S || 240) * 1000;
 const runId = `e2e-${Date.now().toString(36)}`;
 // opencode mode (WCE2E_MODE=opencode): the same run, executed by /usr/local/bin/opencode (from
@@ -15,7 +17,9 @@ const runId = `e2e-${Date.now().toString(36)}`;
 // the evidence file.
 const OPENCODE = process.env.WCE2E_MODE === 'opencode';
 const OC_BIN = '/usr/local/bin/opencode';
-const AGW_LOG = `${CAPTURE_DIR}/agentgateway.log`;
+// The log is 1001:1003 mode 0640 (start.sh); run.sh drops this script to uid 1002 with group 1003 in
+// opencode mode so it can count lines.
+const AGW_LOG = '/var/lib/wce2e/state/logs/agentgateway.log';
 const EVIDENCE = `${CAPTURE_DIR}/c5-evidence-${runId}.txt`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -66,13 +70,15 @@ function opencodeVersion() {
   let state = 'unknown';
   let view = {};
   let captured = false;
-  const live = `/var/lib/wce2e/sessions/${runId}/coder/srt-settings.json`;
+  const live = `/var/lib/wce2e/sessions/runs/${runId}/coder/srt-settings.json`;
   while (Date.now() - t0 < WAIT_MS) {
     // The engine deletes the session directory when the run ends. Keep a copy of the srt settings
     // it wrote, so checks 2 and 3 can launch srt with the real file.
     if (!captured) {
       try {
         fs.copyFileSync(live, `${CAPTURE_DIR}/captured-srt-settings-${runId}.json`);
+        // 0644: sandbox.sh (check 2, 3) reads it as other uids. It holds no secret.
+        fs.chmodSync(`${CAPTURE_DIR}/captured-srt-settings-${runId}.json`, 0o644);
         captured = true;
       } catch { /* not written yet, or already gone */ }
     }

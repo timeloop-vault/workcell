@@ -25,7 +25,10 @@ profile workcell-srt flags=(attach_disconnected,mediate_deleted) {
   # capabilities. sys_resource: the write to /proc/sys/user/max_user_namespaces (apply-seccomp,
   # and bwrap --disable-userns when srt runs without its helper). Not granted: sys_ptrace and
   # dac_override; bwrap asks for both and works without them.
-  capability sys_admin net_admin setpcap sys_resource,
+  # setuid setgid: the start step and `workcell serve` switch uid with setpriv (ADR-0022). Without
+  # them the uid switch fails with EPERM. This line only allows capabilities; the pod's own
+  # capability set (drop ALL, add SETUID and SETGID) is what limits the pod to those two.
+  capability sys_admin net_admin setpcap sys_resource setuid setgid,
   file,                         # containerd template; /proc and /sys denies below
   umount,                       # containerd template; bwrap detaches oldroot
   userns create,                # bwrap and apply-seccomp create user namespaces

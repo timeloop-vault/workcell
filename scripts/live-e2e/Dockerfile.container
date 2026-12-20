@@ -62,11 +62,23 @@ RUN (userdel -r node 2>/dev/null || true) \
     && groupadd --gid 1000 spike \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/spike --shell /bin/bash spike
 
-# Writable by uid 1000, like the emptyDir volumes of the pod. container.sh mounts tmpfs over the
-# state, db and sessions dirs and /work.
-RUN mkdir -p /var/lib/wce2e/sessions /var/lib/wce2e/db /var/lib/wce2e/state /work \
-    && chown -R 1000:1000 /var/lib/wce2e /work
+# ADR-0022: the gateway and control-plane uids, so ps and ls show names. No home, no shell. The
+# last check makes the build fail if a tool in-pod/start.sh and stop.sh need is missing.
+RUN groupadd --gid 1001 gateway \
+    && useradd --uid 1001 --gid 1001 --no-create-home --shell /usr/sbin/nologin gateway \
+    && groupadd --gid 1002 serve \
+    && useradd --uid 1002 --gid 1002 --no-create-home --shell /usr/sbin/nologin serve \
+    && for t in setpriv kill find; do \
+         p=$(command -v "$t" 2>/dev/null); \
+         if [ "$t" = kill ]; then [ -x /bin/kill ] || [ -x /usr/bin/kill ] || exit 1; \
+         else [ -n "$p" ] && [ -x "$p" ] && [ -f "$p" ] || exit 1; fi; \
+       done
 
+# No /var/lib/wce2e or /work directories here: container.sh mounts a root-owned tmpfs on each of
+# state, db, sessions, probe and /work, and in-pod/start.sh creates the per-uid subdirectories.
+
+# container.sh overrides this (`--user 0:0`, with SETUID and SETGID only; ADR-0022); the plain image
+# default stays non-root, as in Dockerfile.pod. generate and the binary extraction run as 1000.
 USER 1000
 WORKDIR /home/spike
 CMD ["sleep", "infinity"]

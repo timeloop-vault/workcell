@@ -15,11 +15,14 @@ spec:
     - ip: "127.0.0.1"
       hostnames: ["model-proxy.workcell.internal"]
   securityContext:
-    runAsUser: 1000
-    runAsGroup: 1000
-    # Lets uid 1000 read the Secret files (mode 0440, group 1000) and nobody else.
-    fsGroup: 1000
-    runAsNonRoot: true
+    # ADR-0022: the container starts as root in the pod's user namespace (hostUsers: false makes it
+    # an unprivileged uid on the node) and in-pod/start.sh drops to three uids: agentgateway 1001,
+    # `workcell serve` 1002, harnesses 1000. No long-running process stays root.
+    runAsUser: 0
+    runAsGroup: 0
+    # The Secret files (mode 0440) get group 1001: readable by the gateway uid (and by root, which
+    # gets the fsGroup too), not by 1000 or 1002. Both drops clear or replace the groups.
+    fsGroup: 1001
     seccompProfile:
       type: Localhost
       localhostProfile: profiles/spike-bwrap.json
@@ -35,7 +38,9 @@ spec:
         allowPrivilegeEscalation: false
         procMount: Unmasked
         capabilities:
+          # Only what the uid switch needs; the AppArmor profile lists both too.
           drop: ["ALL"]
+          add: ["SETUID", "SETGID"]
       volumeMounts:
         - {name: stage, mountPath: /stage, readOnly: true}
         - {name: token, mountPath: /run/secrets/wce2e, readOnly: true}
@@ -43,6 +48,7 @@ spec:
         - {name: db, mountPath: /var/lib/wce2e/db}
         - {name: state, mountPath: /var/lib/wce2e/state}
         - {name: work, mountPath: /work}
+        - {name: probe, mountPath: /var/lib/wce2e/probe}
   volumes:
     - name: stage
       hostPath: {path: /var/tmp/wce2e, type: Directory}
@@ -57,4 +63,6 @@ spec:
     - name: state
       emptyDir: {}
     - name: work
+      emptyDir: {}
+    - name: probe
       emptyDir: {}

@@ -1,0 +1,12 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: slow
+  version: 0.1.0
+do:
+  - wait:
+      call: agent-session:1.0.0@default
+      with:
+        agent: coder
+        prompt: "Write out the integers from 1 to 5000 in your reply, one per line, with the English word after each number. Use no tool. Do not stop early."
+        cwd: /work

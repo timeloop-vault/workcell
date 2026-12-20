@@ -1,6 +1,6 @@
 #!/bin/bash
 # Live end-to-end bed, container mode: ONE plain `docker run` container (`wce2e-container`) on a
-# Docker host instead of the k3s pod of run.sh. Same six checks, same in-pod scripts, config and
+# Docker host instead of the k3s pod of run.sh. Same seven checks, same in-pod scripts, config and
 # workflows. Run it ON the Docker host, as root, from a copy of the repo (not from a Windows
 # checkout).
 #
@@ -13,11 +13,11 @@
 #          (`PROBE <name>: yes|no - <evidence>`), then `ANSWER (...)` lines. Short-lived
 #          containers of the same image under the same strict flags. Needs `up` to have built
 #          the image and loaded the profile.
-#   check  six live checks in the running container (token injection, sandbox secrecy, loopback
-#          reach, a real hello run, opencode, SESSION_KEY handling): PASS, FAIL or NOT RUN each,
+#   check  seven live checks in the running container (token injection, sandbox secrecy, loopback
+#          reach, a real hello run, opencode, SESSION_KEY handling, the uid split): PASS, FAIL or NOT RUN each,
 #          a summary. Output is also saved under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL (a result with an unknown status counts as FAIL)
-#            3  no FAIL, but one of checks 1, 2, 3, 4 or 6 is NOT RUN
+#            3  no FAIL, but one of checks 1, 2, 3, 4, 6 or 7 is NOT RUN
 #            0  otherwise (check 5 is always NOT RUN and does not change the code)
 #   down   stop the processes, remove the container, the token copy and the stage dir, unload the
 #          AppArmor profile if `up` was the one that loaded it. A failing step warns, the rest
@@ -103,10 +103,17 @@ guard_paths() {
   case "$SYSTEMPATHS" in unconfined|masked) ;; *) die "WORKCELL_E2E_SYSTEMPATHS: unconfined or masked" ;; esac
 }
 
-# The strict flag set (ADR-0012 on plain Docker). $1 = unconfined|masked for systempaths.
+# The strict flag set (ADR-0012 as amended by ADR-0022, on plain Docker). $1 = unconfined|masked
+# for systempaths.
+# ADR-0022: the container starts as uid 0 holding only SETUID and SETGID, and in-pod/start.sh drops
+# to three uids (gateway 1001, serve 1002, harness 1000). RECORDED, ACCEPTED RISK of this mode: a
+# plain Docker container has no user namespace here, so that uid 0 is real host root (with just
+# those two capabilities) until the scripts drop. The pod avoids this with `hostUsers: false`; a
+# user namespace for the container run is deferred (ADR-0022 Consequences).
 STRICT=()
 strict_flags() {
-  STRICT=(--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges
+  STRICT=(--user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID
+    --security-opt no-new-privileges
     --security-opt "apparmor=$AA_NAME" --security-opt "seccomp=$SECCOMP_FILE"
     --add-host model-proxy.workcell.internal:127.0.0.1
     --label "$LABEL_KEY=$LABEL_VAL")
@@ -244,10 +251,11 @@ generate() {
   (cd "$WORK/gen" && find . -type f | sort)
 }
 
-# Write the token copy: $SECDIR (0700, root) / wce2e (0755) / token (1000:1000, 0400), the dir that
-# is bind-mounted read-only at /run/secrets/wce2e. The token only moves as a stream.
+# Write the token copy: $SECDIR (0700, root) / wce2e (0755) / token (1001:1001, 0400), the dir that
+# is bind-mounted read-only at /run/secrets/wce2e. Only the gateway uid (1001) can read it; root in
+# the container has no DAC_OVERRIDE, 1000 and 1002 are other. The token only moves as a stream.
 make_token() {
-  stage "token: copy for uid 1000"
+  stage "token: copy for the gateway uid 1001"
   rm -rf "$SECDIR"
   install -d -m 0700 "$SECDIR"
   install -d -m 0755 "$SECDIR/wce2e"
@@ -270,7 +278,7 @@ make_token() {
     ( umask 077; printf '%s' "$PLACEHOLDER" > "$dest" ) || die "could not write the placeholder"
     state=placeholder
   fi
-  chown 1000:1000 "$dest"
+  chown 1001:1001 "$dest"
   chmod 0400 "$dest"
   printf '%s\n' "$state" > "$WORK/token-state"
   echo "token state: $state"
@@ -284,6 +292,7 @@ stage_files() {
     rm -rf "$s"
   fi
   mkdir -p "$s/bin" "$s/in-pod" "$s/workflows"
+  chmod 0700 "$s" || die "could not close $s"
   # The binaries come out of the image (stdout stream of a throwaway container).
   for f in workcell agentgateway; do
     docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
@@ -295,7 +304,17 @@ stage_files() {
   for f in "$HERE"/in-pod/*; do tr -d '\r' < "$f" > "$s/in-pod/$(basename "$f")"; done
   chmod 755 "$s/bin/workcell" "$s/bin/agentgateway" "$s"/in-pod/*
   : > "$s/$STAGE_MARK"
-  chmod -R a+rX "$s"
+  # ADR-0022: agentgateway's generated config is for the gateway uid (1001) alone: directories
+  # 0700, files 0600, owned by 1001:1001 (a bind mount keeps its numeric owner). It is closed first
+  # and the recursive a+rX skips it, so it is never world-readable (the stage dir itself stays
+  # 0700 until then).
+  local ag="$s/gen/agentgateway"
+  [ -d "$ag" ] || die "workcell generate made no gen/agentgateway"
+  chmod 0700 "$s" "$ag" || die "could not close $ag"
+  find "$s" -path "$ag" -prune -o -exec chmod a+rX {} + || die "could not open the stage dir"
+  chown -R 1001:1001 "$ag" \
+    && find "$ag" -type d -exec chmod 0700 {} + && find "$ag" -type f -exec chmod 0600 {} + \
+    || die "could not restrict $ag to uid 1001"
   (cd "$s" && find . -maxdepth 2 | sort | sed -n '1,30p')
 }
 
@@ -303,15 +322,17 @@ run_container() {
   stage "container: docker run $CTR (strict ADR-0012 flags, systempaths=$SYSTEMPATHS)"
   if ctr_exists; then docker rm -f "$CTR" >/dev/null; fi
   strict_flags
-  # tmpfs for the writable dirs: `exec` for the state dir (the binaries are copied there), and the
-  # dirs belong to uid 1000. Nothing of them survives the container.
-  local tm=rw,exec,nosuid,nodev,uid=1000,gid=1000,mode=0755
+  # tmpfs for the writable dirs: `exec` for the state dir (the binaries are copied there). The mount
+  # roots belong to root, mode 0755: in-pod/start.sh (root, no CAP_CHOWN or CAP_FOWNER) opens them
+  # with chmod 1777 so each uid can make its own subdirectory, then tightens them to 0755 again;
+  # root can chmod because it owns them. Nothing of them survives the container.
+  local tm=rw,exec,nosuid,nodev,uid=0,gid=0,mode=0755
   # --init: a reaping PID 1 (the pod has the pause process). Without it the killed processes stay
   # zombies and stop.sh reports them as still running.
   docker run -d --name "$CTR" --init "${STRICT[@]}" \
     -v "$STAGE:/stage:ro" -v "$SECDIR/wce2e:/run/secrets/wce2e:ro" \
     --tmpfs "/var/lib/wce2e/sessions:$tm" --tmpfs "/var/lib/wce2e/db:$tm" \
-    --tmpfs "/var/lib/wce2e/state:$tm" --tmpfs "/work:$tm" \
+    --tmpfs "/var/lib/wce2e/state:$tm" --tmpfs "/var/lib/wce2e/probe:$tm" --tmpfs "/work:$tm" \
     "$IMAGE" >/dev/null || die "docker run failed"
   sleep 1
   ctr_running || { docker logs "$CTR" 2>&1 | tail -n 20; die "container is not running"; }
@@ -422,7 +443,8 @@ probe_variant() {
   local name=$1 mode=$2 t0 out
   t0=$(date +%s)
   strict_flags "$mode"
-  out=$(docker run --rm "${STRICT[@]}" --entrypoint bash "$IMAGE" -c "$PROBE_SCRIPT" 2>&1) \
+  # The probe asks what the harness uid can do, so it runs as 1000 (the later --user wins).
+  out=$(docker run --rm "${STRICT[@]}" --user 1000:1000 --entrypoint bash "$IMAGE" -c "$PROBE_SCRIPT" 2>&1) \
     || { echo "probe container for $name failed to run:"; echo "$out" | tail -n 5; PROBE_RES[$name.a]=no; PROBE_RES[$name.b]=no; PROBE_RES[$name.s]=no; return 0; }
   # A missing line gives an empty value, never a failure of the script.
   get() { { printf '%s\n' "$out" | grep "^$1: " | head -n 1 | sed "s/^$1: //"; } || true; }
@@ -484,7 +506,7 @@ cmd_probe() {
   fi
   # The context line of the first variant holds the facts; derive the userns answer from it.
   local map
-  map=$(docker run --rm "${STRICT[@]}" --entrypoint cat "$IMAGE" /proc/self/uid_map 2>&1 | tr -s ' ' | tr '\n' ';')
+  map=$(docker run --rm "${STRICT[@]}" --user 1000:1000 --entrypoint cat "$IMAGE" /proc/self/uid_map 2>&1 | tr -s ' ' | tr '\n' ';')
   case "$map" in
     " 0 0 4294967295;"|"0 0 4294967295;")
       echo "ANSWER (userns) the container has no user namespace of its own: uid_map is the identity map '$map'; uid 1000 inside is uid 1000 on the host" ;;
@@ -497,7 +519,7 @@ cmd_probe() {
 # cmd_check on purpose: run.sh must not change. Keep the two in step by hand.
 # ---------------------------------------------------------------------------------------------
 
-CHECK_ORDER=(1 2 3 4 5 6)
+CHECK_ORDER=(1 2 3 4 5 6 7)
 declare -A C_STATUS C_TEXT C_NAME
 RESULT_FILE=
 emit() { printf '%s\n' "$*" | redact | tee -a "$RESULT_FILE"; }
@@ -541,6 +563,10 @@ restage_inpod() {
   [ -f "$STAGE/$STAGE_MARK" ] || die "no stage dir at $STAGE; run: container.sh up"
   for f in "$HERE"/in-pod/*; do tr -d '\r' < "$f" > "$STAGE/in-pod/$(basename "$f")"; done
   chmod 755 "$STAGE"/in-pod/*
+  # The workflows too (check 7 uses slow.yaml); a running serve may have loaded its set already.
+  mkdir -p "$STAGE/workflows"
+  for f in "$HERE"/workflows/*.yaml; do tr -d '\r' < "$f" > "$STAGE/workflows/$(basename "$f")"; done
+  chmod -R a+rX "$STAGE/workflows"
 }
 
 cmd_check() {
@@ -562,13 +588,20 @@ cmd_check() {
   C_NAME[4]="real Claude Code step through the engine (hello)"
   C_NAME[5]="opencode 2.x with auth: subscription"
   C_NAME[6]="SESSION_KEY and read-only config dir"
+  C_NAME[7]="uid split: gateway 1001, serve 1002, harness 1000"
   local id=
-  # Run order: 1, 4 (makes the session dir), 2, 3, 6, 5. Shown in the summary as 1..6.
+  # Run order: 1, 4 (makes the session dir), 2, 3, 5, 6, 7. Shown in the summary as 1..7.
   emit ""; emit "== CHECK 1: ${C_NAME[1]}"
   if [ "$tok" = real ]; then PX_TIMEOUT=150 run_inpod 1 - env NODE_NO_WARNINGS=1 node /stage/in-pod/c1_model.js
   else record 1 "NOT RUN" "the token copy holds the placeholder token (token state: ${tok:-unknown})"; fi
   emit ""; emit "== CHECK 4: ${C_NAME[4]}"
-  if [ "$tok" = real ]; then PX_TIMEOUT=330 run_inpod 4 id env NODE_NO_WARNINGS=1 node /stage/in-pod/c4_run.js
+  # ADR-0022 (as run.sh): docker exec is root. c4_run.js reads serve's database, so it runs as the
+  # serve uid (1002, no capability); an old /work/hello.txt belongs to the harness uid (1000) and
+  # /work is sticky, so it is removed as 1000 first.
+  # Group 1003 reads agentgateway's log (as run.sh); serve has no 1003.
+  local as_serve=(setpriv --reuid 1002 --regid 1002 --groups 1000,1003 --inh-caps=-all --)
+  px setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all -- rm -f /work/hello.txt || true
+  if [ "$tok" = real ]; then PX_TIMEOUT=330 run_inpod 4 id "${as_serve[@]}" env NODE_NO_WARNINGS=1 node /stage/in-pod/c4_run.js
   else record 4 "NOT RUN" "the token copy holds the placeholder token (token state: ${tok:-unknown})"; fi
   emit ""; emit "== CHECK 2: ${C_NAME[2]}"
   PX_TIMEOUT=600 run_inpod 2 - bash /stage/in-pod/sandbox.sh probe "$id"
@@ -578,6 +611,10 @@ cmd_check() {
   record 5 "NOT RUN" "container mode has no opencode mode and no OpenAI-compatible model server configured; this host cannot reach the model server check 5 needs, so run it in pod mode with WORKCELL_E2E_MODE=opencode"
   emit ""; emit "== CHECK 6: ${C_NAME[6]}"
   PX_TIMEOUT=60 run_inpod 6 - bash /stage/in-pod/c6_session.sh
+  # Check 7 (as run.sh): a hello run, then a long run whose serve is stopped on purpose (the script
+  # starts it again). Container mode is the claude mode.
+  emit ""; emit "== CHECK 7: ${C_NAME[7]}"
+  PX_TIMEOUT=600 run_inpod 7 - env WCE2E_MODE=claude "WCE2E_C7_G_WORKFLOW=${WCE2E_C7_G_WORKFLOW:-slow}" "WCE2E_C7_G_WAIT_MS=${WCE2E_C7_G_WAIT_MS:-2000}" bash /stage/in-pod/c7_uids.sh
 
   emit ""; emit "== SUMMARY"
   local n fails=0 notrun=0

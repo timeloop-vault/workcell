@@ -4,11 +4,12 @@
 #
 # Usage: run.sh up | check | down | all
 #   up     preflight, build, generate, Secret, stage, pod, start the two processes
-#   check  six live checks in the running pod (token injection, sandbox secrecy, loopback reach,
-#          a real hello run, opencode, SESSION_KEY handling): PASS, FAIL or NOT RUN each, a summary.
+#   check  seven live checks in the running pod (token injection, sandbox secrecy, loopback reach,
+#          a real hello run, opencode, SESSION_KEY handling, the uid split): PASS, FAIL or NOT RUN
+#          each, a summary.
 #          Output is also saved under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL (a result with an unknown status counts as FAIL)
-#            3  no FAIL, but one of checks 1, 2, 3, 4 or 6 is NOT RUN
+#            3  no FAIL, but one of checks 1, 2, 3, 4, 6 or 7 is NOT RUN
 #            0  otherwise (NOT RUN of check 5 does not change the code)
 #          `all` runs `down` even after a failed `check` and exits with the check's code.
 #   down   stop the processes, delete the pod and the Secret, remove the stage dir
@@ -32,13 +33,15 @@
 #   WORKCELL_E2E_CARGO_SEED   existing cargo target dir copied once to seed the build cache
 #                             [$HOME/workcell-linuxcheck/target]
 #   WORKCELL_E2E_OFFLINE      1 builds with `cargo --offline` (needs a warm registry cache) [0]
+#   WORKCELL_E2E_SKIP_BUILD   1 reuses an existing $WORKCELL_E2E_WORK/target/release/workcell
+#                             instead of building again [0]
 #   WORKCELL_E2E_STOP_VM      1 stops the VM at the end of `down` [0]
 #   WORKCELL_E2E_EGRESS_WAIT  seconds `up` waits at the end for the pod to reach the model API
 #                             host (unauthenticated TLS connect from the pod, outside the sandbox;
 #                             any HTTP status counts). 0 skips the wait. At the limit `up` warns
 #                             and goes on [360]
 #
-# opencode mode: WORKCELL_E2E_MODE=opencode runs the same six checks with opencode 2.x as the
+# opencode mode: WORKCELL_E2E_MODE=opencode runs the same seven checks with opencode 2.x as the
 # harness and the gateway provider `openai-compatible`, against a real OpenAI-compatible model
 # server. Extra settings, all required in that mode:
 #   WORKCELL_E2E_MODE      claude (default) or opencode
@@ -281,6 +284,10 @@ preflight() {
 }
 
 build() {
+  if [ "${WORKCELL_E2E_SKIP_BUILD:-0}" = 1 ] && [ -x "$WORK/target/release/workcell" ]; then
+    stage "build: skipped (WORKCELL_E2E_SKIP_BUILD=1), reusing $WORK/target/release/workcell"
+    return 0
+  fi
   stage "build: workcell for Linux (release) from this worktree"
   command -v cargo >/dev/null || die "cargo not found (looked in PATH and ~/.cargo/bin)"
   mkdir -p "$WORK"
@@ -378,9 +385,16 @@ stage_vm() {
       || die "$STAGE exists and has no marker from this script; remove it by hand or set WORKCELL_E2E_STAGE"
     vm sudo rm -rf "$STAGE"
   fi
+  # ADR-0022: agentgateway's generated config is for the gateway uid (1001) alone: directories 0700,
+  # files 0600, owned by 1001:1001 in the VM (a hostPath keeps its numeric owner in the pod).
+  # Everything else stays world-readable. The stage dir is created 0700 (root) and opened only
+  # after the subtree is closed: the recursive a+rX skips the subtree, so it is never world-readable.
+  local ag="$STAGE/gen/agentgateway"
   tar -C "$s" -cf - . \
-    | vm sudo sh -c "mkdir -p '$STAGE' && tar xf - -C '$STAGE' && chmod -R a+rX '$STAGE'" \
-    || die "staging failed"
+    | vm sudo sh -c "mkdir -m 0700 -p '$STAGE' && tar xf - -C '$STAGE' && test -d '$ag' && chmod 0700 '$ag' \
+      && find '$STAGE' -path '$ag' -prune -o -exec chmod a+rX {} + \
+      && chown -R 1001:1001 '$ag' && find '$ag' -type d -exec chmod 0700 {} + && find '$ag' -type f -exec chmod 0600 {} +" \
+    || die "staging failed or could not restrict $ag to uid 1001"
   # sed instead of head: head closing the pipe early would end the pipeline with SIGPIPE.
   { vm ls -R "$STAGE" | tr -d '\r' | sed -n '1,30p'; } || true
 }
@@ -465,6 +479,14 @@ restage_inpod() {
   tar -C "$s" -cf - . \
     | vm sudo sh -c "mkdir -p '$STAGE/in-pod' && tar xf - -C '$STAGE/in-pod' && chmod -R a+rX '$STAGE/in-pod'" \
     || die "could not stage the in-pod scripts"
+  # The workflows too (check 7 uses slow.yaml); a running serve may have loaded its set already.
+  s="$WORK/stage-workflows"
+  rm -rf "$s"
+  mkdir -p "$s"
+  for f in "$HERE"/workflows/*.yaml; do tr -d '\r' < "$f" > "$s/$(basename "$f")"; done
+  tar -C "$s" -cf - . \
+    | vm sudo sh -c "mkdir -p '$STAGE/workflows' && tar xf - -C '$STAGE/workflows' && chmod -R a+rX '$STAGE/workflows'" \
+    || die "could not stage the workflows"
 }
 
 # Nothing leaves `check` unredacted: sk-ant token shapes (the placeholder has none) and 64 hex
@@ -477,7 +499,7 @@ redact() {
   sed "${a[@]}"
 }
 
-CHECK_ORDER=(1 2 3 4 5 6)
+CHECK_ORDER=(1 2 3 4 5 6 7)
 declare -A C_STATUS C_TEXT C_NAME
 RESULT_FILE=
 emit() { printf '%s\n' "$*" | redact | tee -a "$RESULT_FILE"; }
@@ -531,6 +553,7 @@ cmd_check() {
   C_NAME[4]="real Claude Code step through the engine (hello)"
   C_NAME[5]="opencode 2.x with auth: subscription"
   C_NAME[6]="SESSION_KEY and read-only config dir"
+  C_NAME[7]="uid split: gateway 1001, serve 1002, harness 1000"
   if [ "$MODE" = opencode ]; then
     emit "mode: opencode (upstream shown as <upstream>)"
     C_NAME[1]="key injection and a real upstream answer (openai-compatible)"
@@ -539,7 +562,7 @@ cmd_check() {
     C_NAME[5]="opencode 2.x model requests went through agentgateway"
   fi
   local id=
-  # Run order: 1, 4 (makes the session dir), 2, 3, 6, 5. Shown in the summary as 1..6.
+  # Run order: 1, 4 (makes the session dir), 2, 3, 5, 6, 7. Shown in the summary as 1..7.
   emit ""; emit "== CHECK 1: ${C_NAME[1]}"
   if [ "$MODE" = opencode ]; then
     PX_TIMEOUT=200 run_inpod 1 - env NODE_NO_WARNINGS=1 "WCE2E_MODEL=$MODEL" "WCE2E_UPSTREAM=$UPSTREAM" \
@@ -547,9 +570,15 @@ cmd_check() {
   elif [ "$tok" = real ]; then PX_TIMEOUT=150 run_inpod 1 - env NODE_NO_WARNINGS=1 node /stage/in-pod/c1_model.js
   else record 1 "NOT RUN" "the Secret holds the placeholder token (token state: ${tok:-unknown})"; fi
   emit ""; emit "== CHECK 4: ${C_NAME[4]}"
+  # ADR-0022: kubectl exec is root. c4_run.js reads serve's database, so it runs as the serve uid
+  # (1002, no capability); an old /work/hello.txt belongs to the harness uid (1000) and /work is
+  # sticky, so it is removed as 1000 first.
+  # Group 1003 reads agentgateway's log (opencode mode counts request lines in it); serve has no 1003.
+  local as_serve=(setpriv --reuid 1002 --regid 1002 --groups 1000,1003 --inh-caps=-all --)
+  px setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all -- rm -f /work/hello.txt || true
   if [ "$MODE" = opencode ]; then
-    PX_TIMEOUT=330 run_inpod 4 id env NODE_NO_WARNINGS=1 WCE2E_MODE=opencode node /stage/in-pod/c4_run.js
-  elif [ "$tok" = real ]; then PX_TIMEOUT=330 run_inpod 4 id env NODE_NO_WARNINGS=1 node /stage/in-pod/c4_run.js
+    PX_TIMEOUT=330 run_inpod 4 id "${as_serve[@]}" env NODE_NO_WARNINGS=1 WCE2E_MODE=opencode node /stage/in-pod/c4_run.js
+  elif [ "$tok" = real ]; then PX_TIMEOUT=330 run_inpod 4 id "${as_serve[@]}" env NODE_NO_WARNINGS=1 node /stage/in-pod/c4_run.js
   else record 4 "NOT RUN" "the Secret holds the placeholder token (token state: ${tok:-unknown})"; fi
   emit ""; emit "== CHECK 2: ${C_NAME[2]}"
   if [ "$MODE" = opencode ]; then
@@ -572,6 +601,10 @@ cmd_check() {
   fi
   emit ""; emit "== CHECK 6: ${C_NAME[6]}"
   PX_TIMEOUT=60 run_inpod 6 - bash /stage/in-pod/c6_session.sh
+  # Check 7 runs a hello run, then a long run whose serve is stopped on purpose (serve is started
+  # again by the script). Nothing in it is specific to one harness, so both modes run it.
+  emit ""; emit "== CHECK 7: ${C_NAME[7]}"
+  PX_TIMEOUT=600 run_inpod 7 - env "WCE2E_MODE=$MODE" "WCE2E_C7_G_WORKFLOW=${WCE2E_C7_G_WORKFLOW:-slow}" "WCE2E_C7_G_WAIT_MS=${WCE2E_C7_G_WAIT_MS:-2000}" bash /stage/in-pod/c7_uids.sh
 
   emit ""; emit "== SUMMARY"
   local n fails=0 notrun=0

@@ -23,7 +23,9 @@ agents:
       move: deny
       execute: deny
       fetch: deny
-sessions_root: /var/lib/wce2e/sessions
+# ADR-0022: owned by the control-plane uid (start.sh creates it), traversable by the harness uid.
+sessions_root: /var/lib/wce2e/sessions/runs
+harness_user: {uid: 1000, gid: 1000}
 secrets:
   wce2e-model-token:
     file: /run/secrets/wce2e/token

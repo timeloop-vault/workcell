@@ -7,7 +7,7 @@
 set -u
 set +x
 RUN_ID=${1:-}
-F=/var/lib/wce2e/state/c5-evidence-$RUN_ID.txt
+F=/var/lib/wce2e/state/serve/c5-evidence-$RUN_ID.txt
 if [ -z "$RUN_ID" ] || [ ! -f "$F" ]; then
   echo "RESULT NOT RUN check 4 left no evidence file for run '${RUN_ID:-none}'"
   exit 0

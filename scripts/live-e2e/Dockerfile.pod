@@ -35,6 +35,18 @@ RUN (userdel -r node 2>/dev/null || true) \
     && groupadd --gid 1000 spike \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/spike --shell /bin/bash spike
 
+# ADR-0022: the gateway and control-plane uids, so ps and ls show names. No home, no shell.
+RUN groupadd --gid 1001 gateway \
+    && useradd --uid 1001 --gid 1001 --no-create-home --shell /usr/sbin/nologin gateway \
+    && groupadd --gid 1002 serve \
+    && useradd --uid 1002 --gid 1002 --no-create-home --shell /usr/sbin/nologin serve \
+    && for t in setpriv kill find; do \
+         p=$(command -v "$t" 2>/dev/null); \
+         if [ "$t" = kill ]; then [ -x /bin/kill ] || [ -x /usr/bin/kill ] || exit 1; \
+         else [ -n "$p" ] && [ -x "$p" ] && [ -f "$p" ] || exit 1; fi; \
+       done
+
+# The pod overrides this (it starts as root, runAsUser 0); the plain image default stays non-root.
 USER 1000
 WORKDIR /home/spike
 CMD ["sleep", "infinity"]

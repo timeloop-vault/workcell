@@ -1,9 +1,9 @@
 # Live end-to-end bed
 
 This bed runs Workcell for real, once, on one machine. It starts one strict unit, runs
-agentgateway and `workcell serve` in it, and makes six live checks with a real Claude subscription
-token, real Claude Code under srt and the real Anthropic API. It has two modes. They share the
-config, the workflow and the in-container check scripts.
+agentgateway and `workcell serve` in it, and makes seven live checks with a real Claude
+subscription token, real Claude Code under srt and the real Anthropic API. It has two modes
+(pod and container). They share the config, the workflow and the in-container check scripts.
 
 - Pod mode, `run.sh`: one strict pod in a local colima VM with k3s. The script runs on the host
   side (WSL or Linux), not in the pod.
@@ -14,6 +14,27 @@ Use pod mode to test the Kubernetes settings of ADR-0012 (`hostUsers: false`, Po
 container mode to test Workcell as one container on a Docker host, which is what Workcell is meant
 to need. The first run of each mode is recorded below.
 
+Both modes now follow [ADR-0022](../../docs/adr/0022-separate-uids-for-gateway-serve-and-harness.md):
+three uids in the one container (agentgateway 1001, `workcell serve` 1002, every harness 1000).
+The container starts as uid 0 with only the SETUID and SETGID capabilities, and `in-pod/start.sh`
+drops from there. Read the status of each mode before you rely on it:
+
+- Pod mode with the uid split was built and run live on 2026-12-20, and run again after the review
+  fixes. See "Result of the pod run with the uid split on 2026-12-20" and "Re-run after the review
+  fixes". The earlier pod and container results below were made with one uid (1000) for
+  everything. They stay as recorded history.
+- Container mode with the uid split was run twice on 2026-12-20 (claude mode). The image built, the
+  start and the drops worked. In the first run checks 1, 2, 3, 4 and 6 passed and check 7 failed on
+  item E only, because of the acceptance rule for processes that hold capabilities. That rule was
+  corrected. The second run, with the corrected rule, passed checks 1, 2, 3, 4, 6 and 7 (twice, in
+  one container). The `0 1000 1` case the rule was corrected for was not sampled in that run, so
+  it is not observed live. See "Result of the container run with the uid split on 2026-12-20" and
+  "Second run, same day, with the corrected item E rule". The earlier container result below is a
+  single-uid run.
+- The container has no user namespace of its own, so in container mode the start is real host root
+  holding SETUID and SETGID until the scripts drop. That is an accepted risk, recorded in ADR-0022.
+  The run observed that start working.
+
 It exists to answer what the stub-level tests could not: does the secret stay out of the sandbox,
 and does the whole path work with a real upstream. It is a test bed, not a product component.
 
@@ -21,22 +42,25 @@ Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md
 [ADR-0012](../../docs/adr/0012-sandbox-runtime-in-the-pod.md),
 [ADR-0017](../../docs/adr/0017-harness-environment-contract.md),
 [ADR-0018](../../docs/adr/0018-model-proxy-over-one-loopback-port.md),
-[ADR-0019](../../docs/adr/0019-control-plane-rest-api.md) and
-[ADR-0020](../../docs/adr/0020-agentgateway-management-baseline-and-subscription-auth.md).
+[ADR-0019](../../docs/adr/0019-control-plane-rest-api.md),
+[ADR-0020](../../docs/adr/0020-agentgateway-management-baseline-and-subscription-auth.md) and
+[ADR-0022](../../docs/adr/0022-separate-uids-for-gateway-serve-and-harness.md). A picture of the
+uid split is in [the explainer](../../docs/explainers/separate-uids.html).
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
 | `run.sh` | Pod mode driver: `up`, `check`, `down`, `all` |
-| `pod.yaml` | The strict ADR-0012 pod `wce2e`; image and stage dir are set when applied |
-| `container.sh` | Container mode driver: `up`, `probe`, `check`, `down`, `purge`, `all` |
-| `Dockerfile.pod` | Image for pod mode: the spike's recipe without `probe/`, with opencode v2.6.6 |
-| `Dockerfile.container` | Image for container mode: the spike's recipe plus opencode v2.6.6, agentgateway and the `workcell` binary |
-| `config/workcell.yaml` | Input to `workcell generate`: subscription auth, token file reference |
+| `pod.yaml` | The ADR-0012 pod `wce2e` as amended by ADR-0022 (starts as root with SETUID and SETGID); image and stage dir are set when applied |
+| `container.sh` | Container mode driver: `up`, `probe`, `check`, `down`, `purge`, `all`. Edited for the uid split, not run with it |
+| `Dockerfile.pod` | Image for pod mode: the spike's recipe without `probe/`, with opencode v2.6.6, the users `gateway` (1001) and `serve` (1002), and a build-time check that `setpriv`, `kill` and `find` exist |
+| `Dockerfile.container` | Image for container mode: the spike's recipe plus opencode v2.6.6, agentgateway and the `workcell` binary, the same two users and the same tool check. Not built with the split |
+| `config/workcell.yaml` | Input to `workcell generate`: subscription auth, token file reference, `harness_user` 1000:1000 |
 | `config/workcell-opencode.yaml` | Template for opencode mode; `run.sh` renders it into the work dir |
 | `workflows/hello.yaml` | The one-step `hello` workflow used by check 4 |
-| `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check |
+| `workflows/slow.yaml` | A long one-step workflow (a 5000-line reply) that check 7 item G stops `serve` in the middle of |
+| `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check. `c7_uids.sh` and `c7_watch.js` are check 7 |
 
 ## Prerequisites, pod mode
 
@@ -45,7 +69,9 @@ Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md
   k3s v1.35.0+k3s1.
 - The pod image `workcell-e2e-pod:dev`, already in the node's `k8s.io` containerd namespace. It
   holds srt, Claude Code, claude-agent-acp, opencode v2.6.6 (a sha256-pinned release tarball,
-  at `/usr/local/bin/opencode`) and Node. The script does not build it. Build it in the VM from
+  at `/usr/local/bin/opencode`), Node, the users 1000 (`spike`), 1001 (`gateway`) and 1002
+  (`serve`), and util-linux (`setpriv`, `kill`, `find`; the build fails if any is missing). The
+  script does not build it. Build it in the VM from
   the repo root (the command `run.sh` prints when the image is missing):
 
   ```
@@ -57,7 +83,10 @@ Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md
   `probe/`. The spike's own Dockerfile still holds opencode 1.19.6, as the spike's record.
 - The AppArmor profile `workcell-srt` and the seccomp profile `spike-bwrap.json`, both from
   `spikes/sandbox-in-pod`. `up` reloads the AppArmor profile from the repo file and installs the
-  seccomp profile on the node if it is missing.
+  seccomp profile on the node if it is missing. The profile's `capability` rule now includes
+  `setuid setgid`; under the unmodified profile the uid switch fails.
+- The Pod Security level of the pod is now `baseline`, not `restricted` (see "The uid split in pod
+  mode").
 - An agentgateway Linux binary with a `<binary>.sha256` file beside it. `up` refuses a mismatch.
 - A Rust toolchain on the host. `up` builds the `workcell` binary for Linux from this checkout.
 - A `kubectl` stand-in directory that colima needs on `PATH`.
@@ -65,6 +94,12 @@ Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md
   checks that need a real token report NOT RUN.
 
 ## Prerequisites, container mode
+
+Status: the three-uid container mode was run twice on 2026-12-20, with no script fixes needed. It
+works; check 7 failed on item E in the first run because of the rule at the time. The rule was
+corrected, and the second run passed every check that runs in this mode. See "Result of the
+container run with the uid split on 2026-12-20". The container has no user namespace, so its start is host root holding
+SETUID and SETGID until the scripts drop (accepted risk, ADR-0022).
 
 - A Linux Docker host with a rootful Docker daemon, `docker buildx`, AppArmor enabled,
   `apparmor_parser`, and unprivileged user namespaces allowed. The run recorded below used a
@@ -103,12 +138,21 @@ plain path under `/var/tmp` (no `//`, `..`, `./` or trailing slash).
 | `WORKCELL_E2E_IMAGE` | `workcell-e2e-pod:dev` | pod image; written into the manifest by `up` |
 | `WORKCELL_E2E_CARGO_SEED` | `$HOME/workcell-linuxcheck/target` | cargo target dir copied once to seed the build cache |
 | `WORKCELL_E2E_OFFLINE` | `0` | `1` builds with `cargo --offline` (needs a warm registry cache) |
+| `WORKCELL_E2E_SKIP_BUILD` | `0` | `1` reuses an existing `$WORKCELL_E2E_WORK/target/release/workcell` instead of building again. `up` builds anyway if the file is missing |
 | `WORKCELL_E2E_STOP_VM` | `0` | `1` stops the VM at the end of `down` |
 | `WORKCELL_E2E_EGRESS_WAIT` | `360` | seconds `up` waits at its end for the pod to reach the model API host (`api.anthropic.com`, the provider default). `0` skips the wait. At the limit `up` warns and goes on |
 
+Two more variables are test hooks for check 7 item G. `run.sh check` (and `container.sh check`)
+passes them to the in-pod script as they are in the caller's environment:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WCE2E_C7_G_WORKFLOW` | `slow` | the workflow item G starts and then stops `serve` under. Lower-case letters, digits, `_` and `-` only |
+| `WCE2E_C7_G_WAIT_MS` | `2000` | milliseconds item G waits after it sees the harness process, before it stops `serve`. A long wait (for example 10000) with `hello` as the workflow lets the run finish first. Item G then prints NOT RUN and check 7 exits NOT RUN: the negative test of the verdict |
+
 ## opencode mode, pod mode only
 
-`WORKCELL_E2E_MODE=opencode` runs the same six checks with opencode 2.x as the harness and the
+`WORKCELL_E2E_MODE=opencode` runs the same seven checks with opencode 2.x as the harness and the
 gateway provider `openai-compatible`, against a real OpenAI-compatible model server given at run
 time. Workcell supports only opencode 2.x; the pod image ships v2.6.6. The default
 is `claude`, which behaves as described everywhere else in this file. Container mode has no
@@ -178,8 +222,11 @@ side: see the end of the section.
    that is not whitespace (a count, nothing is shown) and has mode 600. It never stores the value
    in a variable or a file.
 3. `up` streams the file over stdin into a Kubernetes Secret (`wce2e-model-token`, key `token`).
-   The pod mounts it read-only at `/run/secrets/wce2e/token`, mode 0440 with fsGroup 1000. That is
-   the path the generated agentgateway config names. The config holds only that reference.
+   The pod mounts it read-only at `/run/secrets/wce2e/token`, mode 0440 with `fsGroup: 1001`. The
+   file shows as `0:1001` (owner root, group 1001), reached through the Secret's `..data` symlink.
+   So the gateway uid 1001 reads it, and so does root (the fsGroup is added to root too), but
+   uids 1000 and 1002 do not: both drops clear or replace the supplementary groups. That is the
+   path the generated agentgateway config names. The config holds only that reference.
 4. `down` deletes the Secret.
 
 If the file is missing, `up` creates the Secret with the fake value
@@ -188,12 +235,14 @@ gets the label `real`. Checks that need a real token read the label and report N
 `placeholder`. This is the placeholder mode. Checks 2, 3 and 6 still run in it, but check 2 then
 has no real token to look for.
 
-Container mode: `up` streams the token file (through `tr`, never a variable) into a copy under a
-root-only directory in the work dir. The copy is owned by uid 1000 with mode 0400, and its
-directory is bind-mounted read-only at `/run/secrets/wce2e`, the same path as in pod mode. The
-token file itself must be mode 600 and owned by root or the invoking user. With no token file the
-copy holds the same fake placeholder and the token state is `placeholder`. `down` removes the
-copy, and so does a failed `up`.
+Container mode (edited, not run with the split): `up` streams the token file (through `tr`, never
+a variable) into a copy under a root-only directory in the work dir (`secret/`, mode 0700, with a
+0755 `wce2e/` directory inside). The copy is owned by `1001:1001` with mode 0400, and `wce2e/` is
+bind-mounted read-only at `/run/secrets/wce2e`, the same path as in pod mode. Only uid 1001 can
+read it: root in the container has no `DAC_OVERRIDE`, and 1000 and 1002 are "other". The token
+file itself must be mode 600 and owned by root or the invoking user. With no token file the copy
+holds the same fake placeholder and the token state is `placeholder`. `down` removes the copy, and
+so does a failed `up`.
 
 All `check` output passes through a redaction filter for `sk-ant-` token shapes and 64-character
 hex strings (the `SESSION_KEY` shape) before it is printed or saved. The `up` output of the
@@ -203,12 +252,13 @@ filter.
 ## Commands, pod mode
 
 - `run.sh up`: preflight (VM, node Ready, AppArmor and seccomp profiles, image, agentgateway
-  checksum), build `workcell`, run `workcell generate`, create the Secret, stage files into the VM,
-  apply the pod, and start agentgateway and `workcell serve` inside it.
-- `run.sh check`: run the six checks in the running pod. Prints PASS, FAIL or NOT RUN for each,
+  checksum), build `workcell`, run `workcell generate`, create the Secret, stage files into the VM
+  (and restrict `gen/agentgateway` to uid 1001), apply the pod, and start agentgateway and
+  `workcell serve` inside it, each under its own uid.
+- `run.sh check`: run the seven checks in the running pod. Prints PASS, FAIL or NOT RUN for each,
   then a summary. Each call into the pod is bounded by a timeout. Exit codes:
   - 1: any check is FAIL. A result line with an unknown status counts as FAIL.
-  - 3: no FAIL, but check 1, 2, 3, 4 or 6 is NOT RUN (for example, the placeholder token). In
+  - 3: no FAIL, but check 1, 2, 3, 4, 6 or 7 is NOT RUN (for example, the placeholder token). In
     opencode mode a NOT RUN of check 5 also gives 3, because check 5 is the point of that mode.
   - 0: otherwise. In claude mode a NOT RUN of check 5 does not change the code.
 - `run.sh down`: stop the processes, delete the pod and the Secret, remove the stage dir (only if
@@ -221,19 +271,71 @@ stops and says so.
 
 `serve` listens on `127.0.0.1:8080` in the pod. agentgateway is started by the script
 (`in-pod/start.sh`), not by `serve`. Starting it from `serve` is still on the roadmap.
+`start.sh serve-only` and `stop.sh serve` start and stop just `serve`; check 7 item G uses them.
+`stop.sh` signals each process through a `setpriv` drop to that process's own uid (root cannot
+signal another uid) and refuses a pid that does not belong to the expected uid.
+
+## The uid split in pod mode
+
+`pod.yaml` starts the container as `runAsUser: 0`, `runAsGroup: 0` in the pod's user namespace
+(`hostUsers: false`, so root is an unprivileged uid on the node), with capabilities `drop: [ALL]`
+and `add: [SETUID, SETGID]`, `allowPrivilegeEscalation: false`, and `fsGroup: 1001`. The pod no
+longer meets Pod Security `restricted` (which allows no added capability but NET_BIND_SERVICE). It
+needs `baseline`. `in-pod/start.sh` then starts each long-running process under its own uid with
+util-linux `setpriv`:
+
+| Process | uid:gid | How |
+| --- | --- | --- |
+| agentgateway | 1001:1001 | `--clear-groups --inh-caps=-all`: no capability set is left except the bounding set |
+| `workcell serve` | 1002:1002, plus group 1000 | `--groups 1000`, with SETUID and SETGID kept as inheritable and ambient, so the engine can start each harness as 1000 |
+| every harness and its srt sandbox | 1000:1000 | started by the engine: `setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all --ambient-caps=-all -- srt ...` (`harness_user` in `config/workcell.yaml`) |
+
+Files, as `start.sh`, `pod.yaml` and `run.sh` set them up:
+
+| Path | Owner and mode | Why |
+| --- | --- | --- |
+| `/run/secrets/wce2e/token` | `0:1001`, 0440 | readable by the gateway uid (and root), not by 1000 or 1002 |
+| `/stage/gen/agentgateway/` (staged by `up`) | `1001:1001`, directories 0700, files 0600 | agentgateway's config is for the gateway uid alone |
+| `state/gw` | 1001:1001, 0700 | agentgateway's working directory |
+| `state/logs/` | `1001:1003`, 0750 | agentgateway's log directory. gid 1003 is held by the gateway uid and by the check 4 driver (`as_serve` in `run.sh` and `container.sh` adds it to uid 1002), so that opencode mode can count request lines. `serve` itself, the harness and everyone else have no 1003 |
+| `state/logs/agentgateway.log` | `1001:1003`, 0640 | created by the gateway uid itself, never world-readable |
+| `state/serve/workcell.log` | `1002:1002`, 0600 | `serve`'s log, created by the serve uid |
+| `state/serve` | 1002:1002, 0755 | serve-side evidence of the checks (see Limits) |
+| `db/serve` | 1002:1002, 0700 | the event-log database: the serve uid alone |
+| `sessions/runs` | 1002:1002, 0711 | `sessions_root`: execute-only for others, so the harness uid can reach its own session directory and nothing else |
+| `probe`, `/work` | root, 1777 (sticky, world-writable) | scratch directories of the checks and the working directory of the steps |
+
+The mounted `emptyDir` roots belong to root and root has no CAP_CHOWN. So each per-uid directory is
+made by its owner: `start.sh` opens the mount roots (1777), runs `mkdir`, `chgrp` and `chmod` as
+the owning uid through `setpriv`, then tightens the roots to 0755 (root owns them, so it can
+chmod).
+
+The staging step never leaves `gen/agentgateway` world-readable: the stage directory is created
+0700, the gateway directory is closed (0700, owner 1001) first, and only then is the rest opened.
+
+The srt sandbox, the token `deny_read` and the model-proxy path are as before. File ownership is
+now a second layer under srt for the token and agentgateway's config.
 
 ## Commands, container mode
 
+These describe what `container.sh` does now. The three-uid version was run twice, on 2026-12-20.
+
 - `container.sh up`: preflight, load the AppArmor profile, build the image, run `workcell
-  generate` in a throwaway container, stage `/stage` (binaries copied out of the image), prepare
-  the token copy, start the container, start agentgateway and `workcell serve` in it, and wait
-  for egress.
+  generate` in a throwaway container (as 1000:1000), stage `/stage` (binaries copied out of the
+  image, `gen/agentgateway` set to `1001:1001` with modes 0700 and 0600), prepare the token copy,
+  start the container, start agentgateway and `workcell serve` in it with `in-pod/start.sh`, and
+  wait for egress.
 - `container.sh probe`: answers the two sandbox questions below, with and without
   `systempaths=unconfined`. It runs short-lived containers of the same image under the same
   strict flags and prints `PROBE <variant>/<question>: yes|no - <evidence>` lines, then `ANSWER`
   lines. It needs `up` to have built the image and loaded the profile.
-- `container.sh check`: the six checks in the running container. Same output and exit codes as
-  `run.sh check`. Results are saved under `$WORKCELL_E2E_WORK/results/`.
+- `container.sh check`: the seven checks in the running container, in the same order as
+  `run.sh check` (see "The seven checks"; its summary order, `CHECK_ORDER`, is 1 to 7). It
+  copies the in-container scripts and the workflows (check 7 uses
+  `slow.yaml`) into the stage dir first (`restage_inpod`), runs check 4 as uid 1002, and runs
+  check 7 last with `c7_uids.sh` in claude mode (`WCE2E_MODE=claude`). Check 5 stays NOT RUN.
+  Same output and exit codes as `run.sh check` otherwise. Results are saved under
+  `$WORKCELL_E2E_WORK/results/`.
 - `container.sh down`: stop the processes, remove the container, the token copy and the stage
   dir, and unload the AppArmor profile if `up` loaded it. A failing step warns, the rest still
   runs, and the exit code is 1.
@@ -252,24 +354,43 @@ stops and says so.
 
 | `docker run` flag | Pod setting it replaces | Note |
 | --- | --- | --- |
-| `--user 1000:1000` | `runAsUser`, `runAsGroup`, `runAsNonRoot` | |
+| `--user 0:0` | `runAsUser: 0`, `runAsGroup: 0` | ADR-0022: the start is root and `start.sh` drops. The `probe` containers add `--user 1000:1000` after it, because they ask what the harness uid can do |
 | `--cap-drop ALL` | `capabilities.drop: [ALL]` | |
+| `--cap-add SETUID --cap-add SETGID` | `capabilities.add: [SETUID, SETGID]` | the only capabilities; without a user namespace this is real host root with these two until the drop |
 | `--security-opt no-new-privileges` | `allowPrivilegeEscalation: false` | |
 | `--security-opt apparmor=workcell-srt` | `appArmorProfile` Localhost `workcell-srt` | profile unchanged |
 | `--security-opt seccomp=<spike-bwrap.json>` | `seccompProfile` Localhost | profile unchanged |
 | `--add-host model-proxy.workcell.internal:127.0.0.1` | `hostAliases` | |
 | `-v <stage>:/stage:ro` | read-only `hostPath` volume | |
-| `-v <token dir>:/run/secrets/wce2e:ro` | Secret volume | copy owned by uid 1000, mode 0400, no `fsGroup` |
-| `--tmpfs` on the sessions, db, state and `/work` dirs | `emptyDir` volumes | `exec`, owned by uid 1000 |
+| `-v <token dir>:/run/secrets/wce2e:ro` | Secret volume | copy owned `1001:1001`, mode 0400, no `fsGroup` |
+| `--tmpfs` on the sessions, db, state, probe and `/work` dirs | `emptyDir` volumes | `exec`, owned by root (`uid=0,gid=0`), mode 0755; `start.sh` opens them to 1777, creates the per-uid subdirectories, then tightens them again |
 | `--security-opt systempaths=unconfined` | `procMount: Unmasked` | srt runs only with it, see below |
-| none | `hostUsers: false` | not replaced: the container has no user namespace of its own |
+| none | `hostUsers: false` | not replaced: the container has no user namespace of its own, so uid 0 is host root (SETUID and SETGID only) until the drop. Accepted risk, ADR-0022 |
 | `--init` | the pod's pause process as PID 1 | needed to reap zombies; not a pod setting |
 | default bridge network, no published ports | pod network | |
 
-## The six checks
+## The seven checks
 
-Results are saved to `$WORKCELL_E2E_WORK/results/check-<timestamp>.txt`. The run order is 1, 4, 2,
-3, 6, 5, because check 4 creates the session directory that checks 2 and 3 reuse.
+Results are saved to `$WORKCELL_E2E_WORK/results/check-<timestamp>.txt`. The run order, as in
+`run.sh` and `container.sh`, is 1, 4, 2, 3, 5, 6, 7, because check 4 creates the session directory
+that checks 2 and 3 reuse. The summary lists them as 1 to 7. (A comment in each script still says
+"1, 4, 2, 3, 6, 5"; the code order is the one given here.) Both drivers include check 7. Both
+drivers have been run with the split; container mode failed check 7 item E once, before the rule
+was corrected, and passed it in a second run with the corrected rule.
+`kubectl exec` is root, and root has no capability to read across uids, so each check runs its
+parts as the uid it tests (ADR-0022):
+
+- Check 1 runs as root. It does not read the token; it sends requests.
+- Check 4 (`c4_run.js`) runs as uid 1002 with group 1000 and no capability, because it reads
+  `serve`'s database. An old `/work/hello.txt` is removed first as uid 1000 (`/work` is sticky).
+- Checks 2 and 3 run srt as uid 1000 through the engine's own drop, with the engine's
+  `srt-settings.json`. The check 2 control outside srt runs as uid 1001, the one uid that can read
+  the token (a control that cannot read it would prove nothing). The check 3 control runs as 1000.
+- Check 6 runs as root for the mount checks, and reads agentgateway's `/proc/<pid>/environ` and
+  its cwd as uid 1001, which owns the process. Its file searches (for `config.session.key` and for
+  the key value) run as uid 1001 and again as uid 1002 (which can enter `db/serve`). It prints how
+  many directories each uid could not enter, and lists the directories neither could enter.
+- Check 7 runs as root and drops to 1000, 1001 and 1002 for each probe.
 
 1. Token injection and a real upstream answer. A request through the model proxy carries only the
    placeholder credential. PASS needs both: the proxied request gets HTTP 200 with a reply, and
@@ -312,26 +433,142 @@ Results are saved to `$WORKCELL_E2E_WORK/results/check-<timestamp>.txt`. The run
    process's working dir; and the key value is in no file under the state dir. That no such file
    was written is a fact of this run. That agentgateway writes one when `SESSION_KEY` is absent is
    taken from the ADR-0020 text and is not re-tested here.
+7. The uid split (`in-pod/c7_uids.sh`, with `c7_watch.js` for E, F, G and H). Both drivers
+   include it (container mode runs it in claude mode); only pod mode has ever run it. One line
+   per item, items A to H. The items run in this order: A, B, C, then a watched `hello` run (E, F, H), then
+   D, then G. Verdict rules, in order: any item that failed gives FAIL; else a failed control
+   gives NOT RUN; else an item that did not run (G, when it had nothing to stop) gives NOT RUN,
+   exit code 3, never PASS; else PASS. After G the script also checks that `serve` answers again
+   on `127.0.0.1:8080`, and a failure there is a FAIL. E, F and H that could not observe
+   anything are failures, not NOT RUN.
+   - A, controls, one for every probe B makes: uid 1001 reads the token, the gateway config,
+     lists its directory, reads agentgateway's environ and its log; uid 1002 reads its own log,
+     reads and writes the database, lists its directory, writes `state/serve` and creates and
+     removes a file in it. If any is "no", B proves nothing and the item is a failed control.
+   - B, uid 1000 outside srt: the token, the gateway config, its directory listing,
+     agentgateway's environ, both logs (and agentgateway's log directory), the database (and its
+     directory) are unreadable, and the database and `state/serve` are not writable (a file
+     cannot be created in `state/serve`).
+   - C, uid 1000 has all of CapInh, CapPrm, CapEff and CapAmb at zero. The uid switch and the
+     group switches are tested separately: `setpriv --reuid`, `--regid --keep-groups` and
+     `--groups` to 1001, 1002 and 0 each fail. Root makes each of the nine switches first (a root
+     control for every one), so a refusal is the absence of the capability, not a mistake in the
+     command.
+   - D, uid 1000 inside srt with the engine's own `srt-settings.json` (copied while the run was
+     live): the token, the gateway config and its directory are unreadable, and a `/stage` file is
+     readable (the control that srt ran). If the engine's file was not captured, the settings are
+     rebuilt from `engine.json` by `mksettings.js` and the line says so.
+   - E, a real `hello` run, sampled in `/proc` all along. It requires that a real harness process
+     (`claude` or `opencode`, by mode) and a `bwrap` process were seen and that the run
+     completed; otherwise it is NOT OBSERVED, retried up to three times, then a failure. Every
+     process of the run (found by the session directory in its command line, and everything below
+     it) must have uid and gid 1000 in the real, effective, saved and fs ids. CapInh, CapPrm,
+     CapEff and CapAmb must be zero. Short-lived children of `serve` (its `setpriv`, `find` and
+     `kill` helpers) are ignored; no other uid 1001 process than agentgateway and no other uid
+     1002 process than `workcell serve` may exist. A process with non-zero capabilities passes
+     only if both its `uid_map` and its `gid_map` are a single line whose outer id (second field)
+     is 1000 and whose length (third field) is 1. Such a namespace owns only the harness uid, so
+     a process in it cannot act as any other uid of the container. The first field does not
+     matter: `1000 1000 1` (srt's `apply-seccomp` helpers) and `0 1000 1` (bwrap's intermediate
+     namespace) both pass. The identity map, a longer length, another outer id, a two-line map
+     and an empty map fail. Each such process is printed. Setting `C7_WATCH_SELFTEST` in the
+     environment of `in-pod/c7_watch.js` prints a table of seven sample maps with accept or
+     reject, and exits.
+   - F, session cleanup: while the run is live, uid 1002 lists the session directory (as `find`
+     does). The directory must have been seen with entries, the run must have completed, and the
+     directory must be gone afterwards, which shows the engine's cleanup through the drop works.
+     The item also counts the directories owned by 1000 without group rwx (which 1002 could not
+     have removed itself) and lists the paths 1002 got "permission denied" on.
+   - G, forced stop: a `slow` run is started. G requires a running harness just before the stop
+     (run state `running` and a uid-1000 harness process of the run); otherwise it is NOT RUN
+     and `serve` is left alone. Then `serve` is stopped (`stop.sh serve`, SIGTERM), and every
+     uid-1000 process of the run must be gone within 25 s. The time printed is measured from just
+     before `stop.sh serve` is called, so it includes that call ("after the stop began"). G then
+     removes a leftover session directory by hand and starts `serve` again
+     (`start.sh serve-only`).
+   - H, inherited file descriptors: while the harness runs, the file descriptors of the srt
+     process that `serve` started are listed as uid 1000 (root cannot read them), over several
+     samples. Anything above fd 2 that points at `serve`'s database, a log, `state/`, `db/` or
+     `serve`'s listening socket (matched by inode) is a FAIL. Every other fd must be a pipe, a
+     socket or anonymous inode, a file under the session directory, or a device such as
+     `/dev/null`. The harness process inside bwrap's namespace cannot be listed from outside, so
+     only the srt process is judged; the harness's own fd tables are not.
+   Items E and H need a run of about four seconds; a much faster run would not be observed, and
+   the check would fail after three attempts.
 
 ## Limits
 
-These are the limits of pod mode. The limits of container mode are in its result section.
+These are the limits of pod mode. The limits of container mode are in its result section and the
+list below.
 
-- One pod, one run of each check, on one machine, amd64 only.
-- Inside the pod, agentgateway, `serve` and the harness share uid 1000. The token file is kept from
-  the harness by srt's `deny_read` and namespaces, not by file ownership.
+- One pod, one run of each check, on one machine, amd64 only. The uid split was run in both
+  modes in the pod. Container mode was run twice, in claude mode only, on one host and kernel.
+- Pod mode: agentgateway (1001), `serve` (1002) and the harness (1000) have separate uids, and the
+  token and agentgateway's config are kept from the harness by file ownership as well as by srt's
+  `deny_read` and namespaces. The earlier result sections below describe the single-uid runs.
+- `serve` holds SETUID and SETGID for its whole life, so a compromised `serve` could become the
+  gateway uid and read the token. This is the residual of ADR-0022. The harness cannot: all its
+  capability sets are empty, though its bounding set still holds both (clearing it needs
+  CAP_SETPCAP).
+- `state/serve` stays 0755 because the bed's checks 2 and 3 read the captured srt settings there
+  as the harness uid. It is not writable by uid 1000. This is a bed detail, not a product rule.
+- `/work` and the probe scratch directory are sticky and world-writable (1777) in the bed.
+- A run killed by stopping `serve` leaves its session directory behind. Nothing removes it while
+  `serve` is down, and whether `serve` cleans it up on restart was not checked (check 7 removes it
+  by hand). Clean-up of failed sessions is already an open item in
+  [the roadmap](../../docs/roadmap.md).
+- If `setpriv`, `kill` or `find` is missing or fails, the stop path reports it: after KILL the
+  engine waits a bounded time, and a harness still alive fails the step with `HarnessStuck`
+  (it says whether the signal could not be delivered or the harness did not die). The stuck
+  harness is left running and unreaped, and the engine does not retry. On the cleanup path a
+  failed `find` is still visible only through the final directory-removal error. The bed images
+  check at build time that each of the three is an executable file.
+- Unit tests now produce a stuck harness in both variants, through test-only seams: the signal
+  is not delivered (a failing kill helper), and the signal is delivered but the harness does not
+  die. They assert the bounded stop and a single TERM and a single KILL
+  (`a_harness_that_survives_a_failing_kill_helper_is_reported_stuck_and_bounded`,
+  `a_harness_that_survives_a_delivered_kill_is_reported_stuck_without_a_failed_signal`). Still
+  untested: the few executor lines that turn a stuck exit into the failed step (that function
+  spawns its own process and has no hook), a stuck harness with really different uids (the unit
+  tests share one uid and use a stub helper), and the `ForeignOwner` refusal on a real
+  foreign-owned entry (it needs root to set up). The symlink refusals are tested on the
+  handle-based functions directly. The bed has no harness that ignores both end-of-input and
+  TERM.
+- One harness uid and gid serve every run and agent. A harness process of one run, outside srt,
+  can read and write another run's `home` and `tmp`. File ownership separates the harness from
+  the gateway and the control plane, not runs from each other. Not a regression (there was one
+  uid before). A uid per run is a possible later step.
+- `serve`'s REST API listens on loopback without authentication, so a harness-uid process outside
+  srt can still call it (API auth is on [the roadmap](../../docs/roadmap.md)). Inside srt the
+  port is blocked (check 3). The uid split protects `serve`'s files (database, event log,
+  `state/`), its process (signals, ptrace, memory) and its environment.
+- A harness can make its own next step fail by replacing an engine-placed directory or file in
+  its `home` with one it owns. The engine refuses (`ForeignOwner`) and does not repair it. This
+  is an availability effect, limited to that run.
+- Check 7 items E and H need a run of about four seconds. A much faster run would not be observed.
+- Item H lists the srt process's file descriptors only. The harness inside bwrap's namespace
+  cannot be listed from outside.
+- A real uid switch is not covered by unit tests (it needs the capabilities). This live run
+  covers it.
+- Container mode with the split: at the time of this result, not run. It was run later; see the
+  status near the top.
 - Pod egress is not restricted. agentgateway reached the API directly. Edge egress is not built.
 - The probe in checks 2 and 3 runs in an environment that approximates the engine's (HOME, TMPDIR,
   base URL, placeholder). It is not the harness process itself.
 - The engine removes the session directory when a run ends
   (`crates/workcell-engine/src/acp/executor.rs`). The script copies `srt-settings.json` during the
   run and confirms it equals what it reproduces from `engine.json`.
-- `SESSION_KEY` is visible in agentgateway's `/proc/<pid>/environ` to other processes of the same
-  uid outside the sandbox. The sandbox cannot see that process.
+- In pod mode with the split, `SESSION_KEY` in agentgateway's `/proc/<pid>/environ` is readable
+  only by uid 1001. Check 7 items A and B test 1001 and 1000; 1002 and root were measured in the
+  scratch pod (see ADR-0022), and `c6_session.sh` reads it as 1001 for that reason. In the earlier
+  single-uid runs it was visible to other processes of uid 1000 outside the sandbox. In container
+  mode with the split, check 7 items A and B gave the same result for 1001 and 1000 in both runs.
 - Not checked: arm64. opencode was checked once, in opencode mode, in pod mode only (see its result
   section). `shellcheck` was not available for the scripts.
-- Pod mode was run only on a k3s pod. Container mode was run only on a Docker host, once. Neither
-  mode ran on SELinux hosts.
+- Pod mode was run only on a k3s pod. Container mode was run only on a Docker host. The earlier
+  result there is a single-uid run; the uid-split runs are recorded above. Neither mode ran on SELinux hosts.
+- The container has no user namespace, so in container mode the start is host root holding SETUID
+  and SETGID until the scripts drop. Accepted risk, recorded in ADR-0022.
 
 ## Pod egress after a VM start
 
@@ -380,6 +617,11 @@ agentgateway in the product (`serve`, roadmap "Next") must own both `SESSION_KEY
 config dir.
 
 ## Result of the container run on 2026-12-20
+
+Note: this run was made before the uid split, with the single-uid flags (`--user 1000:1000`, no
+added capability, a token copy owned by 1000). The flag table above now shows the split version,
+which was run later the same day (see "Result of the container run with the uid split on
+2026-12-20"). The text below stays as recorded.
 
 Where the facts below come from, in three classes:
 
@@ -557,3 +799,244 @@ Image check: `opencode --version` prints `opencode v2.6.6` in both `workcell-e2e
 
 Container mode was not run live. Its check 5 stays NOT RUN (no opencode mode or model server
 there).
+
+## Result of the pod run with the uid split on 2026-12-20
+
+This and the next section are the first version of the bed, before the review fixes. They stay as
+history. The final result is in "Re-run after the review fixes, 2026-12-20" at the end.
+
+Test bed: pod mode in claude mode, on the colima VM `workcell-apparmor` (k3s v1.35.0+k3s1, kernel
+6.8.0-117, util-linux `setpriv` 2.38.1, srt 0.0.83). The other tools are as in the earlier pod
+result. amd64, one machine. The pod is the one in `pod.yaml` as described in "The uid split in pod
+mode": it starts as root in the pod user namespace with SETUID and SETGID, and `start.sh` runs
+agentgateway as 1001, `workcell serve` as 1002 and the harness (through the engine) as 1000. The
+AppArmor profile is the repo file with `setuid setgid` added. Under the unmodified profile the uid
+switch fails (found in a scratch pod, see ADR-0022).
+
+Runs: two full `run.sh all` cycles. In both, checks 1, 2, 3, 4, 6 and 7 PASS, check 5 is NOT RUN
+(it needs opencode mode), `failures: 0`, exit code 0. Two earlier `check` runs in the same pod gave
+the same check 7 result, after one change to item E (below).
+
+| Fact | Observed |
+| --- | --- |
+| Process list during a run | agentgateway uid and gid 1001. `workcell serve` uid and gid 1002. The harness's srt (`node .../srt --settings <session>/srt-settings.json -- env TMPDIR=...`), socat, sh, bwrap, bash and claude all uid and gid 1000: real, effective, saved and fs ids. 20 processes of the run in one sample |
+| Capabilities, agentgateway | CapInh, CapPrm, CapEff, CapAmb 0; CapBnd 0xc0 |
+| Capabilities, `serve` | all five sets 0xc0 |
+| Capabilities, harness-uid processes | CapInh, CapPrm, CapEff, CapAmb 0 |
+| Exception | Two `apply-seccomp` processes (srt's helper) show full CapPrm and CapEff. They sit in a nested user namespace made by bwrap (uid_map `1000 1000 1`, against the pod's `0 <n> 65536`), so those capabilities are over that namespace only, not over the pod |
+| Token file | `0:1001`, mode 0440 (through the Secret's `..data` symlink) |
+| Staged agentgateway config | `1001:1001`, mode 0600, in a 0700 directory |
+
+Check 7, item by item:
+
+| Item | Result | Evidence |
+| --- | --- | --- |
+| A, controls | PASS | uid 1001 reads the token, the gateway config and agentgateway's environ. uid 1002 reads and writes the database |
+| B, uid 1000 outside srt | PASS | Cannot read the token, the gateway config or its directory listing, agentgateway's environ or the database. Cannot write the database or `state/serve` |
+| C, capabilities | PASS | uid 1000 has no capabilities and cannot `setpriv` to 1001, 1002 or 0 |
+| D, uid 1000 inside srt | PASS | With the engine's own settings file, the token and the config are unreadable. A `/stage` file is readable, as the control |
+| E, the harness of a real run | PASS | All processes of the run uid and gid 1000, no capability over the pod. The `apply-seccomp` exception above. E accepts non-zero capabilities only for a process whose `uid_map` differs from the pod's, and prints it. The first version of E failed on those two processes, which is why E was changed |
+| F, cleanup | PASS | During a run the session directory held seven or eight directories owned by uid 1000 that uid 1002 could not have removed (for example modes 2700, 700 and 2755). uid 1002 got "permission denied" listing three of them. After the run the run directory was gone, so the engine's cleanup through the drop works |
+| G, forced stop | PASS | `serve` was stopped with SIGTERM during a `slow` run. All 18 uid-1000 processes of the run were gone at the first poll, 1.0 s after the stop began (timed from just before `stop.sh serve` was called). `serve` was then restarted |
+
+What this shows: in the pod, a process of uid 1000 outside srt cannot read the token, the gateway
+config, agentgateway's environment or `serve`'s database, and cannot become another uid. Stopping
+`serve` leaves no harness process behind. The engine's start, stop and cleanup helpers work
+through a real `setpriv` drop with the two capabilities.
+
+## Result of the opencode-mode pod run with the uid split on 2026-12-20
+
+Pod mode, opencode mode, one cycle (`up`, `check`, `down`) on the same VM: opencode v2.6.6, k3s
+v1.35.0+k3s1. All seven checks PASS, including check 5 (three chat-completions lines in the
+agentgateway log during the run). Summary `failures: 0, not run: 0`, exit code 0.
+
+| Check | Observed |
+| --- | --- |
+| 1 | A placeholder-only request through the proxy got 200 with a chat reply. Direct to the upstream it got 401 with no key and 401 with the placeholder |
+| 4 | opencode wrote `hello.txt`. The run completed with the 8 expected events in order, and took 3.8 s |
+| 7 | uids: gateway 1001, serve 1002, harness 1000. 20 harness processes, all uid and gid 1000 with CapPrm, CapEff and CapAmb zero, apart from the two `apply-seccomp` processes in the nested user namespace. `setpriv --reuid` to 1001, 1002 and 0 each failed. 14 entries in the session directory could not have been removed by uid 1002 alone, and the run directory was gone after the run. After `stop.sh serve`, all 18 uid-1000 processes of the run were gone 1.0 s after the stop began |
+
+Limits of this run: one cycle. The agentgateway and srt versions were not printed by that run.
+
+Not verified:
+
+- Container mode with the split: not run at the time of this result. It was run later; see the
+  last section.
+- That `serve` removes the session directory of a run killed by stopping it (the run's directory
+  was left behind and removed by hand).
+- Which of the two capabilities alone would suffice.
+- Another host, kernel, k3s version, arm64, SELinux. Both modes ran in the pod, on one machine,
+  amd64. Container mode was not run.
+
+## Re-run after the review fixes, 2026-12-20
+
+A review of the first version of the uid split found gaps in the engine (a stop that could fail
+without a trace, group and mode changes made through a path a harness could swap for a symlink)
+and in check 7 (controls missing for some probes, an item that could pass without running, no
+look at inherited file descriptors). The engine and the bed were fixed, and the bed was run
+again. This section is the result of the final code and scripts. It replaces the two sections
+above where they differ.
+
+Test bed: pod mode, the colima VM `workcell-apparmor`, 2026-12-20. A fresh build of the binary
+from the working tree for the claude-mode cycle, reused (`WORKCELL_E2E_SKIP_BUILD`) for the
+opencode-mode cycle. k3s v1.35.0+k3s1, kernel 6.8.0-117-generic, util-linux `setpriv` 2.38.1, srt
+0.0.83, agentgateway 1.8.1, Claude Code 2.1.353, opencode v2.6.6. One cycle per mode, one machine,
+amd64.
+
+| Run | Result |
+| --- | --- |
+| Claude mode | Checks 1, 2, 3, 4, 6 and 7 PASS. Check 5 NOT RUN (opencode only). `failures: 0`, exit code 0 |
+| Opencode mode | All seven checks PASS. `failures: 0`, `not run: 0`, exit code 0. Check 4: the hello run completed, with 3 chat-completions lines in agentgateway's log |
+
+Check 7, items A to H:
+
+| Item | Claude mode | Opencode mode |
+| --- | --- | --- |
+| A to D | PASS | PASS |
+| E, a real run | PASS. 19 processes, all uid and gid 1000. Capability holders: two `apply-seccomp` processes with uid_map `1000 1000 1`, accepted. The pod's uid_map is `0 <n> 65536` | PASS. 18 processes, all uid and gid 1000. Two `apply-seccomp` with uid_map `1000 1000 1`, accepted |
+| F, cleanup | PASS. 21 entries seen during the run, 8 not removable by uid 1002 alone. The run directory was gone afterwards | PASS. 29 entries, 14 not removable by uid 1002 alone. The directory was gone |
+| G, forced stop | PASS. 18 processes watched. The last uid-1000 process was gone 1.0 s after the stop began. `serve` was restarted and answered | PASS. 18 processes. Gone 1.0 s after the stop began |
+| H, inherited fds | PASS. 27 fd targets over 6 samples. None at the database, the logs or `state/` | PASS. 25 fd targets over 6 samples. None at the database, the logs or `state/` |
+
+The time in G is measured from just before `stop.sh serve` is called, so it includes that call.
+
+Process and file evidence, from the claude-mode pod:
+
+| Fact | Observed |
+| --- | --- |
+| agentgateway | uid and gid 1001. CapInh, CapPrm, CapEff and CapAmb 0, CapBnd 0xc0 |
+| `workcell serve` | uid and gid 1002. All five capability sets 0xc0 |
+| Token file | `0:1001`, mode 440 |
+| Staged gateway config | `1001:1001`, mode 600, in a directory `1001:1001`, mode 700 |
+| agentgateway log | `1001:1003`, mode 640, in a directory `1001:1003`, mode 750 |
+| `serve` log | `1002:1002`, mode 600 |
+| `serve` database directory | `1002:1002`, mode 700 |
+| Sessions root | `1002:1002`, mode 711 |
+
+Other runs the same day:
+
+- Before the final run, check 7 passed 3 of 3 runs with the final scripts in claude mode. A
+  negative test pointed item G at a run that had already finished (`WCE2E_C7_G_WORKFLOW=hello`
+  with a long `WCE2E_C7_G_WAIT_MS`). It printed G NOT RUN and the check exited 3, as the verdict
+  rules require.
+- Unit tests: the Linux engine library suite passed, 188 passed and 0 failed, in each of three
+  runs.
+
+Not reproduced by any test: the `HarnessStuck` error itself, and the `ForeignOwner` refusal on a
+real foreign-owned entry (see Limits).
+
+Not verified:
+
+- Container mode with the split: not run at the time of this result. It was run later; see the
+  next section.
+- That `serve` removes the session directory of a run killed by stopping it (check 7 removes it
+  by hand).
+- Another host, kernel, k3s version, arm64, SELinux. One cycle per mode, one machine, amd64.
+
+## Result of the container run with the uid split on 2026-12-20
+
+Test bed: one plain Docker host of the kind under "Prerequisites, container mode": Debian 13,
+kernel 6.12.118, rootful Docker 29.9.2 with buildx v0.38.1, AppArmor enabled, no user namespace
+for the container. The image was built from `Dockerfile.container`: Debian 12 base, srt 0.0.83,
+agentgateway 1.8.1, Claude Code 2.1.353, opencode 2.6.6, bubblewrap 0.8.0, util-linux 2.38.1 and
+Node 22. The token was a real subscription token, used in place. The source was the working tree
+of this change before it was committed. One attempt: `up`, `probe`, `check`, `purge`. No script
+fixes were needed.
+
+Probe, the same answers as the earlier single-uid container run:
+
+| Question | Answer |
+| --- | --- |
+| (a) Does bubblewrap get a user namespace of its own? | Yes, with Docker's masked paths and with `systempaths=unconfined` |
+| (b) Can bubblewrap mount a fresh `/proc`? | No with masked paths. Yes with `systempaths=unconfined`. srt ran only with it. The container's `uid_map` is the identity map `0 0 4294967295` |
+
+Checks: 1, 2, 3, 4 and 6 PASS. Check 5 NOT RUN (always, in container mode). Check 7 FAIL, on
+item E only. Failures: 1. Exit code 1.
+
+Check 7, per item:
+
+| Item | Result |
+| --- | --- |
+| A, B, C | PASS. uid 1000 has all capability sets at zero. The uid and group switches to 1001, 1002 and 0 all fail |
+| D | PASS |
+| E | FAIL. All harness-run processes were uid and gid 1000. One `bwrap` process held full CapPrm and CapEff with uid_map `0 1000 1`. The rule at the time accepted only the exact map `1000 1000 1`, which the two `apply-seccomp` helpers had |
+| F | PASS. 21 entries seen, 8 not removable by uid 1002 alone. The run directory was gone afterwards |
+| G | PASS. 18 uid-1000 processes were gone 1.0 s after the stop began |
+| H | PASS. 27 fd targets, none at `serve`'s database, logs, state or listening socket |
+
+Why this was the rule's fault, and what changed. `0 1000 1` is bwrap's intermediate user
+namespace. It maps its uid 0 to the harness uid and nothing else. Read from outside, a namespace
+that owns only the harness uid shows a single-line map whose second field is the harness uid and
+whose length is 1. The first field is only the name inside. A process there cannot act as any
+other uid of the container or pod. Item E in `in-pod/c7_watch.js` now accepts non-zero
+capabilities if and only if both `uid_map` and `gid_map` are such a single line. Everything else
+is still a FAIL (see "The seven checks").
+
+The first container run is recorded as it happened: check 7 FAIL on item E. The corrected rule was
+then run in container mode (see "Second run" below) and in the pod twice (claude mode), and checks 1, 2, 3, 4, 6 and 7 passed both
+times. In both pod runs the only capability holders were the two `apply-seccomp` helpers, with
+uid_map and gid_map `1000 1000 1`. No `0 1000 1` process was sampled in the pod, so the pod runs
+do not exercise the new acceptance either. The script's self-test hook prints a decision table for
+the rule: it accepts `1000 1000 1` and `0 1000 1`, and rejects the identity map, `0 1000 2`,
+`0 1001 1`, a two-line map and an empty map.
+
+Container evidence:
+
+| Fact | Observed |
+| --- | --- |
+| Container flags | User `0:0`, CapAdd SETGID and SETUID, CapDrop ALL, `no-new-privileges`, AppArmor `workcell-srt`, the seccomp profile, `--init`. Not privileged. No user-namespace mode |
+| agentgateway | uid and gid 1001, supplementary group 1003. All capability sets 0, CapBnd 0xc0 |
+| `workcell serve` | uid and gid 1002, supplementary group 1000. CapInh, CapPrm, CapEff, CapAmb and CapBnd 0xc0 |
+| Token copy | `1001:1001`, mode 0400 |
+| Staged gateway config | `1001:1001`, mode 0600, in a 0700 directory |
+| agentgateway log | `1001:1003`, mode 0640, in a 0750 directory |
+| `serve` database directory | `1002:1002`, mode 0700 |
+| Sessions root | `1002:1002`, mode 0711 |
+| `/work` | `0:0`, mode 1777. The other tmpfs roots are `0:0`, mode 0755 |
+
+Hosts reached. At run time: only the model API host, on port 443. At build time: the image
+registry, the Debian package mirror, release downloads and the npm registry. The crate registry
+is presumed for the cargo build; it was not seen in the log.
+
+Cleanup, verified by direct commands after `purge`: no container and no image from the run
+remained. The AppArmor profile was unloaded and the profile count was back to its starting value.
+The run's 27 build-cache records were removed (27 of 27), and only a record that existed before
+the run was left. The work directory was gone.
+
+Limits of the first run: one run, one host, one kernel, amd64, claude mode only (check 5 never
+runs in container mode). The host-root start with two capabilities was observed working. It
+remains the accepted risk of this mode, because the container has no user namespace (ADR-0022).
+
+### Second run, same day, with the corrected item E rule
+
+Test bed: the same Docker host and the same image versions as the first run. A real token was
+used in place. The source was the working tree of this change before it was committed. One
+attempt: `up`, `check` twice in the same container, `purge`. All exit 0. No script fixes were
+needed.
+
+Both `check` runs: checks 1, 2, 3, 4, 6 and 7 PASS. Check 5 NOT RUN (always, in container mode).
+Failures: 0. Exit code 0.
+
+Check 7, per item:
+
+| Item | Run 1 | Run 2 |
+| --- | --- | --- |
+| A to D | PASS | PASS |
+| E | PASS. 20 processes of the run, all uid and gid 1000. Two capability holders, both `apply-seccomp`, uid_map and gid_map `1000 1000 1`, accepted (the reader's own uid_map is the identity map `0 0 4294967295`). The other 18 processes (node, socat, sh, bwrap, bash, claude) had all capability sets zero | PASS. 20 processes, the same two `apply-seccomp` holders with the same maps, accepted |
+| F | PASS. 21 entries seen, 8 not removable by uid 1002 alone. The run directory was gone | PASS. 20 entries, 7 not removable by uid 1002 alone |
+| G | PASS. 18 uid-1000 processes gone 1.0 s after the stop began | PASS. 18 processes gone 1.0 s after the stop began |
+| H | PASS. 27 fd targets over 7 samples, none at `serve`'s database, logs, state or listening socket | PASS. 27 fd targets over 6 samples, same result |
+
+What this does not show. In neither run was a capability-holding process with the map `0 1000 1`
+sampled. The `bwrap` process that failed item E in the first container run is short-lived and
+was not caught again. Container mode now has a fully passing run with the corrected rule. The
+specific case the rule was corrected for (`0 1000 1`) has been accepted only by the rule's
+decision table (the self-test hook), not observed and accepted in a live run, in the pod or in the
+container. The first run's FAIL stays recorded as it happened.
+
+Cleanup after `purge`, verified by direct commands: no container and no image from the run
+remained. The AppArmor profile was unloaded and the profile count was back to its starting value.
+The run's 27 build-cache records were removed, and only a record that existed before the run was
+left. The work directory was gone. Run-time egress: the model API host only.
+
+Limits: two runs on one host, one kernel, amd64, claude mode only.
