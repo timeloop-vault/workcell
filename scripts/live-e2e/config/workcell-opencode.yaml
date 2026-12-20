@@ -7,9 +7,8 @@ version: 1
 harness: opencode
 harnesses:
   opencode:
-    # Workcell supports only opencode 2.x. The pod image holds 1.x, so run.sh stages its own
-    # binary under /stage/bin and the engine launches that one.
-    command: /stage/bin/opencode
+    # Workcell supports only opencode 2.x. The pod image (Dockerfile.pod) installs 2.x here.
+    command: /usr/local/bin/opencode
     args: [acp]
     # Names only; start.sh sets the values in the engine's environment.
     env: [OPENCODE_DISABLE_AUTOUPDATE, OPENCODE_DISABLE_MODELS_FETCH]

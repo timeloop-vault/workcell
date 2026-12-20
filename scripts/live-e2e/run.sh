@@ -28,7 +28,7 @@
 #   WORKCELL_E2E_KUBECTL_DIR  dir with a `kubectl` stand-in that colima needs on PATH
 #                             [$HOME/workcell-proxy-probe/stub]
 #   WORKCELL_E2E_IMAGE        pod image, already in the node's k8s.io namespace; written into the
-#                             pod manifest when it is applied [workcell-spike-a:dev]
+#                             pod manifest when it is applied [workcell-e2e-pod:dev]
 #   WORKCELL_E2E_CARGO_SEED   existing cargo target dir copied once to seed the build cache
 #                             [$HOME/workcell-linuxcheck/target]
 #   WORKCELL_E2E_OFFLINE      1 builds with `cargo --offline` (needs a warm registry cache) [0]
@@ -44,7 +44,6 @@
 #   WORKCELL_E2E_MODE      claude (default) or opencode
 #   WORKCELL_E2E_UPSTREAM  base URL of the model server, ending in /v1 (http://host:port/v1)
 #   WORKCELL_E2E_MODEL     model id the server knows
-#   WORKCELL_E2E_OPENCODE  opencode 2.x Linux binary, with a `<binary>.sha256` file beside it
 #   WORKCELL_E2E_TOKEN_FILE  now holds the server's API key (mode 600; a missing file is an error)
 # The upstream host is shown as <upstream> in saved results; the API key is redacted.
 #
@@ -64,7 +63,7 @@ STAGE=${WORKCELL_E2E_STAGE:-/var/tmp/wce2e}
 TOKEN_FILE=${WORKCELL_E2E_TOKEN_FILE:-$HOME/.workcell-e2e/claude-oauth-token}
 AGW=${WORKCELL_E2E_AGW:-$HOME/workcell-proxy-probe/dl/agentgateway-linux-amd64}
 KUBECTL_DIR=${WORKCELL_E2E_KUBECTL_DIR:-$HOME/workcell-proxy-probe/stub}
-IMAGE=${WORKCELL_E2E_IMAGE:-workcell-spike-a:dev}
+IMAGE=${WORKCELL_E2E_IMAGE:-workcell-e2e-pod:dev}
 CARGO_SEED=${WORKCELL_E2E_CARGO_SEED:-$HOME/workcell-linuxcheck/target}
 OFFLINE=${WORKCELL_E2E_OFFLINE:-0}
 STOP_VM=${WORKCELL_E2E_STOP_VM:-0}
@@ -74,7 +73,6 @@ MODEL_HOST=api.anthropic.com
 MODE=${WORKCELL_E2E_MODE:-claude}
 UPSTREAM=${WORKCELL_E2E_UPSTREAM:-}
 MODEL=${WORKCELL_E2E_MODEL:-}
-OPENCODE_BIN=${WORKCELL_E2E_OPENCODE:-}
 # Derived from UPSTREAM by mode_setup (opencode mode only).
 UP_SCHEME= UP_HOST= UP_PORT=
 # A sed script that redacts the API key (opencode mode); a mode-600 file in $WORK, removed at exit.
@@ -134,12 +132,12 @@ render_pod() {
   check_image_name
   local y
   y=$(tr -d '\r' < "$HERE/pod.yaml")
-  [ "$(printf '%s\n' "$y" | grep -c '^      image: workcell-spike-a:dev$')" = 1 ] \
+  [ "$(printf '%s\n' "$y" | grep -c '^      image: workcell-e2e-pod:dev$')" = 1 ] \
     || die "pod.yaml: image line not found"
   [ "$(printf '%s\n' "$y" | grep -c 'hostPath: {path: /var/tmp/wce2e, type: Directory}')" = 1 ] \
     || die "pod.yaml: hostPath line not found"
   printf '%s\n' "$y" \
-    | sed -e "s#^      image: workcell-spike-a:dev\$#      image: $IMAGE#" \
+    | sed -e "s#^      image: workcell-e2e-pod:dev\$#      image: $IMAGE#" \
           -e "s#hostPath: {path: /var/tmp/wce2e,#hostPath: {path: $STAGE,#"
 }
 
@@ -158,7 +156,6 @@ mode_setup() {
   [ "$MODE" = opencode ] || return 0
   [ -n "$UPSTREAM" ] || die "opencode mode needs WORKCELL_E2E_UPSTREAM, for example http://models.example.com:8000/v1"
   [ -n "$MODEL" ] || die "opencode mode needs WORKCELL_E2E_MODEL, the model id of the server"
-  [ -n "$OPENCODE_BIN" ] || die "opencode mode needs WORKCELL_E2E_OPENCODE, the path of an opencode 2.x binary"
   plain_value WORKCELL_E2E_UPSTREAM "$UPSTREAM"
   plain_value WORKCELL_E2E_MODEL "$MODEL"
   # The template substitutions use @ as their marker; keep the two values independent of it.
@@ -270,7 +267,7 @@ preflight() {
   case "${IMAGE##*/}" in *:*) repo=${IMAGE%:*}; tag=${IMAGE##*:} ;; esac
   vm sudo nerdctl --namespace k8s.io images 2>/dev/null \
     | awk -v r="$repo" -v t="$tag" '$1 == r && $2 == t {f=1} END {exit !f}' \
-    || die "image $IMAGE is not on the node. Build it as in spikes/sandbox-in-pod (not built here)"
+    || die "image $IMAGE is not on the node. Build it in the VM: sudo nerdctl --namespace k8s.io build -t workcell-e2e-pod:dev -f scripts/live-e2e/Dockerfile.pod scripts/live-e2e"
   echo "image present"
 
   stage "preflight: agentgateway binary"
@@ -281,16 +278,6 @@ preflight() {
   have=$(sha256sum "$AGW" | awk '{print $1}')
   [ "$want" = "$have" ] || die "sha256 mismatch for $AGW"
   echo "sha256 ok: $have"
-
-  if [ "$MODE" = opencode ]; then
-    stage "preflight: opencode binary"
-    [ -f "$OPENCODE_BIN" ] || die "missing opencode binary $OPENCODE_BIN"
-    [ -f "$OPENCODE_BIN.sha256" ] || die "missing $OPENCODE_BIN.sha256"
-    want=$(awk '{print $1; exit}' "$OPENCODE_BIN.sha256")
-    have=$(sha256sum "$OPENCODE_BIN" | awk '{print $1}')
-    [ "$want" = "$have" ] || die "sha256 mismatch for $OPENCODE_BIN"
-    echo "sha256 ok: $have"
-  fi
 }
 
 build() {
@@ -383,10 +370,6 @@ stage_vm() {
   local f
   for f in "$HERE"/workflows/*.yaml; do tr -d '\r' < "$f" > "$s/workflows/$(basename "$f")"; done
   for f in "$HERE"/in-pod/*; do tr -d '\r' < "$f" > "$s/in-pod/$(basename "$f")"; done
-  if [ "$MODE" = opencode ]; then
-    cp "$OPENCODE_BIN" "$s/bin/opencode"
-    chmod 755 "$s/bin/opencode"
-  fi
   chmod 755 "$s/bin/workcell" "$s/bin/agentgateway" "$s"/in-pod/*
   : > "$s/$STAGE_MARK"
   # Replace the stage dir only if it is absent or this script made it.
@@ -581,7 +564,7 @@ cmd_check() {
   PX_TIMEOUT=400 run_inpod 3 - bash /stage/in-pod/sandbox.sh loopback "$id"
   emit ""; emit "== CHECK 5: ${C_NAME[5]}"
   if [ "$MODE" != opencode ]; then
-    record 5 "NOT RUN" "the test image holds opencode 1.19.6, not 2.x; run with WORKCELL_E2E_MODE=opencode to test opencode 2.x"
+    record 5 "NOT RUN" "check 5 runs in opencode mode; run with WORKCELL_E2E_MODE=opencode"
   elif [ "${C_STATUS[4]:-}" = PASS ]; then
     PX_TIMEOUT=60 run_inpod 5 - bash /stage/in-pod/c5_evidence.sh "$id"
   else

@@ -1,6 +1,6 @@
 #!/bin/bash
 # In the pod: start agentgateway, then `workcell serve`. Layout: see scripts/live-e2e/pod.yaml.
-# Stage (read-only): /stage/bin/{workcell,agentgateway} (and opencode in opencode mode),
+# Stage (read-only): /stage/bin/{workcell,agentgateway} (opencode 2.x is in the image),
 # /stage/gen (workcell generate output), /stage/workflows. Writable: /var/lib/wce2e/{state,db,sessions}, /work.
 set -u
 set +x
@@ -33,7 +33,7 @@ for f in /stage/bin/agentgateway /stage/bin/workcell /stage/gen/agentgateway/con
 done
 [ -r /run/secrets/wce2e/token ] || fail "cannot read /run/secrets/wce2e/token"
 if [ "$MODE" = opencode ]; then
-  [ -x /stage/bin/opencode ] || fail "missing or not executable /stage/bin/opencode"
+  [ -x /usr/local/bin/opencode ] || fail "missing or not executable /usr/local/bin/opencode"
 fi
 
 mkdir -p "$STATE/bin" || fail "cannot create $STATE/bin"
@@ -61,8 +61,9 @@ done
 [ -n "$ready" ] || fail "agentgateway not ready on 127.0.0.1:15021 after 30 s" "$AG_LOG"
 
 if [ "$MODE" = opencode ]; then
-  # The engine launches /stage/bin/opencode (harnesses.opencode.command in the config). These two
-  # names are passed through to it (harnesses.opencode.env); no update or model-list fetch.
+  # The engine launches /usr/local/bin/opencode (harnesses.opencode.command in the config).
+  # These two names are passed through to it (harnesses.opencode.env); no update or model-list
+  # fetch.
   export OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
 else
   CLAUDE_CODE_EXECUTABLE=$(command -v claude) || fail "claude not found on PATH"

@@ -2,8 +2,9 @@
 # directory with the cargo inputs only (Cargo.toml, Cargo.lock, rustfmt.toml, crates/), no target/.
 #
 # Stage 2 repeats the recipe of spikes/sandbox-in-pod/image/Dockerfile (Node 22, bubblewrap, socat,
-# ripgrep, srt, Claude Code, claude-agent-acp, opencode, uid 1000 "spike") and adds agentgateway and
-# the `workcell` binary. The spike's probe/ files are not needed here.
+# ripgrep, srt, Claude Code, claude-agent-acp, uid 1000 "spike") and adds opencode 2.x (a pinned
+# release tarball, not npm), agentgateway and the `workcell` binary. The spike's probe/ files are
+# not needed here.
 
 ARG RUST_IMAGE=rust:1-bookworm
 ARG NODE_IMAGE=node:22-bookworm-slim
@@ -29,7 +30,20 @@ RUN apt-get update \
 RUN npm install -g @anthropic-ai/sandbox-runtime@0.0.83
 
 RUN npm install -g @anthropic-ai/claude-code@2.1.353 \
-        @agentclientprotocol/claude-agent-acp@0.118.1 opencode-ai@1.19.6
+        @agentclientprotocol/claude-agent-acp@0.118.1
+
+# opencode v2.6.6, Linux x64, from the public GitHub release (opencode 2.x is not on npm). The
+# sha256 is pinned: the build fails on any other content. The tarball holds one file, `opencode`.
+ARG OPENCODE_VERSION=v2.6.6
+ARG OPENCODE_SHA256=66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e
+RUN curl -fsSL -o /tmp/opencode.tar.gz \
+        "https://github.com/anomalyco/opencode/releases/download/${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
+    && echo "${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - \
+    && mkdir /tmp/opencode-x \
+    && tar -xzf /tmp/opencode.tar.gz -C /tmp/opencode-x opencode \
+    && install -m 755 /tmp/opencode-x/opencode /usr/local/bin/opencode \
+    && rm -rf /tmp/opencode.tar.gz /tmp/opencode-x \
+    && test "$(opencode --version)" = "opencode ${OPENCODE_VERSION}"
 
 # agentgateway v1.8.1, Linux amd64, from the public release. The sha256 is pinned: the build fails
 # on any other content.

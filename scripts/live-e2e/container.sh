@@ -575,7 +575,7 @@ cmd_check() {
   emit ""; emit "== CHECK 3: ${C_NAME[3]}"
   PX_TIMEOUT=400 run_inpod 3 - bash /stage/in-pod/sandbox.sh loopback "$id"
   emit ""; emit "== CHECK 5: ${C_NAME[5]}"
-  record 5 "NOT RUN" "the test image holds opencode 1.19.6; there is no 2.x in the image"
+  record 5 "NOT RUN" "container mode has no opencode mode and no OpenAI-compatible model server configured; this host cannot reach the model server check 5 needs, so run it in pod mode with WORKCELL_E2E_MODE=opencode"
   emit ""; emit "== CHECK 6: ${C_NAME[6]}"
   PX_TIMEOUT=60 run_inpod 6 - bash /stage/in-pod/c6_session.sh
 

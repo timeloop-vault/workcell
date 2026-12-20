@@ -257,7 +257,9 @@ Notes:
 - One pod, one run of each check, one machine, amd64 only. The in-sandbox probe's environment
   approximates the engine's. It is not the harness process itself.
 - opencode with `auth: subscription` was not run. The test image holds opencode 1.19.6, not 2.x.
-  It stays untested.
+  It stays untested. Update 2026-12-20: the live-e2e images now ship opencode v2.6.6
+  (`scripts/live-e2e/Dockerfile.pod`, `Dockerfile.container`); the 1.19.6 results above stay as
+  recorded.
 - Still not generated: header allowlist, egress port pin, MCP stdio wrapper.
 - One `run.sh all` cycle, started on a freshly booted VM, failed check 1: the request through the
   model proxy got HTTP 503 "connection timed out", and the direct control timed out too. The

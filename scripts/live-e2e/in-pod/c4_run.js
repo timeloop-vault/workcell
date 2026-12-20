@@ -10,10 +10,11 @@ const OUT = '/work/hello.txt';
 const CAPTURE_DIR = '/var/lib/wce2e/state';
 const WAIT_MS = Number(process.env.WCE2E_RUN_WAIT_S || 240) * 1000;
 const runId = `e2e-${Date.now().toString(36)}`;
-// opencode mode (WCE2E_MODE=opencode): the same run, executed by /stage/bin/opencode, which must
-// be 2.x. The agentgateway log is counted around the run; check 5 reads the evidence file.
+// opencode mode (WCE2E_MODE=opencode): the same run, executed by /usr/local/bin/opencode (from
+// the image), which must be 2.x. The agentgateway log is counted around the run; check 5 reads
+// the evidence file.
 const OPENCODE = process.env.WCE2E_MODE === 'opencode';
-const OC_BIN = '/stage/bin/opencode';
+const OC_BIN = '/usr/local/bin/opencode';
 const AGW_LOG = `${CAPTURE_DIR}/agentgateway.log`;
 const EVIDENCE = `${CAPTURE_DIR}/c5-evidence-${runId}.txt`;
 

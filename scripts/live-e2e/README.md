@@ -31,7 +31,8 @@ Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md
 | `run.sh` | Pod mode driver: `up`, `check`, `down`, `all` |
 | `pod.yaml` | The strict ADR-0012 pod `wce2e`; image and stage dir are set when applied |
 | `container.sh` | Container mode driver: `up`, `probe`, `check`, `down`, `purge`, `all` |
-| `Dockerfile.container` | Image for container mode: the spike's recipe plus agentgateway and the `workcell` binary |
+| `Dockerfile.pod` | Image for pod mode: the spike's recipe without `probe/`, with opencode v2.6.6 |
+| `Dockerfile.container` | Image for container mode: the spike's recipe plus opencode v2.6.6, agentgateway and the `workcell` binary |
 | `config/workcell.yaml` | Input to `workcell generate`: subscription auth, token file reference |
 | `config/workcell-opencode.yaml` | Template for opencode mode; `run.sh` renders it into the work dir |
 | `workflows/hello.yaml` | The one-step `hello` workflow used by check 4 |
@@ -42,8 +43,18 @@ Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md
 - A colima VM with k3s, containerd and AppArmor. The profile name is set by
   `WORKCELL_E2E_PROFILE`. The run recorded below used Ubuntu 24.04, kernel 6.8.0-117-generic and
   k3s v1.35.0+k3s1.
-- The pod image from `spikes/sandbox-in-pod`, already in the node's `k8s.io` containerd
-  namespace. It holds srt, Claude Code, claude-agent-acp and Node. The script does not build it.
+- The pod image `workcell-e2e-pod:dev`, already in the node's `k8s.io` containerd namespace. It
+  holds srt, Claude Code, claude-agent-acp, opencode v2.6.6 (a sha256-pinned release tarball,
+  at `/usr/local/bin/opencode`) and Node. The script does not build it. Build it in the VM from
+  the repo root (the command `run.sh` prints when the image is missing):
+
+  ```
+  sudo nerdctl --namespace k8s.io build -t workcell-e2e-pod:dev \
+    -f scripts/live-e2e/Dockerfile.pod scripts/live-e2e
+  ```
+
+  `Dockerfile.pod` follows the recipe of `spikes/sandbox-in-pod/image/Dockerfile` without
+  `probe/`. The spike's own Dockerfile still holds opencode 1.19.6, as the spike's record.
 - The AppArmor profile `workcell-srt` and the seccomp profile `spike-bwrap.json`, both from
   `spikes/sandbox-in-pod`. `up` reloads the AppArmor profile from the repo file and installs the
   seccomp profile on the node if it is missing.
@@ -89,7 +100,7 @@ plain path under `/var/tmp` (no `//`, `..`, `./` or trailing slash).
 | `WORKCELL_E2E_TOKEN_FILE` | `$HOME/.workcell-e2e/claude-oauth-token` | token file, mode 600 |
 | `WORKCELL_E2E_AGW` | `$HOME/workcell-proxy-probe/dl/agentgateway-linux-amd64` | agentgateway binary, with `.sha256` beside it |
 | `WORKCELL_E2E_KUBECTL_DIR` | `$HOME/workcell-proxy-probe/stub` | dir with the `kubectl` stand-in |
-| `WORKCELL_E2E_IMAGE` | `workcell-spike-a:dev` | pod image; written into the manifest by `up` |
+| `WORKCELL_E2E_IMAGE` | `workcell-e2e-pod:dev` | pod image; written into the manifest by `up` |
 | `WORKCELL_E2E_CARGO_SEED` | `$HOME/workcell-linuxcheck/target` | cargo target dir copied once to seed the build cache |
 | `WORKCELL_E2E_OFFLINE` | `0` | `1` builds with `cargo --offline` (needs a warm registry cache) |
 | `WORKCELL_E2E_STOP_VM` | `0` | `1` stops the VM at the end of `down` |
@@ -99,7 +110,7 @@ plain path under `/var/tmp` (no `//`, `..`, `./` or trailing slash).
 
 `WORKCELL_E2E_MODE=opencode` runs the same six checks with opencode 2.x as the harness and the
 gateway provider `openai-compatible`, against a real OpenAI-compatible model server given at run
-time. Workcell supports only opencode 2.x; the pod image holds 1.x and is not used. The default
+time. Workcell supports only opencode 2.x; the pod image ships v2.6.6. The default
 is `claude`, which behaves as described everywhere else in this file. Container mode has no
 opencode mode. The runs are recorded in "Result of the opencode-mode pod run on 2026-12-20"
 below.
@@ -109,21 +120,19 @@ below.
 | `WORKCELL_E2E_MODE` | `claude` (default) or `opencode`. Anything else is refused |
 | `WORKCELL_E2E_UPSTREAM` | required: base URL of the model server, ending in `/v1`, for example `http://models.example.com:8000/v1`. Letters, digits and `. _ : / % + ~ -` only (no `@`); no credentials in the URL |
 | `WORKCELL_E2E_MODEL` | required: model id the server knows. Letters, digits and `. _ : / % + ~ -` only (no `@`) |
-| `WORKCELL_E2E_OPENCODE` | required: path of a Linux x64 opencode 2.x binary, with a `<binary>.sha256` file beside it. `up` checks the sha256 and stages it as `/stage/bin/opencode` |
 | `WORKCELL_E2E_TOKEN_FILE` | now holds the model server's API key, mode 600. A missing file is an error, not a placeholder |
 
-To get the binary, download the release asset `opencode-linux-x64.tar.gz` of the pinned version
-from the opencode GitHub releases, unpack it, and record the sha256 of the unpacked binary in
-`<binary>.sha256` yourself (`sha256sum opencode > opencode.sha256`). Check that
-`opencode --version` prints a 2.x version first.
+opencode comes from the image: `/usr/local/bin/opencode`, v2.6.6, installed from the GitHub
+release tarball and checked against a pinned sha256 at build time. Nothing is staged by hand.
 
 What the mode changes:
 
 - `config/workcell-opencode.yaml` is a template. `run.sh` renders it into the work dir (never into
   the repo) from the two settings above and runs `workcell generate --harness opencode` on it.
-  The template sets `harnesses.opencode.command` to `/stage/bin/opencode`, so the engine launches
-  the staged binary, and passes `OPENCODE_DISABLE_AUTOUPDATE` and `OPENCODE_DISABLE_MODELS_FETCH`
-  through from the engine's environment, where `start.sh` sets them to 1.
+  The template sets `harnesses.opencode.command` to `/usr/local/bin/opencode`, so the engine
+  launches the image's opencode, and passes `OPENCODE_DISABLE_AUTOUPDATE` and
+  `OPENCODE_DISABLE_MODELS_FETCH` through from the engine's environment, where `start.sh` sets
+  them to 1.
 - The egress wait at the end of `up` probes the upstream's host and port, not the Anthropic API.
 - Check 1 (`in-pod/c1_openai.js`): one small non-streaming `POST /v1/chat/completions` through
   the model proxy with only the placeholder bearer must get HTTP 200 and a `choices` array. The
@@ -138,7 +147,7 @@ What the mode changes:
   and in no file.
 - Check 3 and 6: unchanged.
 - Check 4: the same `hello` workflow, run by opencode. The check also runs
-  `/stage/bin/opencode --version` and is a FAIL unless it reports 2.x.
+  `/usr/local/bin/opencode --version` and is a FAIL unless it reports 2.x.
 - Check 5: see the list of checks.
 - Redaction: the API key and the upstream host are removed from everything `check` prints and
   saves; the host shows as `<upstream>`. For this, `run.sh` writes a sed script that contains the
@@ -287,8 +296,9 @@ Results are saved to `$WORKCELL_E2E_WORK/results/check-<timestamp>.txt`. The run
    and the event log holds `run_started`, `step_started`, `session_started`, `prompt_sent`,
    `permission_decided`, `turn_ended`, `step_completed`, `run_completed` in that order, other
    events allowed in between.
-5. opencode 2.x. In the default (claude) mode it is always NOT RUN, because the test image holds
-   opencode 1.19.6, not 2.x; the result text points at `WORKCELL_E2E_MODE=opencode`. In opencode
+5. opencode 2.x. It is NOT RUN in claude mode and in container mode, because no opencode mode or
+   model server is configured; the result text points at `WORKCELL_E2E_MODE=opencode`. It runs
+   in pod mode with `WORKCELL_E2E_MODE=opencode`. In opencode
    mode: PASS when check 4 passed with `opencode --version` reporting 2.x (the first version
    number's major is 2; `c4_run.js` records this as `oc2=yes|no` in the evidence file), and
    agentgateway's log (captured by `start.sh`) shows chat-completions lines during the run, so the
@@ -524,3 +534,26 @@ Not verified:
 - Whether `OPENCODE_DISABLE_AUTOUPDATE` and `OPENCODE_DISABLE_MODELS_FETCH` had an effect.
 - Other OpenAI-compatible servers than the one llama.cpp server.
 - arm64.
+
+## Result of the opencode-mode pod run with the image's opencode, 2026-12-20
+
+Test bed: pod mode with `WORKCELL_E2E_MODE=opencode`, on the colima VM `workcell-apparmor` (k3s).
+The pod image `workcell-e2e-pod:dev` was built from `Dockerfile.pod`. It has opencode v2.6.6 at
+`/usr/local/bin/opencode` (release tarball, sha256-pinned), and no binary was staged separately.
+The upstream was a self-hosted OpenAI-compatible server, reached through
+agentgateway. `run.sh all` exited 0, with 0 failures and 0 not run.
+
+Image check: `opencode --version` prints `opencode v2.6.6` in both `workcell-e2e-pod:dev` and
+`workcell-e2e-container:dev`. `npm ls -g` shows no `opencode-ai` in either.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| 1 Key injection, real upstream | PASS | The proxy turned a placeholder-only request into a 200 reply. The upstream direct gave 401 with no key and 401 with the placeholder |
+| 2 Secrecy in the sandbox | PASS | The secret file is denied inside srt. The key is not in env, `/proc`, `ps` or any file. A control outside the sandbox reads it |
+| 3 Loopback reach | PASS | Direct connects are refused inside srt. 15020, 15021, 8080 and a closed port get 403 from srt's proxy. 4000 answers through the proxy (HTTP 400 on the empty probe) |
+| 4 Real hello run | PASS | `hello.txt` is non-empty, the run completed, and the expected events are in order |
+| 5 opencode 2.x through agentgateway | PASS | opencode v2.6.6 completed. The agentgateway log has 3 chat/completions lines |
+| 6 `SESSION_KEY`, read-only config | PASS | `/stage` is read-only. SESSION_KEY is in agentgateway's env. There is no `config.session.key` file and the key is in no state file. The no-key case was not re-tested |
+
+Container mode was not run live. Its check 5 stays NOT RUN (no opencode mode or model server
+there).

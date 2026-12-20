@@ -48,6 +48,11 @@ the design is in [`architecture.md`](architecture.md).
   processes. The container has no user namespace of its own, so uid 1000 inside is uid 1000 on
   the host. One host, one run, amd64. Results are added to ADR-0012 and ADR-0017, with short
   notes in ADR-0009, ADR-0018 and ADR-0020.
+- opencode 2.x in the live-e2e images. Both images now ship opencode v2.6.6 at
+  `/usr/local/bin/opencode`, from the sha256-pinned GitHub release tarball. Pod mode builds its
+  own image, `workcell-e2e-pod:dev`, from `scripts/live-e2e/Dockerfile.pod`. The spike's
+  Dockerfile still holds 1.19.6 as the spike's record. The staging path for a hand-fetched
+  binary is gone.
 
 ## Now: proxy slice (in progress)
 
@@ -99,8 +104,6 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - A time limit for ACP `initialize` ([ADR-0017](adr/0017-harness-environment-contract.md)).
   - Clean-up of failed sessions' directories
     ([ADR-0017](adr/0017-harness-environment-contract.md)).
-  - opencode 2.x in the pod image. The opencode live run of 2026-12-20 staged a pinned 2.x
-    release binary next to agentgateway; the image still holds opencode 1.19.6, unused.
   - opencode with `auth: subscription` is untested. opencode with provider `anthropic` also
     gets no model settings yet ([ADR-0021](adr/0021-openai-compatible-model-provider.md)).
   - Data flow between steps and the expression language

@@ -28,7 +28,7 @@ spec:
       localhostProfile: workcell-srt
   containers:
     - name: wce2e
-      image: workcell-spike-a:dev
+      image: workcell-e2e-pod:dev
       imagePullPolicy: Never
       command: ["/bin/sh", "-c", "sleep 36000"]
       securityContext:
