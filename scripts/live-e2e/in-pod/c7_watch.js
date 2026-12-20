@@ -382,8 +382,8 @@ async function forcedStop() {
     sh(asUid(SERVE, ['rm', '-rf', `${RUNS}/${runId}`]));
     console.log(`G leftover removed by hand: ${fs.existsSync(`${RUNS}/${runId}`) ? 'NO, still there' : 'yes'}`);
   }
-  const start = sh(['bash', '/stage/in-pod/start.sh', 'serve-only']);
-  console.log(`G start.sh serve-only (exit ${start.code}): ${start.out.replace(/\n/g, ' | ').slice(0, 300)}${start.err ? ` | stderr: ${start.err.replace(/\n/g, ' | ').slice(0, 300)}` : ''}`);
+  const start = sh(['bash', '/stage/in-pod/start.sh', 'restart']);
+  console.log(`G start.sh restart (exit ${start.code}): ${start.out.replace(/\n/g, ' | ').slice(0, 300)}${start.err ? ` | stderr: ${start.err.replace(/\n/g, ' | ').slice(0, 300)}` : ''}`);
   const back = start.code === 0;
   if (!back) console.log('G_RESULT FAIL serve could not be started again');
   else if (bad.length) console.log('G_RESULT FAIL a watched process was not uid 1000');

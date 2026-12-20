@@ -1,7 +1,7 @@
 #!/bin/bash
 # Check 5 in opencode mode, in the pod. Reads the evidence file check 4 wrote for its run: the
-# opencode version, the run state and the number of agentgateway log lines that mention
-# chat/completions while the run was going. Prints those facts and one RESULT line. It prints no
+# opencode version, the run state and the number of agentgateway log lines (the "agentgateway: "
+# lines of serve's log) that mention chat/completions while the run was going. Prints those facts and one RESULT line. It prints no
 # log line, only the count.
 # Usage: c5_evidence.sh <run id of the check-4 run>
 set -u
@@ -29,9 +29,9 @@ if [ "$state" != completed ]; then
 fi
 case "$lines" in
   ''|*[!0-9]*)
-    echo "RESULT NOT RUN opencode $ver completed the hello run, but the agentgateway log was not readable, so no proof the model requests went through the proxy" ;;
+    echo "RESULT NOT RUN opencode $ver completed the hello run, but the agentgateway output in serve's log was not readable, so no proof the model requests went through the proxy" ;;
   0)
-    echo "RESULT NOT RUN opencode $ver completed the hello run, but the agentgateway log shows no chat-completions request during it (the log may not record requests at its level)" ;;
+    echo "RESULT NOT RUN opencode $ver completed the hello run, but serve's log shows no agentgateway chat-completions request during it (the log may not record requests at its level)" ;;
   *)
-    echo "RESULT PASS opencode $ver completed the hello run, and agentgateway's log shows $lines chat-completions lines during it, so its model requests went through the proxy" ;;
+    echo "RESULT PASS opencode $ver completed the hello run, and serve's log shows $lines agentgateway chat-completions lines during it, so its model requests went through the proxy" ;;
 esac

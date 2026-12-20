@@ -40,3 +40,8 @@ model_proxy:
     secret: wce2e-model-token
     upstream: "@UPSTREAM@"
     model: "@MODEL@"
+    # `workcell serve` starts and supervises agentgateway (see workcell.yaml).
+    launch:
+      command: /var/lib/wce2e/state/bin/agentgateway
+      config: /stage/gen/agentgateway/config.yaml
+      user: {uid: 1001, gid: 1001}

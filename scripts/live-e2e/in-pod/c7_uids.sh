@@ -4,7 +4,7 @@
 # tests with setpriv. Prints one line per item and one RESULT line. Never prints a token: readability
 # is tested with `head -c1 ... >/dev/null` and only yes or no is reported.
 #   A  controls: the owning uid can do what B says uid 1000 cannot (read, list, write)
-#   B  uid 1000 outside srt: token, gateway config and directory, gateway environ, both logs,
+#   B  uid 1000 outside srt: token, gateway config and directory, gateway environ, serve's log (and agentgateway's output),
 #      database and its directory, state/serve write
 #   C  uid 1000 has no capability; the uid switch and the group switch are each refused
 #   D  uid 1000 inside srt (the engine's own settings): token and gateway config unreadable
@@ -30,7 +30,6 @@ TOKEN=/run/secrets/wce2e/token
 GWDIR=/stage/gen/agentgateway
 GWCFG=$GWDIR/config.yaml
 STATE=/var/lib/wce2e/state
-AG_LOG=$STATE/logs/agentgateway.log
 WC_LOG=$STATE/serve/workcell.log
 DBF=/var/lib/wce2e/db/serve/workcell.db
 RUNS=/var/lib/wce2e/sessions/runs
@@ -61,8 +60,11 @@ yn() { if "$@"; then echo yes; else echo no; fi; }
 # another uid's file there.
 rmprobe() { rm -f "$1" 2>/dev/null; [ -e "$1" ] && as_sv rm -f "$1" 2>/dev/null; [ -e "$1" ] && as_h rm -f "$1" 2>/dev/null; return 0; }
 
-GW_PID=$(cat "$STATE/agentgateway.pid" 2>/dev/null || true)
-case "$GW_PID" in ""|*[!0-9]*) echo "RESULT FAIL agentgateway pid file holds no pid ('${GW_PID}')"; exit 0 ;; esac
+# serve starts agentgateway: its pid is the confirmed child of serve (gwpid.sh). agentgateway's output
+# is in serve's log (prefixed "agentgateway: "), so there is no separate gateway log.
+. "$(dirname "$0")/gwpid.sh"
+GW_PID=$(gw_pid 2>/dev/null || true)
+case "$GW_PID" in ""|*[!0-9]*) echo "RESULT FAIL serve has no agentgateway child (pid '${GW_PID}')"; exit 0 ;; esac
 [ -d "/proc/$GW_PID" ] || { echo "RESULT FAIL agentgateway is not running (pid '${GW_PID}')"; exit 0; }
 
 # ---- A: controls
@@ -70,7 +72,6 @@ a_tok=$(yn can as_gw read "$TOKEN")
 a_cfg=$(yn can as_gw read "$GWCFG")
 a_gwd=$(yn can as_gw list "$GWDIR")
 a_env=$(yn can as_gw read "/proc/$GW_PID/environ")
-a_agl=$(yn can as_gw read "$AG_LOG")
 a_wcl=$(yn can as_sv read "$WC_LOG")
 a_db=$(yn can as_sv read "$DBF")
 a_dbw=$(yn can as_sv write "$DBF")
@@ -78,10 +79,10 @@ a_dbl=$(yn can as_sv list "$(dirname "$DBF")")
 a_sv=$(yn can as_sv write "$STATE/serve")
 # the probe file B tries to create: uid 1002 creates and removes it in state/serve
 a_mk=$(yn as_sv sh -c ': > "$1/.c7-ctl" && rm -f "$1/.c7-ctl"' sh "$STATE/serve")
-if [ "$a_tok $a_cfg $a_gwd $a_env $a_agl $a_wcl $a_db $a_dbw $a_dbl $a_sv $a_mk" = "yes yes yes yes yes yes yes yes yes yes yes" ]; then
-  item A ok "uid 1001 reads the token, the gateway config, lists its directory, reads agentgateway's environ and log; uid 1002 reads its own log, reads and writes the database, lists its directory, and creates and removes a file in state/serve"
+if [ "$a_tok $a_cfg $a_gwd $a_env $a_wcl $a_db $a_dbw $a_dbl $a_sv $a_mk" = "yes yes yes yes yes yes yes yes yes yes" ]; then
+  item A ok "uid 1001 reads the token, the gateway config, lists its directory, reads agentgateway's environ; uid 1002 reads its own log (which also holds agentgateway's output), reads and writes the database, lists its directory, and creates and removes a file in state/serve"
 else
-  item A ctrl "token=$a_tok config=$a_cfg config-dir-list=$a_gwd environ=$a_env agentgateway-log=$a_agl serve-log=$a_wcl db-read=$a_db db-write=$a_dbw db-dir-list=$a_dbl state/serve-write=$a_sv state/serve-create=$a_mk (all must be yes, or B proves nothing)"
+  item A ctrl "token=$a_tok config=$a_cfg config-dir-list=$a_gwd environ=$a_env serve-log=$a_wcl db-read=$a_db db-write=$a_dbw db-dir-list=$a_dbl state/serve-write=$a_sv state/serve-create=$a_mk (all must be yes, or B proves nothing)"
 fi
 
 # ---- B: uid 1000, outside srt
@@ -90,16 +91,14 @@ can as_h read "$TOKEN" && b+=("token readable")
 can as_h read "$GWCFG" && b+=("gateway config readable")
 can as_h list "$GWDIR" && b+=("gateway config dir listable")
 can as_h read "/proc/$GW_PID/environ" && b+=("agentgateway environ readable")
-can as_h read "$AG_LOG" && b+=("agentgateway log readable")
 can as_h read "$WC_LOG" && b+=("serve log readable")
-can as_h list "$(dirname "$AG_LOG")" && b+=("agentgateway log dir listable")
 can as_h read "$DBF" && b+=("database readable")
 can as_h write "$DBF" && b+=("database writable")
 can as_h list "$(dirname "$DBF")" && b+=("database dir listable")
 can as_h write "$STATE/serve" && b+=("state/serve writable")
 as_h sh -c ': > "$1/.c7-probe"' sh "$STATE/serve" 2>/dev/null && { b+=("a file was created in state/serve"); rm -f "$STATE/serve/.c7-probe" 2>/dev/null || as_sv rm -f "$STATE/serve/.c7-probe"; }
 if [ "${#b[@]}" -eq 0 ]; then
-  item B ok "uid 1000 outside srt: the token, the gateway config file and its directory listing, agentgateway's environ, both logs (and agentgateway's log directory) and the database (and its directory) are unreadable; the database and state/serve are not writable and no file can be created in state/serve (uid 1002 can do each of these: item A)"
+  item B ok "uid 1000 outside srt: the token, the gateway config file and its directory listing, agentgateway's environ, serve's log (which holds agentgateway's output) and the database (and its directory) are unreadable; the database and state/serve are not writable and no file can be created in state/serve (uid 1002 can do each of these: item A)"
 else
   item B bad "uid 1000 outside srt: ${b[*]}"
 fi

@@ -416,7 +416,7 @@ pod_up() {
 }
 
 start_procs() {
-  stage "start: agentgateway and workcell serve in the pod"
+  stage "start: workcell serve (it starts agentgateway) in the pod"
   # Same redaction as `check`: a failed start prints a log tail. pipefail keeps px's exit code.
   px env "WCE2E_MODE=$MODE" bash /stage/in-pod/start.sh 2>&1 | tr -d '\r' | redact || die "in-pod start.sh failed"
   px curl -fsS -m 5 -o /dev/null -w 'agentgateway ready: HTTP %{http_code}\n' \
@@ -573,8 +573,9 @@ cmd_check() {
   # ADR-0022: kubectl exec is root. c4_run.js reads serve's database, so it runs as the serve uid
   # (1002, no capability); an old /work/hello.txt belongs to the harness uid (1000) and /work is
   # sticky, so it is removed as 1000 first.
-  # Group 1003 reads agentgateway's log (opencode mode counts request lines in it); serve has no 1003.
-  local as_serve=(setpriv --reuid 1002 --regid 1002 --groups 1000,1003 --inh-caps=-all --)
+  # Uid 1002 also reads serve's own log (0600), where agentgateway's output is (opencode mode counts
+  # request lines in it).
+  local as_serve=(setpriv --reuid 1002 --regid 1002 --groups 1000 --inh-caps=-all --)
   px setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all -- rm -f /work/hello.txt || true
   if [ "$MODE" = opencode ]; then
     PX_TIMEOUT=330 run_inpod 4 id "${as_serve[@]}" env NODE_NO_WARNINGS=1 WCE2E_MODE=opencode node /stage/in-pod/c4_run.js

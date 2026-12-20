@@ -1,7 +1,7 @@
 # Live end-to-end bed
 
 This bed runs Workcell for real, once, on one machine. It starts one strict unit, runs
-agentgateway and `workcell serve` in it, and makes seven live checks with a real Claude
+`workcell serve` (which starts agentgateway itself) in it, and makes seven live checks with a real Claude
 subscription token, real Claude Code under srt and the real Anthropic API. It has two modes
 (pod and container). They share the config, the workflow and the in-container check scripts.
 
@@ -60,7 +60,7 @@ uid split is in [the explainer](../../docs/explainers/separate-uids.html).
 | `config/workcell-opencode.yaml` | Template for opencode mode; `run.sh` renders it into the work dir |
 | `workflows/hello.yaml` | The one-step `hello` workflow used by check 4 |
 | `workflows/slow.yaml` | A long one-step workflow (a 5000-line reply) that check 7 item G stops `serve` in the middle of |
-| `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check. `c7_uids.sh` and `c7_watch.js` are check 7 |
+| `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check. `c7_uids.sh` and `c7_watch.js` are check 7. `gwpid.sh` is sourced by `stop.sh` and checks 6 and 7: it finds the gateway pid as the confirmed child of `serve` |
 
 ## Prerequisites, pod mode
 
@@ -253,8 +253,8 @@ filter.
 
 - `run.sh up`: preflight (VM, node Ready, AppArmor and seccomp profiles, image, agentgateway
   checksum), build `workcell`, run `workcell generate`, create the Secret, stage files into the VM
-  (and restrict `gen/agentgateway` to uid 1001), apply the pod, and start agentgateway and
-  `workcell serve` inside it, each under its own uid.
+  (and restrict `gen/agentgateway` to uid 1001), apply the pod, and start `workcell serve` inside
+  it under its own uid. `serve` starts agentgateway (see "serve starts agentgateway").
 - `run.sh check`: run the seven checks in the running pod. Prints PASS, FAIL or NOT RUN for each,
   then a summary. Each call into the pod is bounded by a timeout. Exit codes:
   - 1: any check is FAIL. A result line with an unknown status counts as FAIL.
@@ -269,11 +269,46 @@ filter.
 `up` replaces an existing stage dir only if it carries this script's marker file. Otherwise it
 stops and says so.
 
-`serve` listens on `127.0.0.1:8080` in the pod. agentgateway is started by the script
-(`in-pod/start.sh`), not by `serve`. Starting it from `serve` is still on the roadmap.
-`start.sh serve-only` and `stop.sh serve` start and stop just `serve`; check 7 item G uses them.
-`stop.sh` signals each process through a `setpriv` drop to that process's own uid (root cannot
-signal another uid) and refuses a pid that does not belong to the expected uid.
+`serve` listens on `127.0.0.1:8080` in the pod, after it has started agentgateway and the gateway
+reported ready. `start.sh restart` and `stop.sh serve` (or plain `stop.sh`) start and stop `serve`,
+and with it the gateway; check 7 item G uses them. `stop.sh` signals `serve` through a `setpriv`
+drop to its uid (root cannot signal another uid) and refuses a pid that does not belong to that
+uid. It finds the gateway pid as the confirmed child of `serve` before the stop, and reports an
+error (exit 1) if that pid is still alive after `serve` exited.
+
+## serve starts agentgateway
+
+Before this change `in-pod/start.sh` started agentgateway itself (as uid 1001, with a fresh
+`SESSION_KEY` in its environment, a log of its own and a pid file). Now `workcell serve` does it,
+because `config/workcell.yaml` and `config/workcell-opencode.yaml` carry
+`model_proxy.gateway.launch` (`command`, `config`, `user`). What `serve` does:
+
+1. Resolves the model proxy host (`model-proxy.workcell.internal`, 127.0.0.1 through `hostAliases`
+   or `--add-host`) and refuses to start unless it resolves only to IPv4 127.0.0.1.
+2. Makes a fresh 64-hex `SESSION_KEY` and puts it only in the gateway's environment.
+3. Starts `setpriv --reuid 1001 --regid 1001 --clear-groups --inh-caps=-all --ambient-caps=-all --
+   <command> -f <config>` in its own process group, cwd `/`. The command is
+   `/var/lib/wce2e/state/bin/agentgateway` (the copy `start.sh` makes; the same path in pod and
+   container mode). The config is `/stage/gen/agentgateway/config.yaml`.
+4. Copies the gateway's stdout and stderr into its own stderr, each line prefixed
+   `agentgateway: `. So the gateway log is `serve`'s log, `state/serve/workcell.log`, 1002:1002,
+   0600. There is no separate gateway log, no `state/logs`, no `state/gw` and no group 1003.
+5. Waits up to 30 s for `127.0.0.1:15021/healthz/ready`, and only then prints `listening on`.
+   `start.sh` therefore waits up to 70 s for `serve` to answer.
+6. If the gateway dies while `serve` runs, `serve` shuts down and exits 1. On SIGTERM it stops the
+   harnesses, then the gateway (TERM through a `setpriv` drop to the gateway uid, 5 s, then KILL).
+
+How the scripts find the gateway pid: `in-pod/gwpid.sh` (sourced by `stop.sh`, check 6 and check 7)
+reads `state/workcell.pid`, confirms `/proc/<pid>/comm` is `workcell`, then takes the direct child
+(`/proc/*/stat` parent pid) whose comm is `agentgateway` and whose owner is uid 1001. Nothing looks
+a process up by name alone, and `state/agentgateway.pid` is gone.
+
+A run killed by stopping `serve` (check 7 item G) is resumed by `serve` on restart: the restarted
+`serve` logged `resumed run c7-...`. Check 7 G removes that run's session directory by hand.
+
+The result section "serve starts agentgateway, 2026-12-20" at the end of this file records the
+first run of this change; the other result sections are earlier runs, with the script-started
+gateway, and are not rewritten.
 
 ## The uid split in pod mode
 
@@ -286,7 +321,7 @@ util-linux `setpriv`:
 
 | Process | uid:gid | How |
 | --- | --- | --- |
-| agentgateway | 1001:1001 | `--clear-groups --inh-caps=-all`: no capability set is left except the bounding set |
+| agentgateway | 1001:1001 | started by `serve`: `--clear-groups --inh-caps=-all --ambient-caps=-all`: no capability set is left except the bounding set |
 | `workcell serve` | 1002:1002, plus group 1000 | `--groups 1000`, with SETUID and SETGID kept as inheritable and ambient, so the engine can start each harness as 1000 |
 | every harness and its srt sandbox | 1000:1000 | started by the engine: `setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all --ambient-caps=-all -- srt ...` (`harness_user` in `config/workcell.yaml`) |
 
@@ -296,10 +331,8 @@ Files, as `start.sh`, `pod.yaml` and `run.sh` set them up:
 | --- | --- | --- |
 | `/run/secrets/wce2e/token` | `0:1001`, 0440 | readable by the gateway uid (and root), not by 1000 or 1002 |
 | `/stage/gen/agentgateway/` (staged by `up`) | `1001:1001`, directories 0700, files 0600 | agentgateway's config is for the gateway uid alone |
-| `state/gw` | 1001:1001, 0700 | agentgateway's working directory |
-| `state/logs/` | `1001:1003`, 0750 | agentgateway's log directory. gid 1003 is held by the gateway uid and by the check 4 driver (`as_serve` in `run.sh` and `container.sh` adds it to uid 1002), so that opencode mode can count request lines. `serve` itself, the harness and everyone else have no 1003 |
-| `state/logs/agentgateway.log` | `1001:1003`, 0640 | created by the gateway uid itself, never world-readable |
-| `state/serve/workcell.log` | `1002:1002`, 0600 | `serve`'s log, created by the serve uid |
+| `state/bin/` | root, 0755 | copies of `workcell` and `agentgateway`; `serve` runs the gateway from here |
+| `state/serve/workcell.log` | `1002:1002`, 0600 | `serve`'s log, created by the serve uid; it holds agentgateway's output too (lines prefixed `agentgateway: `). The check 4 driver runs as uid 1002 and counts request lines in it |
 | `state/serve` | 1002:1002, 0755 | serve-side evidence of the checks (see Limits) |
 | `db/serve` | 1002:1002, 0700 | the event-log database: the serve uid alone |
 | `sessions/runs` | 1002:1002, 0711 | `sessions_root`: execute-only for others, so the harness uid can reach its own session directory and nothing else |
@@ -323,8 +356,8 @@ These describe what `container.sh` does now. The three-uid version was run twice
 - `container.sh up`: preflight, load the AppArmor profile, build the image, run `workcell
   generate` in a throwaway container (as 1000:1000), stage `/stage` (binaries copied out of the
   image, `gen/agentgateway` set to `1001:1001` with modes 0700 and 0600), prepare the token copy,
-  start the container, start agentgateway and `workcell serve` in it with `in-pod/start.sh`, and
-  wait for egress.
+  start the container, start `workcell serve` in it with `in-pod/start.sh` (`serve` starts
+  agentgateway; same as pod mode, see "serve starts agentgateway"), and wait for egress.
 - `container.sh probe`: answers the two sandbox questions below, with and without
   `systempaths=unconfined`. It runs short-lived containers of the same image under the same
   strict flags and prints `PROBE <variant>/<question>: yes|no - <evidence>` lines, then `ANSWER`
@@ -387,7 +420,8 @@ parts as the uid it tests (ADR-0022):
   `srt-settings.json`. The check 2 control outside srt runs as uid 1001, the one uid that can read
   the token (a control that cannot read it would prove nothing). The check 3 control runs as 1000.
 - Check 6 runs as root for the mount checks, and reads agentgateway's `/proc/<pid>/environ` and
-  its cwd as uid 1001, which owns the process. Its file searches (for `config.session.key` and for
+  its cwd as uid 1001, which owns the process (the pid is the confirmed child of `serve`), and
+  `serve`'s own environ as uid 1002. Its file searches (for `config.session.key` and for
   the key value) run as uid 1001 and again as uid 1002 (which can enter `db/serve`). It prints how
   many directories each uid could not enter, and lists the directories neither could enter.
 - Check 7 runs as root and drops to 1000, 1001 and 1002 for each probe.
@@ -422,13 +456,18 @@ parts as the uid it tests (ADR-0022):
    in pod mode with `WORKCELL_E2E_MODE=opencode`. In opencode
    mode: PASS when check 4 passed with `opencode --version` reporting 2.x (the first version
    number's major is 2; `c4_run.js` records this as `oc2=yes|no` in the evidence file), and
-   agentgateway's log (captured by `start.sh`) shows chat-completions lines during the run, so the
-   model requests went through the proxy. NOT RUN if check 4 did not pass, or if the log shows no
-   such lines (the log level may not record requests); the result line says which.
-6. `SESSION_KEY` and the read-only config dir. `start.sh` generates a fresh random key and passes
-   it only in agentgateway's environment. PASS needs all of: the recorded pid is the agentgateway
-   process (`/proc/<pid>/comm`); `SESSION_KEY` is set in that process's environment (if it
-   cannot be read there the check is FAIL); `/stage` is a read-only mount and a write to it
+   the `agentgateway: ` lines in `serve`'s log (`state/serve/workcell.log`) show
+   chat-completions lines during the run, so the model requests went through the proxy. NOT RUN if
+   check 4 did not pass, or if the log shows no such lines (the log level may not record requests); the result line says which.
+6. `SESSION_KEY` and the read-only config dir. `serve` generates a fresh random key and passes
+   it only in agentgateway's environment. PASS needs all of: `serve`'s child is the agentgateway
+   process (`gwpid.sh`: parent is `serve`, `/proc/<pid>/comm` is `agentgateway`, uid 1001);
+   `SESSION_KEY` is set in that process's environment (if it
+   cannot be read there the check is FAIL); `SESSION_KEY` is not in `serve`'s own
+   `/proc/<serve pid>/environ` (read as uid 1002; FAIL if it is there or cannot be read);
+   `serve` refuses to start when the model proxy host does not resolve to 127.0.0.1 (a second
+   `serve` as uid 1002 on port 18080 with a copy of `engine.json` whose `proxy_host` is
+   `nonexistent.invalid` must exit 1, start no agentgateway process and not listen); `/stage` is a read-only mount and a write to it
    fails; no `config.session.key` file exists in the state dir, `/stage`, `/work`, `/tmp` or the
    process's working dir; and the key value is in no file under the state dir. That no such file
    was written is a fact of this run. That agentgateway writes one when `SESSION_KEY` is absent is
@@ -442,11 +481,12 @@ parts as the uid it tests (ADR-0022):
    on `127.0.0.1:8080`, and a failure there is a FAIL. E, F and H that could not observe
    anything are failures, not NOT RUN.
    - A, controls, one for every probe B makes: uid 1001 reads the token, the gateway config,
-     lists its directory, reads agentgateway's environ and its log; uid 1002 reads its own log,
+     lists its directory, reads agentgateway's environ; uid 1002 reads its own log (which holds
+     agentgateway's output),
      reads and writes the database, lists its directory, writes `state/serve` and creates and
      removes a file in it. If any is "no", B proves nothing and the item is a failed control.
    - B, uid 1000 outside srt: the token, the gateway config, its directory listing,
-     agentgateway's environ, both logs (and agentgateway's log directory), the database (and its
+     agentgateway's environ, `serve`'s log (which holds agentgateway's output), the database (and its
      directory) are unreadable, and the database and `state/serve` are not writable (a file
      cannot be created in `state/serve`).
    - C, uid 1000 has all of CapInh, CapPrm, CapEff and CapAmb at zero. The uid switch and the
@@ -485,7 +525,7 @@ parts as the uid it tests (ADR-0022):
      uid-1000 process of the run must be gone within 25 s. The time printed is measured from just
      before `stop.sh serve` is called, so it includes that call ("after the stop began"). G then
      removes a leftover session directory by hand and starts `serve` again
-     (`start.sh serve-only`).
+     (`start.sh restart`, which starts the gateway too, with a fresh `SESSION_KEY`).
    - H, inherited file descriptors: while the harness runs, the file descriptors of the srt
      process that `serve` started are listed as uid 1000 (root cannot read them), over several
      samples. Anything above fd 2 that points at `serve`'s database, a log, `state/`, `db/` or
@@ -1040,3 +1080,106 @@ The run's 27 build-cache records were removed, and only a record that existed be
 left. The work directory was gone. Run-time egress: the model API host only.
 
 Limits: two runs on one host, one kernel, amd64, claude mode only.
+
+## Result of serve starts agentgateway, 2026-12-20
+
+Test bed: pod mode, claude and opencode, one cycle each, run as up / evidence / check / down. The
+run used the uncommitted working tree before the review fixes. k3s v1.35.0+k3s1, kernel
+6.8.0-117-generic, agentgateway 1.8.1, srt 0.0.83, Claude Code 2.1.353, opencode v2.6.6, util-linux
+`setpriv` 2.38.1, amd64, one machine.
+
+| Run | Result |
+| --- | --- |
+| Claude mode | Checks 1, 2, 3, 4, 6 and 7 PASS. Check 5 NOT RUN (opencode only). `failures: 0`, exit code 0 |
+| Opencode mode | All seven checks PASS, exit code 0. Check 5: 3 chat-completions lines in `serve`'s log |
+
+Check 6, all parts PASS in both modes: `/stage` read-only; the gateway is `serve`'s direct child;
+`SESSION_KEY` is set in the gateway's environ and not in `serve`'s; no `config.session.key` file;
+the key is in no state file; part g, `serve` with `proxy_host` `nonexistent.invalid` exited 1 with
+"cannot resolve the model proxy host nonexistent.invalid:4000" and started no new gateway.
+
+Check 7, claude mode / opencode mode:
+
+| Item | Claude mode | Opencode mode |
+| --- | --- | --- |
+| E | 20 processes, all uid and gid 1000; only two `apply-seccomp` holders, uid_map `1000 1000 1` | 18 processes, same |
+| F | 21 entries, 8 not removable by 1002 | 29 entries, 14 |
+| G | 18 processes gone 1.0 s after the stop began | 18 processes, 1.0 s |
+| H | 27 fd targets over 6 samples | 25 over 7 samples |
+
+Evidence:
+
+- The agentgateway pid is a direct child of `serve`, uid and gid 1001, no supplementary groups.
+  CapInh, CapPrm, CapEff and CapAmb 0, CapBnd 0xc0.
+- Its command line is `/var/lib/wce2e/state/bin/agentgateway -f /stage/gen/agentgateway/config.yaml`.
+  Its environ holds only `SESSION_KEY` (64 characters).
+- 10 of the 11 first-start lines in `serve`'s log were prefixed `agentgateway: ` before
+  `listening on`.
+- `/etc/hosts` maps `model-proxy.workcell.internal` only to 127.0.0.1.
+- `start.sh restart` to `serve` answering took 1.03 s, including the gateway ready wait.
+  `stop.sh serve` until both processes were gone took 1.02 s.
+- In claude mode the pod's egress took 102 s to come up after the VM boot (known, see "Pod egress
+  after a VM start").
+
+### Run 2, after the review fixes (launch with `--pdeathsig=TERM` on the drop `setpriv`)
+
+| Run | Result |
+| --- | --- |
+| Claude mode | Checks 1, 2, 3, 4, 6 and 7 PASS (check 6 ran twice, both passed). Check 5 NOT RUN. Exit code 0 |
+| Opencode mode | All seven checks PASS, exit code 0. Check 5: 3 chat-completions lines |
+
+Check 6 part g printed "cannot resolve the model proxy host" and started no new gateway. G took
+1.0 s in both modes. The `serve` log held no 64-character hex string.
+
+Extra check, SIGKILL of `serve` (sent as uid 1002, because the pod's root has no CAP_KILL): the
+gateway survived for more than 5 s and `127.0.0.1:15021` still answered 200. The restart took
+1.04 s.
+
+### Run 3, chained second `setpriv --pdeathsig=TERM` after the drop
+
+| Item | Result |
+| --- | --- |
+| Claude mode | PASS, on the first check and on a rerun after kill 1 |
+| Opencode mode | All seven checks PASS, exit code 0 |
+| E | 19 / 20 / 18 processes |
+| F | 21 / 20 / 29 entries |
+| G | 1.0 s |
+| H | 27 / 27 / 26 fd targets |
+| 3 SIGKILLs of `serve` | The gateway survived each. Restarts took 1.15 / 1.04 / 1.04 s, with fresh pids and a fresh key each time |
+
+Finding: the parent-death signal does not work here. It was lost with `--pdeathsig` on the drop
+`setpriv` and with a chained second `setpriv`. With a root parent, diagnostics showed that the
+signal is lost whenever a uid change is in the exec chain, and works without one. The mechanism is
+not confirmed. The project owner decided on 2026-12-21 to accept this and document it
+([ADR-0023](../../docs/adr/0023-serve-starts-and-supervises-agentgateway.md), point 10). The
+final code uses a single `setpriv` and no `--pdeathsig`. A SIGKILL of `serve` leaves the gateway
+running and holding ports 4000 and 15021, and the next `serve` start refuses because 15021
+answers.
+
+A final run with the final code is recorded below.
+
+### Final run
+
+Pod mode, 2026-12-21, on the final code: a single `setpriv` drop and no `--pdeathsig`. Colima VM,
+k3s v1.35.0+k3s1, kernel 6.8.0-117-generic (re-checked), agentgateway 1.8.1, srt 0.0.83, Claude
+Code 2.1.353, opencode v2.6.6, util-linux setpriv 2.38.1, amd64, one machine, one cycle per mode.
+
+| Check | Result |
+| --- | --- |
+| Claude mode | checks 1, 2, 3, 4, 6, 7 PASS; check 5 NOT RUN; failures 0; exit 0 |
+| opencode mode | all seven checks PASS (check 5: 3 chat-completions lines); failures 0; exit 0 |
+| Check 6 (claude) | all parts PASS: gateway pid 50 is a child of `serve` pid 41, uid 1001; `SESSION_KEY` absent from `serve`'s environ; no `config.session.key`; key in no state file; part g exit 1 with no gateway started |
+| E (processes) | 20 (claude), 18 (opencode), all uid and gid 1000; capability holders only the two `apply-seccomp` helpers, in one-line namespaces |
+| F (entries) | 21 (claude), 8 not removable by uid 1002 alone, directory gone after the run; 29 (opencode), 14 |
+| G (gateway stop) | 18 uid-1000 processes gone 1.1 s after the stop began (claude), 1.2 s (opencode); restart worked |
+| H (file descriptors) | 28 fd targets over 8 samples (claude), 25 over 6 (opencode); none sensitive |
+
+Evidence: agentgateway is `serve`'s direct child. Its command line is
+`/var/lib/wce2e/state/bin/agentgateway -f /stage/gen/agentgateway/config.yaml`, with no `setpriv`.
+CapInh, CapPrm, CapEff and CapAmb are 0, CapBnd is 0xc0, and there are no supplementary groups.
+Its environ holds only `SESSION_KEY` (64 characters). `/etc/hosts` maps
+`model-proxy.workcell.internal` only to 127.0.0.1. `serve`'s log has 10 to 11 `agentgateway: `
+lines and no 64-hex string. No `config.session.key` exists anywhere.
+
+In this run the claude-mode `down` failed because the VM had been stopped first, which had already
+removed the pod. The opencode cycle built a fresh pod and its `down` ran normally.

@@ -344,7 +344,7 @@ run_container() {
 redact() { sed -E 's/sk-ant-[A-Za-z0-9_-]*/[REDACTED]/g; s/[0-9A-Fa-f]{64}/[REDACTED]/g'; }
 
 start_procs() {
-  stage "start: agentgateway and workcell serve in the container"
+  stage "start: workcell serve (it starts agentgateway) in the container"
   # Same redaction as `check`: a failed start prints a log tail. pipefail keeps px's exit code.
   px bash /stage/in-pod/start.sh 2>&1 | tr -d '\r' | redact || die "in-pod start.sh failed"
   px curl -fsS -m 5 -o /dev/null -w 'agentgateway ready: HTTP %{http_code}\n' \
@@ -598,8 +598,9 @@ cmd_check() {
   # ADR-0022 (as run.sh): docker exec is root. c4_run.js reads serve's database, so it runs as the
   # serve uid (1002, no capability); an old /work/hello.txt belongs to the harness uid (1000) and
   # /work is sticky, so it is removed as 1000 first.
-  # Group 1003 reads agentgateway's log (as run.sh); serve has no 1003.
-  local as_serve=(setpriv --reuid 1002 --regid 1002 --groups 1000,1003 --inh-caps=-all --)
+  # Uid 1002 also reads serve's own log (0600), where agentgateway's output is (opencode mode counts
+  # request lines in it).
+  local as_serve=(setpriv --reuid 1002 --regid 1002 --groups 1000 --inh-caps=-all --)
   px setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all -- rm -f /work/hello.txt || true
   if [ "$tok" = real ]; then PX_TIMEOUT=330 run_inpod 4 id "${as_serve[@]}" env NODE_NO_WARNINGS=1 node /stage/in-pod/c4_run.js
   else record 4 "NOT RUN" "the token copy holds the placeholder token (token state: ${tok:-unknown})"; fi

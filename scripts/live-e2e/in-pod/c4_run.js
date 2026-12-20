@@ -17,9 +17,10 @@ const runId = `e2e-${Date.now().toString(36)}`;
 // the evidence file.
 const OPENCODE = process.env.WCE2E_MODE === 'opencode';
 const OC_BIN = '/usr/local/bin/opencode';
-// The log is 1001:1003 mode 0640 (start.sh); run.sh drops this script to uid 1002 with group 1003 in
-// opencode mode so it can count lines.
-const AGW_LOG = '/var/lib/wce2e/state/logs/agentgateway.log';
+// `workcell serve` starts agentgateway and copies its output into its own log, each line prefixed
+// "agentgateway: ". That log is 1002:1002 mode 0600; run.sh drops this script to uid 1002 so it can
+// count lines.
+const AGW_LOG = '/var/lib/wce2e/state/serve/workcell.log';
 const EVIDENCE = `${CAPTURE_DIR}/c5-evidence-${runId}.txt`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -27,7 +28,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Count log lines that mention a chat-completions request. Only the count leaves this function.
 function chatLines() {
   try {
-    return fs.readFileSync(AGW_LOG, 'utf8').split('\n').filter((l) => /chat\/completions/.test(l)).length;
+    return fs.readFileSync(AGW_LOG, 'utf8').split('\n').filter((l) => l.startsWith('agentgateway: ') && /chat\/completions/.test(l)).length;
   } catch { return -1; }
 }
 

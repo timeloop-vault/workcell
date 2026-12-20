@@ -30,3 +30,10 @@ model_proxy:
     provider: anthropic
     secret: wce2e-model-token
     auth: subscription
+    # `workcell serve` starts and supervises agentgateway (it makes the SESSION_KEY itself). The
+    # binary is the copy start.sh makes under the state dir; the config is the generated file in
+    # the read-only stage, owned by 1001 (ADR-0022), which only the gateway uid can read.
+    launch:
+      command: /var/lib/wce2e/state/bin/agentgateway
+      config: /stage/gen/agentgateway/config.yaml
+      user: {uid: 1001, gid: 1001}
