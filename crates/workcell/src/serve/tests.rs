@@ -308,3 +308,34 @@ fn load_a_file_instead_of_a_directory_is_an_error() {
     dir.write("plain.yaml", &workflow_text("alpha"));
     assert!(load_workflows(&dir.0.join("plain.yaml")).is_err());
 }
+
+fn gateway_death() -> Option<gateway::GatewayError> {
+    Some(gateway::GatewayError::Exited("exit status: 1".to_owned()))
+}
+
+#[test]
+fn a_gateway_death_is_an_error_only_when_it_ended_serve() {
+    // The gateway's death stopped the server: exit 1.
+    let error = finish(Ok(()), true, gateway_death()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the gateway exited while serving")
+    );
+    // A signal stopped the server and the gateway died during the graceful stop: exit 0.
+    assert!(finish(Ok(()), false, gateway_death()).is_ok());
+    // Nothing died.
+    assert!(finish(Ok(()), false, None).is_ok());
+    // A server failure wins over everything.
+    let failed = finish(
+        Err(anyhow::anyhow!("the server failed")),
+        false,
+        gateway_death(),
+    );
+    assert!(
+        failed
+            .unwrap_err()
+            .to_string()
+            .contains("the server failed")
+    );
+}

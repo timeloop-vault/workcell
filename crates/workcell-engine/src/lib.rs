@@ -21,8 +21,8 @@ pub mod registry;
 pub mod status;
 
 pub use config::{
-    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, HarnessEnvironment,
-    HarnessKind, HarnessUser, SandboxConfig,
+    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, GatewayConfig,
+    HarnessEnvironment, HarnessKind, HarnessUser, SandboxConfig,
 };
 pub use engine::{Engine, EngineError, LocalEngine, RunOutcome};
 pub use error::WorkflowError;

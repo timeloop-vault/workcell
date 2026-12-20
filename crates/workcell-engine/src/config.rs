@@ -8,6 +8,7 @@
 //! never appear here; `env_fixed` values must not be secret.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -116,6 +117,63 @@ impl HarnessUser {
     }
 }
 
+/// How `workcell serve` starts agentgateway, the in-container model proxy. Present only when the
+/// deployment wants serve to run the gateway itself. The gateway's provider key is not here:
+/// the staged `config` file references it, and serve gives the gateway its session key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayConfig {
+    /// Absolute path of the agentgateway binary.
+    pub command: String,
+    /// Absolute path of the generated agentgateway config, staged by the deployment.
+    pub config: String,
+    /// The identity the gateway runs as. Optional; the key is absent when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<HarnessUser>,
+    /// The model proxy host name harnesses use; serve checks it resolves to loopback only.
+    pub proxy_host: String,
+    /// The port the gateway listens on.
+    pub proxy_port: u16,
+    /// The gateway's readiness endpoint, a `127.0.0.1:port` address.
+    pub readiness: String,
+}
+
+impl GatewayConfig {
+    /// The readiness address as a socket address. Always loopback once the config is validated.
+    pub fn readiness_addr(&self) -> Result<SocketAddr, EngineConfigError> {
+        match self.readiness.parse::<SocketAddr>() {
+            Ok(addr) if addr.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST) && addr.port() != 0 => {
+                Ok(addr)
+            }
+            _ => Err(EngineConfigError::GatewayReadiness),
+        }
+    }
+
+    fn validate(&self) -> Result<(), EngineConfigError> {
+        for (field, path) in [("command", &self.command), ("config", &self.config)] {
+            if !is_absolute(path) {
+                return Err(EngineConfigError::GatewayPathNotAbsolute { field });
+            }
+        }
+        if let Some(user) = &self.user {
+            user.validate().map_err(|err| match err {
+                EngineConfigError::InvalidHarnessUser { field } => {
+                    EngineConfigError::InvalidGatewayUser { field }
+                }
+                other => other,
+            })?;
+        }
+        if self.proxy_host.is_empty() {
+            return Err(EngineConfigError::GatewayProxyHostEmpty);
+        }
+        if self.proxy_port == 0 {
+            return Err(EngineConfigError::GatewayProxyPortZero);
+        }
+        self.readiness_addr()?;
+        Ok(())
+    }
+}
+
 /// The whole engine config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,6 +187,9 @@ pub struct EngineConfig {
     /// The identity the harness runs as. Optional; the key is absent when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_user: Option<HarnessUser>,
+    /// How serve starts agentgateway. Optional; the key is absent when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<GatewayConfig>,
     /// Agent name to its config.
     pub agents: BTreeMap<String, AgentConfig>,
 }
@@ -173,6 +234,37 @@ pub enum EngineConfigError {
     /// config can still be generated and read elsewhere.
     #[error("harness_user is set, but running the harness as another user needs a Unix host")]
     HarnessUserNeedsUnix,
+
+    /// `gateway.command` or `gateway.config` is not an absolute path.
+    #[error("gateway.{field} must be an absolute path")]
+    GatewayPathNotAbsolute {
+        /// `command` or `config`.
+        field: &'static str,
+    },
+
+    /// `gateway.user.uid` or `gateway.user.gid` is outside `1..=65535` (0 would be root).
+    #[error("gateway.user.{field} must be between 1 and 65535 (the gateway is never root)")]
+    InvalidGatewayUser {
+        /// `uid` or `gid`.
+        field: &'static str,
+    },
+
+    /// `gateway.proxy_host` is empty.
+    #[error("gateway.proxy_host must not be empty")]
+    GatewayProxyHostEmpty,
+
+    /// `gateway.proxy_port` is 0.
+    #[error("gateway.proxy_port must not be 0")]
+    GatewayProxyPortZero,
+
+    /// `gateway.readiness` is not a `127.0.0.1:port` address.
+    #[error("gateway.readiness must be an address on 127.0.0.1 with a non-zero port")]
+    GatewayReadiness,
+
+    /// `gateway.user` is set but this host is not Unix. Only
+    /// [`EngineConfig::validate_for_host`] reports it.
+    #[error("gateway.user is set, but running the gateway as another user needs a Unix host")]
+    GatewayUserNeedsUnix,
 
     /// An agent passes a credential-named variable through from the engine's environment.
     #[error("agent `{agent}` passes through `{name}`, which is a credential name")]
@@ -240,6 +332,9 @@ impl EngineConfig {
         if let Some(user) = &config.harness_user {
             user.validate()?;
         }
+        if let Some(gateway) = &config.gateway {
+            gateway.validate()?;
+        }
         for (name, agent) in &config.agents {
             check_env(name, agent)?;
             let has_ask_config = agent.env_fixed.get(OPENCODE_CONFIG_ENV).is_some_and(|v| {
@@ -265,7 +360,16 @@ impl EngineConfig {
         if self.harness_user.is_some() {
             return Err(EngineConfigError::HarnessUserNeedsUnix);
         }
+        #[cfg(not(unix))]
+        if self.gateway.as_ref().is_some_and(|g| g.user.is_some()) {
+            return Err(EngineConfigError::GatewayUserNeedsUnix);
+        }
         Ok(())
+    }
+
+    /// How serve starts agentgateway, or `None` when the deployment runs it elsewhere.
+    pub fn gateway(&self) -> Option<&GatewayConfig> {
+        self.gateway.as_ref()
     }
 
     /// Pretty JSON with one trailing newline. The output is deterministic.
@@ -474,6 +578,124 @@ mod tests {
                 .to_string()
                 .contains("Unix")
         );
+    }
+
+    fn gateway_json() -> serde_json::Value {
+        serde_json::json!({
+            "command": "/usr/local/bin/agentgateway",
+            "config": "/etc/workcell/agentgateway/config.yaml",
+            "user": {"uid": 1002, "gid": 1002},
+            "proxy_host": "model-proxy.example.com",
+            "proxy_port": 8080,
+            "readiness": "127.0.0.1:15021"
+        })
+    }
+
+    #[test]
+    fn gateway_defaults_to_none_and_round_trips() {
+        let config = EngineConfig::from_json(SAMPLE).unwrap();
+        assert!(config.gateway().is_none());
+        assert!(!config.to_json().unwrap().contains("gateway"));
+        let mut v = sample_value();
+        v["gateway"] = gateway_json();
+        let config = load(&v).unwrap();
+        let gateway = config.gateway().unwrap();
+        assert_eq!(gateway.proxy_port, 8080);
+        assert_eq!(
+            gateway.user,
+            Some(HarnessUser {
+                uid: 1002,
+                gid: 1002
+            })
+        );
+        assert_eq!(
+            gateway.readiness_addr().unwrap().to_string(),
+            "127.0.0.1:15021"
+        );
+        let text = config.to_json().unwrap();
+        assert_eq!(EngineConfig::from_json(&text).unwrap(), config);
+        // The user is optional and its key is then absent.
+        v["gateway"].as_object_mut().unwrap().remove("user");
+        let config = load(&v).unwrap();
+        assert_eq!(config.gateway().unwrap().user, None);
+        assert!(!config.to_json().unwrap().contains("\"user\""));
+    }
+
+    #[test]
+    fn gateway_rules_are_enforced() {
+        let broken = |key: &str, value: serde_json::Value| {
+            let mut v = sample_value();
+            v["gateway"] = gateway_json();
+            v["gateway"][key] = value;
+            load(&v)
+        };
+        assert!(matches!(
+            broken("command", "agentgateway".into()),
+            Err(EngineConfigError::GatewayPathNotAbsolute { field: "command" })
+        ));
+        assert!(matches!(
+            broken("config", "config.yaml".into()),
+            Err(EngineConfigError::GatewayPathNotAbsolute { field: "config" })
+        ));
+        assert!(matches!(
+            broken("proxy_host", "".into()),
+            Err(EngineConfigError::GatewayProxyHostEmpty)
+        ));
+        assert!(matches!(
+            broken("proxy_port", 0.into()),
+            Err(EngineConfigError::GatewayProxyPortZero)
+        ));
+        assert!(matches!(
+            broken("proxy_port", 70000.into()),
+            Err(EngineConfigError::Json(_))
+        ));
+        for readiness in [
+            "0.0.0.0:15021",
+            "10.0.0.1:15021",
+            "127.0.0.1:0",
+            "localhost:1",
+            "x",
+        ] {
+            assert!(
+                matches!(
+                    broken("readiness", readiness.into()),
+                    Err(EngineConfigError::GatewayReadiness)
+                ),
+                "{readiness}"
+            );
+        }
+        for (uid, gid, field) in [(0, 1002, "uid"), (1002, 0, "gid"), (65536, 1, "uid")] {
+            assert!(matches!(
+                broken("user", serde_json::json!({"uid": uid, "gid": gid})),
+                Err(EngineConfigError::InvalidGatewayUser { field: f }) if f == field
+            ));
+        }
+        assert!(matches!(
+            broken("extra", 1.into()),
+            Err(EngineConfigError::Json(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_for_host_accepts_a_gateway_user_on_unix() {
+        let mut v = sample_value();
+        v["gateway"] = gateway_json();
+        assert!(load(&v).unwrap().validate_for_host().is_ok());
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn validate_for_host_rejects_a_gateway_user_off_unix() {
+        let mut v = sample_value();
+        v["gateway"] = gateway_json();
+        let config = load(&v).unwrap();
+        assert!(matches!(
+            config.validate_for_host(),
+            Err(EngineConfigError::GatewayUserNeedsUnix)
+        ));
+        v["gateway"].as_object_mut().unwrap().remove("user");
+        assert!(load(&v).unwrap().validate_for_host().is_ok());
     }
 
     #[test]

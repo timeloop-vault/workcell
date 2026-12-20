@@ -10,9 +10,46 @@ llm:
   gateways: models
   policies:
     transformations:
-      request:
-        set:
-          anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+      conditional:
+      - condition: "\"accept\" in request.headers && \"anthropic-beta\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"], \"anthropic-beta\": request.headers[\"anthropic-beta\"], \"user-agent\": request.headers[\"user-agent\"]}"
+          set:
+            anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+      - condition: "\"accept\" in request.headers && \"anthropic-beta\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"], \"anthropic-beta\": request.headers[\"anthropic-beta\"]}"
+          set:
+            anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+      - condition: "\"accept\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"], \"user-agent\": request.headers[\"user-agent\"]}"
+          set:
+            anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+      - condition: "\"accept\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"]}"
+          set:
+            anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+      - condition: "\"anthropic-beta\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"anthropic-beta\": request.headers[\"anthropic-beta\"], \"user-agent\": request.headers[\"user-agent\"]}"
+          set:
+            anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+      - condition: "\"anthropic-beta\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"anthropic-beta\": request.headers[\"anthropic-beta\"]}"
+          set:
+            anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+      - condition: "\"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"user-agent\": request.headers[\"user-agent\"]}"
+          set:
+            anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+      - request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\"}"
+          set:
+            anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
   models:
   - name: "*"
     provider: anthropic

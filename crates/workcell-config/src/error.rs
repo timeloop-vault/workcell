@@ -216,9 +216,55 @@ pub enum GatewayError {
     /// `model` is empty, or has whitespace or control characters. The value is not printed.
     #[error("model must not be empty or contain whitespace or control characters")]
     ModelInvalid,
+    /// `launch.command` or `launch.config` is not an absolute path. The path is not printed.
+    #[error("launch.{field} must be an absolute path")]
+    LaunchPathNotAbsolute {
+        /// `command` or `config`.
+        field: &'static str,
+    },
+    /// `launch.command` or `launch.config` has a control character (or U+2028/U+2029).
+    #[error("launch.{field} may not contain control characters")]
+    LaunchControlChar {
+        /// `command` or `config`.
+        field: &'static str,
+    },
+    /// `launch.user.uid` or `launch.user.gid` is outside `1..=65535` (0 would be root).
+    #[error("launch.user.{field} must be between 1 and 65535 (the gateway is never root)")]
+    LaunchUserRange {
+        /// `uid` or `gid`.
+        field: &'static str,
+    },
     /// `model` with the `anthropic` provider, where nothing uses it.
     #[error("model is only used with provider openai-compatible")]
     ModelNeedsOpenAiCompatible,
+    /// `launch` with a secret from an environment variable: serve starts the gateway with a
+    /// cleared environment, so it would never see the variable.
+    #[error(
+        "with `launch`, the gateway secret must be a file: serve starts the gateway with a clean \
+         environment, so an `env` source would never reach it"
+    )]
+    LaunchNeedsFileSecret,
+    /// `egress.port` is 0.
+    #[error("egress.port must be between 1 and 65535")]
+    EgressPortRange,
+    /// `egress.port` is the model port or a port the gateway keeps for itself.
+    #[error(
+        "egress.port must not be the model_proxy.url port, 15020 or 15021; the gateway keeps the \
+         last two for stats and readiness"
+    )]
+    EgressPortClash,
+    /// `egress.hosts` is empty.
+    #[error("egress.hosts must list at least one host")]
+    EgressHostsEmpty,
+    /// An `egress.hosts` entry is not a plain hostname. The value is not printed.
+    #[error(
+        "egress.hosts entry {index} is not a plain hostname (no scheme, port, path, wildcard or \
+         trailing dot)"
+    )]
+    EgressHostInvalid {
+        /// The position of the entry, from 0.
+        index: usize,
+    },
 }
 
 /// Why a model proxy URL was refused. None of these messages quotes the URL.

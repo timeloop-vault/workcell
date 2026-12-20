@@ -32,7 +32,8 @@ pub use generate::{
     GeneratedFile, OPENCODE_ASK_ALL_JSON, OPENCODE_CONFIG_PATH, generate, generate_for, write_tree,
 };
 pub use model::{
-    Agent, Gateway, GatewayAuth, GatewayProvider, HarnessKey, HarnessSettings, ModelProxy,
-    SandboxKind, SandboxSettings, SecretSource, WorkcellConfig, harness_name, parse_harness,
+    Agent, Gateway, GatewayAuth, GatewayEgress, GatewayProvider, HarnessKey, HarnessSettings,
+    ModelProxy, SandboxKind, SandboxSettings, SecretSource, WorkcellConfig, harness_name,
+    parse_harness,
 };
 pub use validate::{CONFIG_VERSION, load};

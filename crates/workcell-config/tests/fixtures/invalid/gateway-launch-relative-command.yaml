@@ -1,0 +1,17 @@
+version: 1
+harness: claude-code
+agents:
+  coder:
+    permissions:
+      read: allow
+secrets:
+  example-model-key:
+    file: /run/secrets/example-model-key
+model_proxy:
+  url: http://model-proxy.workcell.internal:4000
+  gateway:
+    provider: anthropic
+    secret: example-model-key
+    launch:
+      command: agentgateway
+      config: /etc/workcell/agentgateway/config.yaml

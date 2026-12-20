@@ -1,0 +1,22 @@
+version: 1
+harness: claude-code
+agents:
+  coder:
+    permissions:
+      read: allow
+      edit: ask
+secrets:
+  example-model-key:
+    file: /run/secrets/example-model-key
+sandbox:
+  kind: srt
+  allowed_domains: [registry.example.com]
+model_proxy:
+  url: http://model-proxy.workcell.internal:4000
+  gateway:
+    provider: anthropic
+    secret: example-model-key
+    upstream: https://api.example.com/v1
+    egress:
+      port: 4000
+      hosts: [example.com, api.example.org]

@@ -11,7 +11,7 @@ use std::path::{Component, Path};
 
 use workcell_engine::acp::{CLAUDE_EXECUTABLE_ENV, OPENCODE_CONFIG_ENV, PLACEHOLDER_CREDENTIAL};
 use workcell_engine::{
-    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, HarnessKind, SandboxConfig,
+    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, GatewayConfig, HarnessKind, SandboxConfig,
 };
 
 use crate::error::{GenerateError, WriteError};
@@ -82,6 +82,7 @@ pub fn generate_for(
             .clone()
             .unwrap_or_else(|| DEFAULT_SESSIONS_ROOT.to_string()),
         harness_user: config.harness_user,
+        gateway: gateway_config(gateway.as_ref(), proxy_host.as_deref()),
         sandbox: sandbox_config(
             config,
             // Open the proxy only for a harness that is given settings pointing at it.
@@ -130,6 +131,21 @@ pub fn generate_for(
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+/// The engine's `gateway` section: only when `launch` is set.
+fn gateway_config(plan: Option<&GatewayPlan>, proxy_host: Option<&str>) -> Option<GatewayConfig> {
+    let plan = plan?;
+    let launch = plan.launch()?;
+    Some(GatewayConfig {
+        command: launch.command.clone(),
+        config: launch.config.clone(),
+        user: launch.user,
+        // A gateway implies a model proxy URL, hence a host.
+        proxy_host: proxy_host.unwrap_or_default().to_string(),
+        proxy_port: plan.port,
+        readiness: GatewayPlan::readiness_addr(),
+    })
 }
 
 /// Whether `harness` is given settings that point at the model proxy: Claude Code always,

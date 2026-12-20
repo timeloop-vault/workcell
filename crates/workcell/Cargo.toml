@@ -17,7 +17,24 @@ serde.workspace = true
 serde_json.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "time", "io-util", "sync"] }
+# SESSION_KEY for the gateway needs OS randomness; no other direct dependency provides it. The
+# version is the one already in the lock file.
+getrandom = "0.4"
+# The typed error of the gateway module; already a workspace dependency.
+thiserror.workspace = true
+
+# Signals the gateway's process group on Unix without `unsafe` (a safe wrapper over kill(2)).
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+# A stand-in for agentgateway for the serve tests: reads a JSON behaviour file given as `-f`,
+# serves /healthz/ready and records its environment.
+[[bin]]
+name = "fake-agentgateway"
+path = "tests/fake_gateway/fake_agentgateway.rs"
+test = false
+doc = false
 
 [dev-dependencies]
 tower.workspace = true

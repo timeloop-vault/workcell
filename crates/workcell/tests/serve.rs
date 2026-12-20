@@ -254,12 +254,41 @@ impl Server {
         self.stderr.snapshot()
     }
 
+    /// Wait for the child to end by itself.
+    fn wait_exit(&mut self, patience: Duration) -> std::process::ExitStatus {
+        let deadline = Instant::now() + patience;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("poll the child") {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "serve did not exit; stderr {:?}",
+                self.stderr_lines()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Kill exactly this child and wait for it.
     fn stop(mut self) {
         self.kill();
     }
 
     fn kill(&mut self) {
+        // Ask serve to stop first (unix): it stops its gateway before it exits, so no fake
+        // outlives the test holding its readiness port. SIGKILL alone orphaned the fake for up to
+        // its lifetime limit.
+        #[cfg(unix)]
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = Command::new("kill")
+                .args(["-TERM", &self.child.id().to_string()])
+                .status();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -659,6 +688,355 @@ fn a_non_loopback_address_without_the_override_exits_before_listening() {
         "{stderr}"
     );
     assert!(stderr.contains("--allow-non-loopback"), "{stderr}");
+}
+
+/// The fake gateway is a binary of this crate, next to `workcell`; Cargo builds it for the tests.
+fn fake_gateway() -> &'static str {
+    env!("CARGO_BIN_EXE_fake-agentgateway")
+}
+
+/// What `add_gateway` set up.
+struct Gw {
+    /// Where the fake dumps its environment.
+    dump: PathBuf,
+    /// The readiness address; it is free again only when the fake process is gone.
+    readiness: SocketAddr,
+    /// Held for the test's duration: fake-gateway tests run one at a time. Declared last in the
+    /// tests' locals' order so it is released after the `Server` that uses the fake is stopped.
+    _serial: std::sync::MutexGuard<'static, ()>,
+}
+
+/// Why the fake-gateway tests are serialized and pick ports from a fixed range: serve refuses to
+/// start when the readiness address already answers, and the old way (bind `127.0.0.1:0`, drop,
+/// hand the port to the fake) raced with every other `127.0.0.1:0` bind in this binary (serve's
+/// own listener, other tests' probes) and with a fake still alive from an earlier test. Ports here
+/// come from below the OS ephemeral ranges, so `:0` binds never take them.
+static GATEWAY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn free_readiness_port() -> SocketAddr {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    // Spread processes (concurrent test runs) over the range, then walk until a bind works.
+    let start = 20_000 + (std::process::id() % 8_000) as u16;
+    loop {
+        let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let offset = (u32::from(start - 20_000) + u32::from(step)) % 10_000;
+        let port = 20_000 + u16::try_from(offset).unwrap_or(0);
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+        if std::net::TcpListener::bind(addr).is_ok() {
+            return addr;
+        }
+    }
+}
+
+impl Gw {
+    fn seen(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(&self.dump).unwrap()).unwrap()
+    }
+
+    fn assert_gone(&self) {
+        std::net::TcpListener::bind(self.readiness).expect("the gateway process is gone");
+    }
+}
+
+fn add_gateway(world: &World, proxy_host: &str) -> Gw {
+    add_gateway_with(world, proxy_host, json!({}))
+}
+
+/// Adds a `gateway` section for the fake gateway to the world's engine config and writes its
+/// behaviour file, with `extra` keys laid over the defaults. A stray fake from a killed `serve`
+/// ends by itself after thirty seconds.
+fn add_gateway_with(world: &World, proxy_host: &str, extra: Value) -> Gw {
+    let serial = GATEWAY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let ready_addr = free_readiness_port();
+    let readiness = ready_addr.to_string();
+    let dump = world.dir.path("gateway-env.json");
+    let behaviour = world.dir.path("gateway-behaviour.json");
+    let mut body = json!({
+        "readiness": readiness,
+        "ready_after_ms": 300,
+        "env_dump": dump.to_string_lossy(),
+        "max_lifetime_ms": 30_000,
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    std::fs::write(&behaviour, body.to_string()).unwrap();
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
+    config["gateway"] = json!({
+        "command": fake_gateway(),
+        "config": behaviour.to_string_lossy(),
+        "proxy_host": proxy_host,
+        "proxy_port": 4000,
+        "readiness": readiness,
+    });
+    std::fs::write(world.config(), config.to_string()).unwrap();
+    Gw {
+        dump,
+        readiness: ready_addr,
+        _serial: serial,
+    }
+}
+
+/// Runs `serve` for this world to its end and returns what it printed. For starts that fail, and
+/// for a gateway that dies while serving; the fake's lifetime limit bounds a hang.
+fn run_serve(world: &World) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_workcell"))
+        .args(["serve", "--config"])
+        .arg(world.config())
+        .arg("--workflows")
+        .arg(world.workflows())
+        .arg("--db")
+        .arg(world.db())
+        .args(["--listen", "127.0.0.1:0"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn is_hex_key(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+#[test]
+fn serve_starts_the_gateway_and_gives_it_a_session_key() {
+    let world = World::new("gateway", &hello());
+    let gateway = add_gateway(&world, "127.0.0.1");
+    let server = world.serve();
+    let seen = gateway.seen();
+    assert!(is_hex_key(seen["session_key"].as_str().unwrap()), "{seen}");
+    assert_eq!(server.get("/v1/runs").status, 200);
+}
+
+#[test]
+fn the_gateway_gets_a_fresh_session_key_and_nothing_else_from_serve() {
+    let mut keys = Vec::new();
+    for tag in ["key-a", "key-b"] {
+        let world = World::new(tag, &hello());
+        let gateway = add_gateway(&world, "127.0.0.1");
+        let _server = world.serve();
+        let seen = gateway.seen();
+        assert_eq!(seen["session_key_len"], 64, "{seen}");
+        // Only the key, plus what the platform cannot start a process without.
+        let names: Vec<String> = seen["env_names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap().to_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "SESSION_KEY"), "{names:?}");
+        for name in &names {
+            assert!(
+                name == "SESSION_KEY" || name.eq_ignore_ascii_case("SystemRoot"),
+                "unexpected variable {name} in the gateway environment: {names:?}"
+            );
+        }
+        keys.push(seen["session_key"].as_str().unwrap().to_owned());
+    }
+    assert!(keys.iter().all(|key| is_hex_key(key)), "{keys:?}");
+    assert_ne!(keys[0], keys[1], "each start gets a fresh key");
+}
+
+#[test]
+fn the_session_key_does_not_reach_the_harness() {
+    let world = World::new("keyharness", &hello());
+    let _gateway = add_gateway(&world, "127.0.0.1");
+    let server = world.serve();
+    let started = server.post_run(&json!({"workflow": WORKFLOW_NAME, "run_id": "r"}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let done = server.wait_state("r", &["completed", "failed"]);
+    assert_eq!(done["state"], "completed", "{done}");
+    let journal = std::fs::read_to_string(world.dir.path("agent").join("journal.jsonl")).unwrap();
+    let start: Value = journal
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["ev"] == "start")
+        .expect("the agent journalled its start");
+    let names = start["env"].as_array().unwrap();
+    assert!(!names.is_empty(), "the agent reported its environment");
+    assert!(
+        !names.iter().any(|n| n == "SESSION_KEY"),
+        "SESSION_KEY leaked into the harness: {names:?}"
+    );
+}
+
+#[test]
+fn serve_listens_only_once_the_gateway_is_ready() {
+    let world = World::new("gatewayready", &hello());
+    let gateway = add_gateway_with(&world, "127.0.0.1", json!({"ready_after_ms": 1500}));
+    let spawned = Instant::now();
+    let server = world.serve();
+    // The fake starts after serve does, so its 1.5 s of not-ready begin after `spawned`. A serve
+    // that did not wait for it would be listening long before.
+    assert!(
+        spawned.elapsed() >= Duration::from_millis(1500),
+        "listening after only {:?}",
+        spawned.elapsed()
+    );
+    assert!(gateway.dump.exists());
+    assert_eq!(server.get("/v1/runs").status, 200);
+}
+
+#[test]
+fn a_gateway_that_exits_before_it_is_ready_stops_serve_before_listening() {
+    let world = World::new("gatewayearly", &hello());
+    let gateway = add_gateway_with(
+        &world,
+        "127.0.0.1",
+        json!({"ready_after_ms": 60_000, "exit_after_ms": 300}),
+    );
+    let output = run_serve(&world);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "nothing is listening");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the gateway exited before it was ready"),
+        "{stderr}"
+    );
+    gateway.assert_gone();
+}
+
+#[test]
+fn a_gateway_that_dies_while_serving_stops_serve_with_status_1() {
+    let world = World::new("gatewaydies", &hello());
+    // Ready at once, then a crash a few seconds in: well after serve is up, with room for a slow
+    // machine to get ready first.
+    let gateway = add_gateway_with(
+        &world,
+        "127.0.0.1",
+        json!({"ready_after_ms": 0, "exit_after_ms": 4000}),
+    );
+    let mut server = world.serve();
+    assert_eq!(server.get("/v1/runs").status, 200);
+    // Nothing signals serve: it must end by itself.
+    let status = server.wait_exit(PATIENCE);
+    assert_eq!(status.code(), Some(1));
+    assert!(
+        server.stderr.wait_for("the gateway exited while serving"),
+        "stderr: {:?}",
+        server.stderr_lines()
+    );
+    gateway.assert_gone();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminated_serve_stops_the_gateway_and_exits_cleanly() {
+    let world = World::new("gatewayterm", &hello());
+    let gateway = add_gateway(&world, "127.0.0.1");
+    let mut server = world.serve();
+    let pid = server.child.id().to_string();
+    let sent = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("run kill");
+    assert!(sent.success());
+    let status = server.wait_exit(PATIENCE);
+    assert_eq!(status.code(), Some(0), "{:?}", server.stderr_lines());
+    // Serve returned only after it stopped the gateway.
+    gateway.assert_gone();
+}
+
+/// A SIGTERM that arrives while the gateway is still starting (not yet ready, so serve is not
+/// listening) must stop serve cleanly and take the gateway with it. Before the handlers were
+/// installed up front, the default action killed serve and orphaned the gateway.
+#[cfg(unix)]
+#[test]
+fn a_terminated_serve_that_is_still_waiting_for_the_gateway_stops_it_and_exits_cleanly() {
+    let world = World::new("gatewaytermearly", &hello());
+    let gateway = add_gateway_with(&world, "127.0.0.1", json!({"ready_after_ms": 25_000}));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_workcell"))
+        .args(["serve", "--config"])
+        .arg(world.config())
+        .arg("--workflows")
+        .arg(world.workflows())
+        .arg("--db")
+        .arg(world.db())
+        .args(["--listen", "127.0.0.1:0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn workcell serve");
+    // The fake writes its dump first thing: it is running, and not ready for 25 s.
+    let deadline = Instant::now() + PATIENCE;
+    while !gateway.dump.exists() {
+        assert!(Instant::now() < deadline, "the gateway never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sent = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(sent.success());
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll serve") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("serve did not exit after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0));
+    gateway.assert_gone();
+}
+
+#[test]
+fn something_already_on_the_readiness_address_refuses_to_start() {
+    let world = World::new("gatewayinuse", &hello());
+    let gateway = add_gateway(&world, "127.0.0.1");
+    // A stale listener, such as a gateway of an earlier serve, holds the readiness port.
+    let _stale = std::net::TcpListener::bind(gateway.readiness).expect("occupy the port");
+    let output = run_serve(&world);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "nothing is listening");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("already listens"), "{stderr}");
+    assert!(!gateway.dump.exists(), "the gateway must not have started");
+}
+
+#[test]
+fn without_a_gateway_section_serve_starts_no_gateway() {
+    // Every other test in this file runs with no `gateway` section and expects serve to listen
+    // and serve runs, for example `a_run_completes_end_to_end_and_the_log_holds_its_events`. This
+    // one pins that nothing in that path reports a gateway.
+    let world = World::new("nogateway", &hello());
+    let server = world.serve();
+    assert_eq!(server.get("/v1/runs").status, 200);
+    assert!(
+        !server
+            .stderr_lines()
+            .iter()
+            .any(|line| line.contains("gateway")),
+        "stderr: {:?}",
+        server.stderr_lines()
+    );
+}
+
+#[test]
+fn a_proxy_host_that_does_not_resolve_to_loopback_refuses_to_start() {
+    let world = World::new("gatewayhost", &hello());
+    let dump = add_gateway(&world, "workcell-test.invalid").dump;
+    let output = Command::new(env!("CARGO_BIN_EXE_workcell"))
+        .args(["serve", "--config"])
+        .arg(world.config())
+        .arg("--workflows")
+        .arg(world.workflows())
+        .arg("--db")
+        .arg(world.db())
+        .args(["--listen", "127.0.0.1:0"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "nothing is listening");
+    assert!(!dump.exists(), "the gateway must not have been started");
 }
 
 #[test]

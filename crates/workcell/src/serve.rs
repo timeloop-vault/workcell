@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -16,38 +17,102 @@ use workcell_engine::{
 
 use crate::api::{WorkflowMap, router};
 
-/// Resolves when the process should stop: Ctrl-C everywhere, and SIGTERM on Unix, which is the
-/// normal stop signal in a container. A handler that cannot be installed is reported on stderr
-/// and the other signal still works; with neither, the server keeps serving.
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        if tokio::signal::ctrl_c().await.is_err() {
-            eprintln!("workcell: cannot listen for Ctrl-C");
-            std::future::pending::<()>().await;
-        }
-    };
+/// The stop signals: Ctrl-C everywhere, and SIGTERM on Unix, which is the normal stop signal in a
+/// container. The handlers are installed when this is created, not when it is first polled, so a
+/// signal that arrives while `serve` is still starting is held, not answered with the default
+/// action (which would kill `serve` and leave the gateway running). A handler that cannot be
+/// installed is reported on stderr and the other signal still works; with neither, only a kill
+/// stops the server.
+struct StopSignals {
     #[cfg(unix)]
-    let terminate = async {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                term.recv().await;
-            }
-            Err(error) => {
-                eprintln!(
-                    "workcell: cannot listen for SIGTERM, only Ctrl-C stops the server: {error}"
-                );
-                std::future::pending::<()>().await;
+    interrupt: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    terminate: Option<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    ctrl_c: Option<tokio::signal::windows::CtrlC>,
+}
+
+impl StopSignals {
+    /// Installs the handlers. Must run inside the tokio runtime's context.
+    fn install() -> Self {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let handler = |kind: SignalKind, name: &str| match signal(kind) {
+                Ok(handler) => Some(handler),
+                Err(error) => {
+                    eprintln!("workcell: cannot listen for {name}: {error}");
+                    None
+                }
+            };
+            Self {
+                interrupt: handler(SignalKind::interrupt(), "SIGINT"),
+                terminate: handler(SignalKind::terminate(), "SIGTERM"),
             }
         }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
+        #[cfg(windows)]
+        {
+            let ctrl_c = tokio::signal::windows::ctrl_c()
+                .inspect_err(|error| eprintln!("workcell: cannot listen for Ctrl-C: {error}"))
+                .ok();
+            Self { ctrl_c }
+        }
+    }
+
+    /// Resolves when a stop signal arrives; never, when no handler could be installed.
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        {
+            async fn one(signal: &mut Option<tokio::signal::unix::Signal>) {
+                match signal {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending().await,
+                }
+            }
+            tokio::select! {
+                () = one(&mut self.interrupt) => {}
+                () = one(&mut self.terminate) => {}
+            }
+        }
+        #[cfg(windows)]
+        match &mut self.ctrl_c {
+            Some(ctrl_c) => {
+                ctrl_c.recv().await;
+            }
+            None => std::future::pending().await,
+        }
     }
 }
+
+/// Runs `future` unless a stop signal comes first, which gives `None`.
+async fn unless_stopped<T>(
+    signals: &mut StopSignals,
+    future: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        () = signals.recv() => None,
+        value = future => Some(value),
+    }
+}
+
+/// The result of `serve` once everything is stopped. The gateway's death is an error only when it
+/// is what ended the server: a gateway that dies during a graceful stop after a signal is part
+/// of that stop, and exits cleanly.
+fn finish(
+    result: Result<()>,
+    gateway_ended_serve: bool,
+    died: Option<gateway::GatewayError>,
+) -> Result<()> {
+    match (result, died) {
+        (Err(error), _) => Err(error),
+        (Ok(()), Some(error)) if gateway_ended_serve => Err(error.into()),
+        (Ok(()), _) => Ok(()),
+    }
+}
+
+mod gateway;
 
 #[cfg(test)]
 mod tests;
@@ -204,7 +269,7 @@ pub fn load_workflows(dir: &Path) -> Result<WorkflowMap> {
         .collect())
 }
 
-/// Wires the control plane and serves until Ctrl-C.
+/// Wires the control plane and serves until Ctrl-C or SIGTERM.
 fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     check_listen(args.listen, args.allow_non_loopback)?;
     let text = std::fs::read_to_string(&args.config)
@@ -212,6 +277,26 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
     let config = EngineConfig::from_json(&text)
         .and_then(|config| config.validate_for_host().map(|()| config))
         .with_context(|| format!("engine config {} is not usable", args.config.display()))?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the async runtime")?;
+    // Before anything that can leave a process behind: a stop signal from here on is held until
+    // it is handled, never answered with the default action.
+    let mut signals = {
+        let _context = runtime.enter();
+        StopSignals::install()
+    };
+    // The model proxy name must resolve to 127.0.0.1 only.
+    if let Some(gateway) = config.gateway() {
+        match runtime.block_on(unless_stopped(
+            &mut signals,
+            gateway::check_proxy_host(gateway),
+        )) {
+            None => return Ok(()),
+            Some(checked) => checked?,
+        }
+    }
     let workflows = Arc::new(load_workflows(&args.workflows)?);
     let log = EventLog::open(&args.db)
         .with_context(|| format!("cannot open event log {}", args.db.display()))?;
@@ -219,15 +304,62 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
     let engine = Arc::new(LocalEngine::new(log.clone(), executor));
     let registry = RunRegistry::new(engine, log);
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("cannot start the async runtime")?;
+    // The gateway is started last of the fallible set-up steps, so nothing after this point can
+    // leave it running: it is stopped below on every path. It is launched here, on the main
+    // thread, which lives as long as `serve`: its parent-death signal follows this thread.
+    let gateway = match config.gateway() {
+        Some(gateway) => Some(gateway::Gateway::spawn(gateway)?),
+        None => None,
+    };
+    if let Some(gateway) = &gateway {
+        match runtime.block_on(unless_stopped(
+            &mut signals,
+            gateway.wait_ready(gateway::READY_LIMIT),
+        )) {
+            None => {
+                // An operator stop while the gateway starts: a clean exit, gateway gone.
+                gateway.clone().stop();
+                return Ok(());
+            }
+            Some(Err(error)) => {
+                gateway.clone().stop();
+                return Err(error.into());
+            }
+            Some(Ok(())) => {}
+        }
+    }
+    // Set when the gateway's death, not a signal, is what stops the server.
+    let gateway_ended_serve = Arc::new(AtomicBool::new(false));
     let result = runtime.block_on(async {
-        let report = registry
-            .resume_interrupted(|name| workflows.get(name).cloned())
-            .await
-            .context("cannot resume interrupted runs")?;
+        if let Some(gateway) = &gateway {
+            gateway.watch();
+        }
+        // A gateway that dies stops the server the same way a signal does (fail fast).
+        let watched = gateway.clone();
+        let flag = Arc::clone(&gateway_ended_serve);
+        let stop = async move {
+            let gateway_exit = async {
+                match &watched {
+                    Some(gateway) => gateway.wait_exit().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = signals.recv() => {}
+                () = gateway_exit => flag.store(true, Ordering::SeqCst),
+            }
+        };
+        let mut stop = Box::pin(stop);
+        let resumed = tokio::select! {
+            () = &mut stop => None,
+            report = registry.resume_interrupted(|name| workflows.get(name).cloned()) => {
+                Some(report.context("cannot resume interrupted runs")?)
+            }
+        };
+        let Some(report) = resumed else {
+            // Stopped while resuming; the resumed runs are dropped below like any others.
+            return Ok(());
+        };
         for run_id in &report.resumed {
             let _ = writeln!(err, "resumed run {run_id}");
         }
@@ -248,12 +380,17 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
             .and_then(|()| out.flush())
             .context("cannot write the listening line")?;
         axum::serve(listener, router(registry, workflows))
-            .with_graceful_shutdown(shutdown_signal())
+            .with_graceful_shutdown(stop)
             .await
             .context("the server failed")
     });
     // Dropping the tasks drops the engine futures, which kill the harness children. The runs
     // show as interrupted and are resumed at the next start.
     runtime.shutdown_timeout(SHUTDOWN_GRACE);
-    result
+    // The gateway goes last: the harnesses are gone, so nothing needs the model proxy any more.
+    let died = gateway.as_ref().and_then(gateway::Gateway::died);
+    if let Some(gateway) = gateway {
+        gateway.stop();
+    }
+    finish(result, gateway_ended_serve.load(Ordering::SeqCst), died)
 }

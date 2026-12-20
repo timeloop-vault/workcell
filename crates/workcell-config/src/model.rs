@@ -128,6 +128,43 @@ pub struct Gateway {
     /// `anthropic`, where nothing uses it.
     #[serde(default)]
     pub model: Option<String>,
+    /// When present, `workcell serve` starts the gateway itself. Optional.
+    #[serde(default)]
+    pub launch: Option<GatewayLaunchSettings>,
+    /// When present, the gateway also runs an egress CONNECT listener pinned to port 443 for the
+    /// listed hosts. Optional; off by default. It sits next to `launch` because it is more
+    /// agentgateway config, generated into the same file.
+    ///
+    /// agentgateway 1.8.1 binds this listener on all interfaces (`bindAddress` is rejected on
+    /// binds), so enable it only together with a network policy that limits who can reach the
+    /// port (the later edge-egress work).
+    #[serde(default)]
+    pub egress: Option<GatewayEgress>,
+}
+
+/// The `model_proxy.gateway.egress` section: an egress proxy for non-model traffic.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayEgress {
+    /// The port of the CONNECT listener. It may not be the model port, 15020 or 15021.
+    pub port: u16,
+    /// The hostnames a client may CONNECT to, on port 443 only. Plain hostnames: no scheme, port,
+    /// path or wildcard.
+    pub hosts: Vec<String>,
+}
+
+/// The `model_proxy.gateway.launch` section: how `workcell serve` starts agentgateway.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayLaunchSettings {
+    /// Absolute path of the agentgateway binary.
+    pub command: String,
+    /// Absolute path where the deployment stages the generated `agentgateway/config.yaml`.
+    pub config: String,
+    /// The uid and gid the gateway runs as (docs/adr/0022). Optional; both fields are required
+    /// when present.
+    #[serde(default)]
+    pub user: Option<HarnessUser>,
 }
 
 impl WorkcellConfig {

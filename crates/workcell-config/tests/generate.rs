@@ -147,6 +147,108 @@ fn golden_gateway_openai_compatible() {
     check_golden("gateway-openai-compatible/expected-opencode", &files);
 }
 
+fn gateway_egress_files() -> Vec<GeneratedFile> {
+    let yaml = fs::read_to_string(fixtures().join("gateway-egress/workcell.yaml")).unwrap();
+    generate_for(&load(&yaml).unwrap(), HarnessKind::ClaudeCode).unwrap()
+}
+
+#[test]
+fn golden_gateway_egress() {
+    check_golden("gateway-egress/expected", &gateway_egress_files());
+}
+
+#[test]
+fn egress_is_in_the_agentgateway_file_only_when_asked_for() {
+    let files = gateway_egress_files();
+    let with = &find(&files, AGENTGATEWAY_CONFIG_PATH).contents;
+    assert!(with.contains("tunnelProtocol: connect"), "{with}");
+    for harness in [HarnessKind::ClaudeCode, HarnessKind::Opencode] {
+        let files = gateway_files(harness);
+        assert!(
+            !find(&files, AGENTGATEWAY_CONFIG_PATH)
+                .contents
+                .contains("binds")
+        );
+    }
+}
+
+fn gateway_launch_files() -> Vec<GeneratedFile> {
+    let yaml = fs::read_to_string(fixtures().join("gateway-launch/workcell.yaml")).unwrap();
+    generate_for(&load(&yaml).unwrap(), HarnessKind::ClaudeCode).unwrap()
+}
+
+#[test]
+fn golden_gateway_launch() {
+    check_golden("gateway-launch/expected", &gateway_launch_files());
+}
+
+#[test]
+fn launch_maps_to_the_engine_gateway_section() {
+    let files = gateway_launch_files();
+    let text = &find(&files, ENGINE_JSON_PATH).contents;
+    assert_eq!(
+        json(text)["gateway"],
+        serde_json::json!({
+            "command": "/usr/local/bin/agentgateway",
+            "config": "/etc/workcell/agentgateway/config.yaml",
+            "user": {"uid": 1001, "gid": 1001},
+            "proxy_host": "model-proxy.workcell.internal",
+            "proxy_port": 4000,
+            "readiness": "127.0.0.1:15021"
+        })
+    );
+    let config = EngineConfig::from_json(text).unwrap();
+    assert_eq!(config.gateway().unwrap().proxy_port, 4000);
+}
+
+#[test]
+fn no_launch_means_no_gateway_key() {
+    for harness in [HarnessKind::ClaudeCode, HarnessKind::Opencode] {
+        let files = gateway_files(harness);
+        assert!(
+            json(&find(&files, ENGINE_JSON_PATH).contents)
+                .get("gateway")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn a_relative_launch_command_is_refused() {
+    assert!(matches!(
+        invalid("gateway-launch-relative-command"),
+        ConfigError::Gateway(GatewayError::LaunchPathNotAbsolute { field: "command" })
+    ));
+}
+
+#[test]
+fn bad_launch_user_and_control_characters_are_refused() {
+    let base = fs::read_to_string(fixtures().join("gateway-launch/workcell.yaml")).unwrap();
+    let err = |from: &str, to: &str| {
+        assert!(base.contains(from));
+        load(&base.replacen(from, to, 1)).unwrap_err()
+    };
+    assert!(matches!(
+        err("uid: 1001", "uid: 0"),
+        ConfigError::Gateway(GatewayError::LaunchUserRange { field: "uid" })
+    ));
+    assert!(matches!(
+        err("gid: 1001", "gid: 65536"),
+        ConfigError::Gateway(GatewayError::LaunchUserRange { field: "gid" })
+    ));
+    assert!(matches!(
+        err(
+            "/etc/workcell/agentgateway/config.yaml",
+            "\"/etc/a\\nb.yaml\""
+        ),
+        ConfigError::Gateway(GatewayError::LaunchControlChar { field: "config" })
+    ));
+    assert!(matches!(
+        err("config: /etc", "extra: 1\n      config: /etc"),
+        ConfigError::Yaml { .. }
+    ));
+}
+
 #[test]
 fn claude_code_with_openai_compatible_writes_nothing_and_fails() {
     let yaml =
@@ -397,6 +499,15 @@ fn invalid_gateway_configs_fail_with_the_specific_error() {
         (
             "gateway-anthropic-with-model",
             GatewayError::ModelNeedsOpenAiCompatible,
+        ),
+        (
+            "gateway-egress-wildcard-host",
+            GatewayError::EgressHostInvalid { index: 0 },
+        ),
+        ("gateway-egress-port-clash", GatewayError::EgressPortClash),
+        (
+            "gateway-launch-env-secret",
+            GatewayError::LaunchNeedsFileSecret,
         ),
     ] {
         assert!(

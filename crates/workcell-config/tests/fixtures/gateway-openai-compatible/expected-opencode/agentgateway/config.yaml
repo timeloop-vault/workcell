@@ -8,6 +8,20 @@ gateways:
     bindAddress: "127.0.0.1"
 llm:
   gateways: models
+  policies:
+    transformations:
+      conditional:
+      - condition: "\"accept\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"accept\": request.headers[\"accept\"], \"user-agent\": request.headers[\"user-agent\"]}"
+      - condition: "\"accept\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"accept\": request.headers[\"accept\"]}"
+      - condition: "\"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"user-agent\": request.headers[\"user-agent\"]}"
+      - request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\"}"
   models:
   - name: "*"
     provider: openAI

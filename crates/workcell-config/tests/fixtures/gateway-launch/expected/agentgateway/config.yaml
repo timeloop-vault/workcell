@@ -1,0 +1,43 @@
+config:
+  adminAddr: "off"
+  readinessAddr: 127.0.0.1:15021
+  statsAddr: 127.0.0.1:15020
+gateways:
+  models:
+    port: 4000
+    bindAddress: "127.0.0.1"
+llm:
+  gateways: models
+  policies:
+    transformations:
+      conditional:
+      - condition: "\"accept\" in request.headers && \"anthropic-beta\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"], \"anthropic-beta\": request.headers[\"anthropic-beta\"], \"user-agent\": request.headers[\"user-agent\"]}"
+      - condition: "\"accept\" in request.headers && \"anthropic-beta\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"], \"anthropic-beta\": request.headers[\"anthropic-beta\"]}"
+      - condition: "\"accept\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"], \"user-agent\": request.headers[\"user-agent\"]}"
+      - condition: "\"accept\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"]}"
+      - condition: "\"anthropic-beta\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"anthropic-beta\": request.headers[\"anthropic-beta\"], \"user-agent\": request.headers[\"user-agent\"]}"
+      - condition: "\"anthropic-beta\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"anthropic-beta\": request.headers[\"anthropic-beta\"]}"
+      - condition: "\"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"user-agent\": request.headers[\"user-agent\"]}"
+      - request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\"}"
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      baseUrl: https://api.example.com/v1
+      apiKey:
+        file: /run/secrets/example-model-key

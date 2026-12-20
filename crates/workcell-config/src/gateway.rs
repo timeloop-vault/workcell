@@ -5,9 +5,13 @@
 //! never the key itself.
 
 use crate::error::{GatewayError, GenerateError};
-use crate::model::{GatewayAuth, GatewayProvider, SecretSource, WorkcellConfig};
+use crate::model::{
+    GatewayAuth, GatewayEgress, GatewayLaunchSettings, GatewayProvider, SecretSource,
+    WorkcellConfig,
+};
 use crate::validate::{host_of_url, is_absolute};
 use serde::Serialize;
+use workcell_engine::EngineConfigError;
 
 /// A CEL expression for the `anthropic-beta` request header in subscription mode. Anthropic
 /// accepts an OAuth bearer token only when the header lists `oauth-2025-04-20`. The expression
@@ -15,6 +19,15 @@ use serde::Serialize;
 /// once: it appends the flag when the header is present without it, sets the header to the flag
 /// alone when the header is absent, and changes nothing when the flag is already there.
 pub(crate) const OAUTH_BETA_CEL: &str = r#""anthropic-beta" in request.headers ? (request.headers["anthropic-beta"].contains("oauth-2025-04-20") ? request.headers["anthropic-beta"] : request.headers["anthropic-beta"] + ",oauth-2025-04-20") : "oauth-2025-04-20""#;
+
+/// The egress target: CONNECT to port 443 only. The route's `dynamic.target` is a CEL expression
+/// that yields `host:443` for port 443 and an empty target (a refusal) for any other port, so the
+/// listener cannot be used to reach another port of an allowed host (ADR-0009).
+pub(crate) const EGRESS_TARGET_CEL: &str =
+    r#"destination.port == 443 ? destination.hostname + ":443" : """#;
+
+/// The `anthropic-version` value sent when the client sent none. Anthropic requires the header.
+const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// agentgateway's default readiness port. The generated config pins it to loopback, so
 /// `model_proxy.url` may not use it.
@@ -33,9 +46,28 @@ pub(crate) struct GatewayPlan {
     upstream: Option<String>,
     model: Option<String>,
     secret: SecretSource,
+    launch: Option<GatewayLaunchSettings>,
+    egress: Option<EgressPlan>,
+}
+
+/// A checked `egress` section: hosts are lower case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EgressPlan {
+    port: u16,
+    hosts: Vec<String>,
 }
 
 impl GatewayPlan {
+    /// How serve starts the gateway, when `launch` is set.
+    pub fn launch(&self) -> Option<&GatewayLaunchSettings> {
+        self.launch.as_ref()
+    }
+
+    /// The readiness address the gateway config pins to loopback.
+    pub fn readiness_addr() -> String {
+        format!("127.0.0.1:{READINESS_PORT}")
+    }
+
     /// The path of the key file, when the secret has a `file` source.
     pub fn secret_file(&self) -> Option<&str> {
         match &self.secret {
@@ -69,11 +101,17 @@ impl GatewayPlan {
             SecretSource::File(path) => SecretRef::File { file: path },
             SecretSource::Env(var) => SecretRef::Env(format!("${var}")),
         };
+        let anthropic = self.provider == GatewayProvider::Anthropic;
+        let subscription = self.auth == GatewayAuth::Subscription;
+        let policies = Policies {
+            transformations: Transformations {
+                conditional: header_allowlist(anthropic, subscription),
+            },
+        };
         let base_url = self.upstream.as_deref();
-        let (policies, params, auth) = match self.auth {
-            // The key goes upstream as `Authorization: Bearer <key>`; no policies, no auth block.
+        let (params, auth) = match self.auth {
+            // The key goes upstream as `Authorization: Bearer <key>`; no auth block.
             GatewayAuth::ApiKey => (
-                None,
                 Some(Params {
                     base_url,
                     api_key: Some(secret),
@@ -81,15 +119,6 @@ impl GatewayPlan {
                 None,
             ),
             GatewayAuth::Subscription => (
-                Some(Policies {
-                    transformations: Transformations {
-                        request: RequestTransform {
-                            set: SetHeaders {
-                                anthropic_beta: OAUTH_BETA_CEL,
-                            },
-                        },
-                    },
-                }),
                 // No upstream means no `params` at all.
                 base_url.map(|base_url| Params {
                     base_url: Some(base_url),
@@ -108,7 +137,7 @@ impl GatewayPlan {
                 }),
             ),
         };
-        let readiness_addr = format!("127.0.0.1:{READINESS_PORT}");
+        let readiness_addr = Self::readiness_addr();
         let stats_addr = format!("127.0.0.1:{STATS_PORT}");
         let file = File {
             config: Management {
@@ -133,9 +162,109 @@ impl GatewayPlan {
                     auth,
                 }],
             },
+            binds: self.egress.as_ref().map(egress_binds),
         };
         Ok(serde_saphyr::to_string(&file)?)
     }
+}
+
+/// The request header allowlist on the model route: `transformations.conditional`, one entry per
+/// present/absent combination of the optional headers, each replacing the whole header set with
+/// exactly the allowed headers that are present. Everything else (cookie, authorization,
+/// x-api-key, x-stainless-*, anything unknown) is dropped before the credential is injected.
+///
+/// Why the combinations are enumerated: in agentgateway 1.8.1 a CEL `replace` map that reads a
+/// header the client did not send, or that builds the map with `map + (cond ? {..} : {})`, fails
+/// open. The expression errors, the transformation is skipped and every client header goes
+/// upstream. So no entry reads a header unguarded: each entry's `condition` tests the optional
+/// headers it reads with `"x" in request.headers`, and the always-sent ones (`content-type`,
+/// `anthropic-version`) are guarded inline with a default. The last entry has no condition and
+/// is the catch-all for "none of the optional headers present".
+///
+/// Kept: `content-type`, `accept`, `user-agent`, and for `anthropic` also `anthropic-version`
+/// and `anthropic-beta`. In `subscription` mode every entry also carries the `anthropic-beta`
+/// `set` (OAuth flag); `set` runs after `replace`.
+///
+/// The Anthropic shapes were measured against a real agentgateway 1.8.1. The OpenAI variant
+/// (the `openai-compatible` provider, ADR-0021) uses the same mechanism and was not measured
+/// against a real binary.
+fn header_allowlist(anthropic: bool, subscription: bool) -> Vec<Conditional<'static>> {
+    let optional: &[&str] = if anthropic {
+        &["accept", "anthropic-beta", "user-agent"]
+    } else {
+        &["accept", "user-agent"]
+    };
+    let guarded = |name: &str, default: &str| {
+        format!(
+            r#""{name}": "{name}" in request.headers ? request.headers["{name}"] : "{default}""#
+        )
+    };
+    let mut entries = Vec::new();
+    // Counting down from all-present to none-present: the most specific entry comes first.
+    for mask in (0..1u32 << optional.len()).rev() {
+        let present: Vec<&str> = optional
+            .iter()
+            .enumerate()
+            // The first optional header is the highest bit.
+            .filter(|(i, _)| mask & (1 << (optional.len() - 1 - i)) != 0)
+            .map(|(_, h)| *h)
+            .collect();
+        let mut fields = vec![guarded("content-type", "application/json")];
+        if anthropic {
+            fields.push(guarded("anthropic-version", DEFAULT_ANTHROPIC_VERSION));
+        }
+        fields.extend(
+            present
+                .iter()
+                .map(|h| format!(r#""{h}": request.headers["{h}"]"#)),
+        );
+        let condition = (!present.is_empty()).then(|| {
+            present
+                .iter()
+                .map(|h| format!(r#""{h}" in request.headers"#))
+                .collect::<Vec<_>>()
+                .join(" && ")
+        });
+        entries.push(Conditional {
+            condition,
+            request: RequestTransform {
+                replace: format!("{{{}}}", fields.join(", ")),
+                set: subscription.then_some(SetHeaders {
+                    anthropic_beta: OAUTH_BETA_CEL,
+                }),
+            },
+        });
+    }
+    entries
+}
+
+/// The egress listener: a CONNECT listener on `port` (all interfaces) and an internal TLS
+/// route that allows only `hosts`, pinned to port 443 by `EGRESS_TARGET_CEL`.
+fn egress_binds(egress: &EgressPlan) -> [Bind<'_>; 2] {
+    [
+        Bind::Connect {
+            port: egress.port,
+            tunnel_protocol: "connect",
+            listeners: [],
+        },
+        Bind::Internal {
+            mode: "internal",
+            listeners: [InternalListener {
+                name: "public-egress",
+                hostname: "*",
+                protocol: "TLS",
+                tcp_routes: [TcpRoute {
+                    name: "allowlist",
+                    hostnames: &egress.hosts,
+                    backends: [DynamicBackend {
+                        dynamic: Dynamic {
+                            target: EGRESS_TARGET_CEL,
+                        },
+                    }],
+                }],
+            }],
+        },
+    ]
 }
 
 // The shape of the agentgateway config. Field order is the output order.
@@ -145,6 +274,50 @@ struct File<'a> {
     config: Management<'a>,
     gateways: Gateways<'a>,
     llm: Llm<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binds: Option<[Bind<'a>; 2]>,
+}
+
+/// The two entries of the egress `binds` block (see `egress_binds`).
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Bind<'a> {
+    Connect {
+        port: u16,
+        #[serde(rename = "tunnelProtocol")]
+        tunnel_protocol: &'a str,
+        listeners: [u8; 0],
+    },
+    Internal {
+        mode: &'a str,
+        listeners: [InternalListener<'a>; 1],
+    },
+}
+
+#[derive(Serialize)]
+struct InternalListener<'a> {
+    name: &'a str,
+    hostname: &'a str,
+    protocol: &'a str,
+    #[serde(rename = "tcpRoutes")]
+    tcp_routes: [TcpRoute<'a>; 1],
+}
+
+#[derive(Serialize)]
+struct TcpRoute<'a> {
+    name: &'a str,
+    hostnames: &'a [String],
+    backends: [DynamicBackend<'a>; 1],
+}
+
+#[derive(Serialize)]
+struct DynamicBackend<'a> {
+    dynamic: Dynamic<'a>,
+}
+
+#[derive(Serialize)]
+struct Dynamic<'a> {
+    target: &'a str,
 }
 
 /// The management endpoints (ADR-0009 hardening): no admin interface, loopback-only stats and
@@ -172,8 +345,7 @@ struct Listener<'a> {
 #[derive(Serialize)]
 struct Llm<'a> {
     gateways: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    policies: Option<Policies<'a>>,
+    policies: Policies<'a>,
     models: [Model<'a>; 1],
 }
 
@@ -184,12 +356,22 @@ struct Policies<'a> {
 
 #[derive(Serialize)]
 struct Transformations<'a> {
+    conditional: Vec<Conditional<'a>>,
+}
+
+/// One allowlist entry. No `condition` means the catch-all.
+#[derive(Serialize)]
+struct Conditional<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    condition: Option<String>,
     request: RequestTransform<'a>,
 }
 
 #[derive(Serialize)]
 struct RequestTransform<'a> {
-    set: SetHeaders<'a>,
+    replace: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    set: Option<SetHeaders<'a>>,
 }
 
 #[derive(Serialize)]
@@ -313,7 +495,34 @@ pub(crate) fn plan(config: &WorkcellConfig) -> Result<Option<GatewayPlan>, Gatew
             return Err(GatewayError::UpstreamControlChar);
         }
     }
+    if let Some(launch) = &gateway.launch {
+        // serve clears the gateway's environment, so only a file secret can reach it.
+        if matches!(secret, SecretSource::Env(_)) {
+            return Err(GatewayError::LaunchNeedsFileSecret);
+        }
+        for (field, path) in [("command", &launch.command), ("config", &launch.config)] {
+            if !is_absolute(path) {
+                return Err(GatewayError::LaunchPathNotAbsolute { field });
+            }
+            if has_unsafe_char(path) {
+                return Err(GatewayError::LaunchControlChar { field });
+            }
+        }
+        if let Some(user) = &launch.user {
+            // One range check, the engine's, so the two cannot drift.
+            if let Err(EngineConfigError::InvalidHarnessUser { field }) = user.validate() {
+                return Err(GatewayError::LaunchUserRange { field });
+            }
+        }
+    }
+    let egress = gateway
+        .egress
+        .as_ref()
+        .map(|egress| egress_plan(egress, port))
+        .transpose()?;
     Ok(Some(GatewayPlan {
+        egress,
+        launch: gateway.launch.clone(),
         port,
         provider: gateway.provider,
         auth: gateway.auth,
@@ -321,6 +530,49 @@ pub(crate) fn plan(config: &WorkcellConfig) -> Result<Option<GatewayPlan>, Gatew
         model: gateway.model.clone(),
         secret,
     }))
+}
+
+/// Check the `egress` section against the model port.
+fn egress_plan(egress: &GatewayEgress, model_port: u16) -> Result<EgressPlan, GatewayError> {
+    if egress.port == 0 {
+        return Err(GatewayError::EgressPortRange);
+    }
+    if [model_port, READINESS_PORT, STATS_PORT].contains(&egress.port) {
+        return Err(GatewayError::EgressPortClash);
+    }
+    if egress.hosts.is_empty() {
+        return Err(GatewayError::EgressHostsEmpty);
+    }
+    if let Some(index) = egress.hosts.iter().position(|h| !is_plain_hostname(h)) {
+        return Err(GatewayError::EgressHostInvalid { index });
+    }
+    Ok(EgressPlan {
+        port: egress.port,
+        hosts: egress
+            .hosts
+            .iter()
+            .map(|h| h.to_ascii_lowercase())
+            .collect(),
+    })
+}
+
+/// A domain name of dot-separated labels (letters, digits, `-`; 1 to 63 characters; no edge `-`),
+/// at most 253 characters, whose last label is not all digits (so not an IPv4 literal). No scheme,
+/// port, path, wildcard or trailing dot.
+fn is_plain_hostname(host: &str) -> bool {
+    let label_ok = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    host.len() <= 253
+        && host.split('.').all(label_ok)
+        && !host
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// The port of an `http` URL with no path. The caller has already run `host_of_url` on it.
@@ -394,6 +646,13 @@ mod tests {
     /// The rendered file parsed back with the loader's YAML crate.
     fn parsed(yaml: &str) -> Value {
         serde_saphyr::from_str(&rendered(yaml)).unwrap()
+    }
+
+    /// The document with the header allowlist removed, which has its own tests.
+    fn without_allowlist(mut value: Value) -> Value {
+        let removed = value["llm"].as_object_mut().unwrap().remove("policies");
+        assert!(removed.is_some(), "no policies in {value}");
+        value
     }
 
     #[test]
@@ -576,7 +835,7 @@ mod tests {
     #[test]
     fn the_rendered_file_round_trips() {
         let upstream = format!("{GW}    upstream: https://api.example.com/v1\n");
-        let value = parsed(&yaml(URL, &upstream));
+        let value = without_allowlist(parsed(&yaml(URL, &upstream)));
         assert_eq!(
             value,
             json!({
@@ -614,7 +873,10 @@ mod tests {
         let value = parsed(&yaml(URL, GW));
         let model = &value["llm"]["models"][0];
         assert!(model.get("auth").is_none());
-        assert!(value["llm"].get("policies").is_none());
+        // The allowlist is there, the subscription beta `set` is not.
+        for entry in conditional(&value) {
+            assert!(entry["request"].get("set").is_none());
+        }
         assert!(model["params"].get("apiKey").is_some());
     }
 
@@ -636,6 +898,13 @@ mod tests {
     fn a_subscription_file_secret_round_trips_exactly() {
         let lines = format!("{SUB}    upstream: https://api.example.com/v1\n");
         let value = parsed(&yaml(URL, &lines));
+        for entry in conditional(&value) {
+            assert_eq!(
+                entry["request"]["set"],
+                json!({"anthropic-beta": OAUTH_BETA_CEL})
+            );
+        }
+        let value = without_allowlist(value);
         assert_eq!(
             value,
             json!({
@@ -647,9 +916,6 @@ mod tests {
                 "gateways": {"models": {"port": 4000, "bindAddress": "127.0.0.1"}},
                 "llm": {
                     "gateways": "models",
-                    "policies": {"transformations": {"request": {"set": {
-                        "anthropic-beta": OAUTH_BETA_CEL
-                    }}}},
                     "models": [{
                         "name": "*",
                         "provider": "anthropic",
@@ -666,7 +932,7 @@ mod tests {
             })
         );
         assert_eq!(
-            value["llm"]["policies"]["transformations"]["request"]["set"]["anthropic-beta"],
+            conditional(&parsed(&yaml(URL, &lines)))[0]["request"]["set"]["anthropic-beta"],
             json!(
                 "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
             )
@@ -701,7 +967,7 @@ mod tests {
         let sub = rendered(&yaml(URL, SUB));
         assert!(!sub.contains("apiKey"), "{sub}");
         let key = rendered(&yaml(URL, GW));
-        for needle in ["auth:", "policies", "Authorization", "anthropic-beta"] {
+        for needle in ["auth:", "Authorization", "oauth-2025-04-20", "set:"] {
             assert!(!key.contains(needle), "{needle} in {key}");
         }
     }
@@ -738,7 +1004,7 @@ mod tests {
 
     #[test]
     fn an_openai_compatible_file_secret_round_trips_exactly() {
-        let value = parsed(&yaml(URL, OAI));
+        let value = without_allowlist(parsed(&yaml(URL, OAI)));
         assert_eq!(
             value,
             json!({
@@ -762,7 +1028,7 @@ mod tests {
             })
         );
         let text = rendered(&yaml(URL, OAI));
-        for needle in ["example-model\n", "policies", "auth:"] {
+        for needle in ["example-model\n", "auth:", "anthropic", "set:"] {
             assert!(!text.contains(needle), "{needle} in {text}");
         }
     }
@@ -948,6 +1214,8 @@ mod tests {
                             json!("127.0.0.1"),
                             "{label}"
                         );
+                        assert_eq!(conditional(&value).len(), 8, "{label}");
+                        assert!(value.get("binds").is_none(), "{label}");
                         let mut all = Vec::new();
                         strings(&value, &mut all);
                         for s in all {
@@ -958,6 +1226,239 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    fn conditional(value: &Value) -> &Vec<Value> {
+        value["llm"]["policies"]["transformations"]["conditional"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no conditional allowlist in {value}"))
+    }
+
+    /// The optional headers an entry's condition tests, in order.
+    fn tested(entry: &Value) -> Vec<String> {
+        match entry.get("condition") {
+            None => Vec::new(),
+            Some(c) => c
+                .as_str()
+                .unwrap()
+                .split(" && ")
+                .map(|part| {
+                    part.strip_suffix(" in request.headers")
+                        .and_then(|p| p.strip_prefix('"'))
+                        .and_then(|p| p.strip_suffix('"'))
+                        .unwrap_or_else(|| panic!("odd condition part {part}"))
+                        .to_string()
+                })
+                .collect(),
+        }
+    }
+
+    /// Every `request.headers["x"]` read in `replace` is guarded: by the entry's condition, or by
+    /// the `"x" in request.headers ? ` right before it.
+    fn assert_no_unguarded_read(entry: &Value, label: &str) {
+        let replace = entry["request"]["replace"].as_str().unwrap();
+        let tested = tested(entry);
+        let mut rest = replace;
+        let mut offset = 0;
+        while let Some(i) = rest.find("request.headers[\"") {
+            let after = &rest[i + "request.headers[\"".len()..];
+            let name = &after[..after.find('"').unwrap()];
+            let before = &replace[..offset + i];
+            let inline = format!("\"{name}\" in request.headers ? ");
+            assert!(
+                tested.iter().any(|t| t == name) || before.ends_with(&inline),
+                "{label}: unguarded read of {name} in {replace}"
+            );
+            let skip = i + "request.headers[\"".len();
+            offset += skip;
+            rest = &rest[skip..];
+        }
+    }
+
+    #[test]
+    fn every_rendering_has_the_full_guarded_allowlist() {
+        let anthropic_keep = ["accept", "anthropic-beta", "user-agent"];
+        let openai_keep = ["accept", "user-agent"];
+        let cases = [
+            ("api-key", GW.to_string(), true),
+            ("subscription", SUB.to_string(), true),
+            ("subscription env", SUB_ENV.to_string(), true),
+            (
+                "api-key upstream",
+                format!("{GW}    upstream: https://api.example.com/v1\n"),
+                true,
+            ),
+            ("openai", OAI.to_string(), false),
+            (
+                "openai env",
+                OAI.replace("example-model-key", "example-git-token"),
+                false,
+            ),
+        ];
+        for (label, lines, anthropic) in cases {
+            let value = parsed(&yaml(URL, &lines));
+            let entries = conditional(&value);
+            let keep: &[&str] = if anthropic {
+                &anthropic_keep
+            } else {
+                &openai_keep
+            };
+            assert_eq!(entries.len(), 1 << keep.len(), "{label}");
+            // Every present/absent combination appears exactly once, the empty one last.
+            let mut seen: Vec<Vec<String>> = entries.iter().map(tested).collect();
+            assert!(seen.last().unwrap().is_empty(), "{label}");
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen.len(), entries.len(), "{label}");
+            for combo in &seen {
+                assert!(combo.iter().all(|h| keep.contains(&h.as_str())), "{label}");
+            }
+            for entry in entries {
+                assert_no_unguarded_read(entry, label);
+                let replace = entry["request"]["replace"].as_str().unwrap();
+                for dropped in ["cookie", "authorization", "x-api-key", "x-stainless"] {
+                    assert!(!replace.contains(dropped), "{label}: {dropped}");
+                }
+                // The replace map holds exactly the tested headers plus the always-guarded ones.
+                for h in tested(entry) {
+                    assert!(replace.contains(&format!("\"{h}\": request.headers[\"{h}\"]")));
+                }
+                assert!(
+                    replace.contains("\"content-type\": \"content-type\" in request.headers ?")
+                );
+                assert_eq!(
+                    replace.contains("anthropic-version"),
+                    anthropic,
+                    "{label}: {replace}"
+                );
+                assert_eq!(
+                    replace.contains("anthropic-beta"),
+                    anthropic && tested(entry).contains(&"anthropic-beta".to_string())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_anthropic_version_defaults_when_the_client_sends_none() {
+        let value = parsed(&yaml(URL, GW));
+        let last = conditional(&value).last().unwrap();
+        assert_eq!(
+            last["request"]["replace"],
+            json!(
+                "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\"}"
+            )
+        );
+        assert!(last.get("condition").is_none());
+    }
+
+    #[test]
+    fn subscription_entries_all_carry_the_beta_set_and_api_key_entries_none() {
+        let sub = parsed(&yaml(URL, SUB));
+        assert_eq!(conditional(&sub).len(), 8);
+        for entry in conditional(&sub) {
+            assert_eq!(
+                entry["request"]["set"],
+                json!({"anthropic-beta": OAUTH_BETA_CEL})
+            );
+        }
+        for lines in [GW, OAI] {
+            for entry in conditional(&parsed(&yaml(URL, lines))) {
+                assert!(entry["request"].get("set").is_none());
+            }
+        }
+    }
+
+    const EGRESS: &str =
+        "    egress:\n      port: 4443\n      hosts: [example.com, Api.Example.org]\n";
+
+    #[test]
+    fn egress_is_off_by_default() {
+        for lines in [GW, SUB, OAI] {
+            let text = rendered(&yaml(URL, lines));
+            assert!(!text.contains("binds"), "{text}");
+            assert!(!text.contains("4443") && !text.contains("tunnelProtocol"));
+        }
+    }
+
+    #[test]
+    fn egress_renders_a_pinned_connect_listener_and_a_host_allowlist() {
+        let value = parsed(&yaml(URL, &format!("{GW}{EGRESS}")));
+        assert_eq!(
+            value["binds"],
+            json!([
+                {"port": 4443, "tunnelProtocol": "connect", "listeners": []},
+                {"mode": "internal", "listeners": [{
+                    "name": "public-egress",
+                    "hostname": "*",
+                    "protocol": "TLS",
+                    "tcpRoutes": [{
+                        "name": "allowlist",
+                        "hostnames": ["example.com", "api.example.org"],
+                        "backends": [{"dynamic": {
+                            "target": "destination.port == 443 ? destination.hostname + \":443\" : \"\""
+                        }}]
+                    }]
+                }]}
+            ])
+        );
+        // The model listener and the allowlist are unchanged by it.
+        assert_eq!(
+            value["gateways"]["models"]["bindAddress"],
+            json!("127.0.0.1")
+        );
+        assert_eq!(conditional(&value).len(), 8);
+    }
+
+    #[test]
+    fn a_bad_egress_is_refused() {
+        let egress = |body: &str| gateway_err(&yaml(URL, &format!("{GW}    egress:\n{body}")));
+        assert_eq!(
+            egress("      port: 0\n      hosts: [example.com]\n"),
+            GatewayError::EgressPortRange
+        );
+        for port in [4000, 15020, 15021] {
+            assert_eq!(
+                egress(&format!("      port: {port}\n      hosts: [example.com]\n")),
+                GatewayError::EgressPortClash,
+                "{port}"
+            );
+        }
+        assert_eq!(
+            egress("      port: 4443\n      hosts: []\n"),
+            GatewayError::EgressHostsEmpty
+        );
+        for bad in [
+            "https://example.com",
+            "example.com:443",
+            "example.com/x",
+            "\"*.example.com\"",
+            "\"*\"",
+            "example.com.",
+            "a..b",
+            "-a.example.com",
+            "192.0.2.1",
+            "\"\"",
+            "\"a b.example.com\"",
+        ] {
+            assert_eq!(
+                egress(&format!(
+                    "      port: 4443\n      hosts: [example.com, {bad}]\n"
+                )),
+                GatewayError::EgressHostInvalid { index: 1 },
+                "{bad}"
+            );
+        }
+        // Out-of-range port, a missing field and an unknown field fail at the YAML layer.
+        for body in [
+            "      port: 70000\n      hosts: [example.com]\n",
+            "      hosts: [example.com]\n",
+            "      port: 4443\n",
+            "      port: 4443\n      hosts: [example.com]\n      extra: 1\n",
+        ] {
+            let result = load(&yaml(URL, &format!("{GW}    egress:\n{body}")));
+            assert!(matches!(result, Err(ConfigError::Yaml { .. })), "{body}");
         }
     }
 
