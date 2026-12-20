@@ -1,0 +1,17 @@
+config:
+  adminAddr: "off"
+  readinessAddr: 127.0.0.1:15021
+  statsAddr: 127.0.0.1:15020
+gateways:
+  models:
+    port: 4000
+    bindAddress: "127.0.0.1"
+llm:
+  gateways: models
+  models:
+  - name: "*"
+    provider: openAI
+    params:
+      baseUrl: http://models.example.com:8000/v1
+      apiKey:
+        file: /run/secrets/example-model-key

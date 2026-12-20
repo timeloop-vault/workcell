@@ -82,10 +82,14 @@ pub struct ModelProxy {
 
 /// Which provider the gateway talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum GatewayProvider {
     /// The Anthropic messages API.
+    #[serde(rename = "anthropic")]
     Anthropic,
+    /// An OpenAI-compatible server (chat completions), such as a self-hosted model server. It
+    /// needs `upstream` and `model`, and only the `api-key` auth mode.
+    #[serde(rename = "openai-compatible")]
+    OpenAiCompatible,
 }
 
 /// How the gateway presents the secret to the provider.
@@ -109,12 +113,18 @@ pub struct Gateway {
     pub provider: GatewayProvider,
     /// Name of the entry in `secrets` that holds the provider key or token.
     pub secret: String,
-    /// How the secret is sent: `api-key` (default) or `subscription`.
+    /// How the secret is sent: `api-key` (default) or `subscription`. `subscription` is the
+    /// Anthropic subscription token mode, so `openai-compatible` refuses it.
     #[serde(default)]
     pub auth: GatewayAuth,
-    /// Base URL of the upstream model API. Optional; the provider default when absent.
+    /// Base URL of the upstream model API. Optional for `anthropic` (the provider default when
+    /// absent); required for `openai-compatible`, which has no default server.
     #[serde(default)]
     pub upstream: Option<String>,
+    /// The model id the upstream server serves. Required for `openai-compatible`; refused for
+    /// `anthropic`, where nothing uses it.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 impl WorkcellConfig {

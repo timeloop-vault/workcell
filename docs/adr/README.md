@@ -37,6 +37,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0018 | [Model proxy in the same container: one allow-listed loopback port](0018-model-proxy-over-one-loopback-port.md) | Accepted | 2026-12-19 |
 | 0019 | [Control plane REST API: start, status and list of runs](0019-control-plane-rest-api.md) | Accepted | 2026-12-19 |
 | 0020 | [Generated agentgateway config: management endpoints on loopback, and subscription token injection](0020-agentgateway-management-baseline-and-subscription-auth.md) | Accepted | 2026-12-20 |
+| 0021 | [The model proxy supports an OpenAI-compatible provider](0021-openai-compatible-model-provider.md) | Proposed | 2026-12-20 |
 
 ## Status vocabulary
 

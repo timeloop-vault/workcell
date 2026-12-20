@@ -140,6 +140,25 @@ fn golden_gateway_subscription() {
 }
 
 #[test]
+fn golden_gateway_openai_compatible() {
+    let yaml =
+        fs::read_to_string(fixtures().join("gateway-openai-compatible/workcell.yaml")).unwrap();
+    let files = generate_for(&load(&yaml).unwrap(), HarnessKind::Opencode).unwrap();
+    check_golden("gateway-openai-compatible/expected-opencode", &files);
+}
+
+#[test]
+fn claude_code_with_openai_compatible_writes_nothing_and_fails() {
+    let yaml =
+        fs::read_to_string(fixtures().join("gateway-openai-compatible/workcell.yaml")).unwrap();
+    let err = generate_for(&load(&yaml).unwrap(), HarnessKind::ClaudeCode).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Claude Code speaks the Anthropic API")
+    );
+}
+
+#[test]
 fn the_gateway_tree_has_the_agentgateway_file_for_both_harnesses() {
     for harness in [HarnessKind::ClaudeCode, HarnessKind::Opencode] {
         let files = gateway_files(harness);
@@ -358,4 +377,31 @@ fn invalid_gateway_configs_fail_with_the_specific_error() {
         ConfigError::Gateway(GatewayError::UnknownSecret { secret })
             if secret == "example-model-key"
     ));
+    for (name, want) in [
+        (
+            "gateway-openai-compatible-subscription",
+            GatewayError::SubscriptionNeedsAnthropic,
+        ),
+        (
+            "gateway-openai-compatible-no-upstream",
+            GatewayError::OpenAiCompatibleNeedsUpstream,
+        ),
+        (
+            "gateway-openai-compatible-no-model",
+            GatewayError::OpenAiCompatibleNeedsModel,
+        ),
+        (
+            "gateway-openai-compatible-empty-model",
+            GatewayError::ModelInvalid,
+        ),
+        (
+            "gateway-anthropic-with-model",
+            GatewayError::ModelNeedsOpenAiCompatible,
+        ),
+    ] {
+        assert!(
+            matches!(invalid(name), ConfigError::Gateway(ref e) if *e == want),
+            "{name}"
+        );
+    }
 }

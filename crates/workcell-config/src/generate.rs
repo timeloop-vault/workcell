@@ -16,7 +16,7 @@ use workcell_engine::{
 
 use crate::error::{GenerateError, WriteError};
 use crate::gateway::{self, GatewayPlan};
-use crate::model::{Agent, HarnessSettings, SandboxKind, WorkcellConfig};
+use crate::model::{Agent, GatewayProvider, HarnessSettings, SandboxKind, WorkcellConfig};
 use crate::validate::model_proxy_host;
 
 /// Path of the engine config in the output tree.
@@ -67,6 +67,14 @@ pub fn generate_for(
     let proxy_url = config.model_proxy.as_ref().map(|p| p.url.as_str());
     let proxy_host = model_proxy_host(config)?;
     let gateway = gateway::plan(config)?;
+    if harness == HarnessKind::ClaudeCode
+        && gateway
+            .as_ref()
+            .is_some_and(|plan| plan.provider() == GatewayProvider::OpenAiCompatible)
+    {
+        return Err(GenerateError::ClaudeCodeNeedsAnthropic);
+    }
+    let opencode_json = opencode_config_json(gateway.as_ref(), proxy_url)?;
     let engine = EngineConfig {
         version: ENGINE_CONFIG_VERSION,
         sessions_root: config
@@ -75,10 +83,11 @@ pub fn generate_for(
             .unwrap_or_else(|| DEFAULT_SESSIONS_ROOT.to_string()),
         sandbox: sandbox_config(
             config,
-            // opencode gets no model settings, so its proxy host is not opened either.
-            match harness {
-                HarnessKind::ClaudeCode => proxy_host.as_deref(),
-                HarnessKind::Opencode => None,
+            // Open the proxy only for a harness that is given settings pointing at it.
+            if uses_model_proxy(harness, gateway.as_ref()) {
+                proxy_host.as_deref()
+            } else {
+                None
             },
             gateway.as_ref(),
             harness,
@@ -89,7 +98,13 @@ pub fn generate_for(
             .map(|(name, agent)| {
                 (
                     name.clone(),
-                    agent_config(harness, config.harness_settings(harness), agent, proxy_url),
+                    agent_config(
+                        harness,
+                        config.harness_settings(harness),
+                        agent,
+                        proxy_url,
+                        &opencode_json,
+                    ),
                 )
             })
             .collect(),
@@ -104,7 +119,7 @@ pub fn generate_for(
     files.push(match harness {
         HarnessKind::ClaudeCode => pretty_file(CLAUDE_SETTINGS_PATH, CLAUDE_ASK_ALL_JSON)?,
         // The reference file mirrors the `OPENCODE_CONFIG_CONTENT` variable.
-        HarnessKind::Opencode => pretty_file(OPENCODE_CONFIG_PATH, OPENCODE_ASK_ALL_JSON)?,
+        HarnessKind::Opencode => pretty_file(OPENCODE_CONFIG_PATH, &opencode_json)?,
     });
     if let Some(plan) = &gateway {
         files.push(GeneratedFile {
@@ -116,10 +131,23 @@ pub fn generate_for(
     Ok(files)
 }
 
+/// Whether `harness` is given settings that point at the model proxy: Claude Code always,
+/// opencode only with a gateway whose provider is openai-compatible (with anthropic it gets
+/// nothing: untested with opencode 2.x).
+fn uses_model_proxy(harness: HarnessKind, gateway: Option<&GatewayPlan>) -> bool {
+    match harness {
+        HarnessKind::ClaudeCode => true,
+        HarnessKind::Opencode => {
+            gateway.is_some_and(|plan| plan.provider() == GatewayProvider::OpenAiCompatible)
+        }
+    }
+}
+
 /// The engine's sandbox config: as configured or the strict srt default. The model proxy host
-/// is appended to an srt domain list when not already there. With a gateway, Claude Code also
-/// gets the gateway's loopback literal (host and port), and a file-source key path joins the
-/// deny-read list for both harnesses. `sandbox: none` is left as it is.
+/// is appended to an srt domain list when not already there. With a gateway, a harness that
+/// uses the model proxy (see `uses_model_proxy`) also gets the gateway's loopback literal (host
+/// and port), and a file-source key path joins the deny-read list for both harnesses.
+/// `sandbox: none` is left as it is.
 fn sandbox_config(
     config: &WorkcellConfig,
     proxy_host: Option<&str>,
@@ -128,7 +156,7 @@ fn sandbox_config(
 ) -> SandboxConfig {
     let mut extra_domains: Vec<String> = proxy_host.map(str::to_string).into_iter().collect();
     if let Some(plan) = gateway
-        && harness == HarnessKind::ClaudeCode
+        && uses_model_proxy(harness, gateway)
     {
         extra_domains.push(plan.allowed_literal());
     }
@@ -182,6 +210,39 @@ fn srt_config(
     }
 }
 
+/// The opencode config, compact JSON: the ask-everything permissions, plus model settings
+/// pointing at the model proxy when the gateway provider is openai-compatible.
+fn opencode_config_json(
+    gateway: Option<&GatewayPlan>,
+    proxy_url: Option<&str>,
+) -> Result<String, GenerateError> {
+    let mut value: serde_json::Value = serde_json::from_str(OPENCODE_ASK_ALL_JSON)?;
+    // A gateway implies a `model_proxy` section, so the URL is always present for a loaded
+    // config; the `None` case only skips the model block.
+    if let (Some(plan), Some(url)) = (gateway, proxy_url)
+        && plan.provider() == GatewayProvider::OpenAiCompatible
+        && let Some(model) = plan.model()
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert("model".to_string(), "workcell/default".into());
+        object.insert(
+            "providers".to_string(),
+            serde_json::json!({
+                "workcell": {
+                    "name": "Workcell model proxy",
+                    "package": "@opencode/ai/providers/openai-compatible",
+                    "settings": {
+                        "baseURL": format!("{}/v1", url.trim_end_matches('/')),
+                        "apiKey": PLACEHOLDER_CREDENTIAL,
+                    },
+                    "models": { "default": { "modelID": model } },
+                }
+            }),
+        );
+    }
+    Ok(serde_json::to_string(&value)?)
+}
+
 fn pretty_file(path: &str, compact: &str) -> Result<GeneratedFile, GenerateError> {
     let value: serde_json::Value = serde_json::from_str(compact)?;
     let mut contents = serde_json::to_string_pretty(&value)?;
@@ -198,6 +259,7 @@ fn agent_config(
     settings: Option<&HarnessSettings>,
     agent: &Agent,
     proxy_url: Option<&str>,
+    opencode_json: &str,
 ) -> AgentConfig {
     let (command, args) = match harness {
         HarnessKind::ClaudeCode => ("claude-agent-acp", Vec::new()),
@@ -223,12 +285,11 @@ fn agent_config(
             }
         }
         HarnessKind::Opencode => {
-            // `model_proxy.url` is validated but emits nothing for opencode: its model settings
-            // (provider base URL and key) are untested with opencode 2.x. See ADR-0017.
-            env_fixed.insert(
-                OPENCODE_CONFIG_ENV.to_string(),
-                OPENCODE_ASK_ALL_JSON.to_string(),
-            );
+            // `model_proxy.url` is validated. It becomes opencode model settings only with
+            // gateway provider openai-compatible (see `opencode_config_json`); with anthropic
+            // nothing is emitted, as those settings are untested with opencode 2.x. See
+            // ADR-0017. The variable carries the same JSON as `opencode/opencode.json`.
+            env_fixed.insert(OPENCODE_CONFIG_ENV.to_string(), opencode_json.to_string());
         }
     }
     AgentConfig {
@@ -308,6 +369,83 @@ mod tests {
 
     fn minimal(harness: &str) -> String {
         format!("version: 1\nharness: {harness}\nagents:\n  a: {{}}\n  b: {{}}\n")
+    }
+
+    fn openai_yaml(harness: &str, url: &str, provider: &str) -> String {
+        let model = if provider == "openai-compatible" {
+            "    upstream: http://models.example.com:8000/v1\n    model: example-model\n"
+        } else {
+            ""
+        };
+        format!(
+            "version: 1\nharness: {harness}\nagents:\n  a: {{}}\nsecrets:\n  example-model-key:\n    \
+             file: /run/secrets/example-model-key\nmodel_proxy:\n  url: {url}\n  gateway:\n    \
+             provider: {provider}\n    secret: example-model-key\n{model}"
+        )
+    }
+
+    #[test]
+    fn opencode_with_openai_compatible_gets_model_settings() {
+        for url in [
+            "http://model-proxy.example.com:4000",
+            "http://model-proxy.example.com:4000/",
+        ] {
+            let out = files_for(&openai_yaml("opencode", url, "openai-compatible"), OPENCODE);
+            let file: serde_json::Value =
+                serde_json::from_str(&find(&out, OPENCODE_CONFIG_PATH).contents).unwrap();
+            assert_eq!(file["model"], "workcell/default");
+            assert_eq!(file["permissions"][0]["effect"], "ask");
+            let provider = &file["providers"]["workcell"];
+            assert_eq!(
+                provider["settings"]["baseURL"],
+                "http://model-proxy.example.com:4000/v1"
+            );
+            assert_eq!(provider["settings"]["apiKey"], PLACEHOLDER_CREDENTIAL);
+            assert_eq!(provider["models"]["default"]["modelID"], "example-model");
+            let env: serde_json::Value =
+                serde_json::from_str(&engine(&out).agents["a"].env_fixed[OPENCODE_CONFIG_ENV])
+                    .unwrap();
+            assert_eq!(env, file);
+        }
+    }
+
+    #[test]
+    fn opencode_with_anthropic_or_no_gateway_gets_no_model_settings() {
+        let anthropic = files_for(
+            &openai_yaml(
+                "opencode",
+                "http://model-proxy.example.com:4000",
+                "anthropic",
+            ),
+            OPENCODE,
+        );
+        let none = files_for(&minimal("opencode"), OPENCODE);
+        for out in [anthropic, none] {
+            let file: serde_json::Value =
+                serde_json::from_str(&find(&out, OPENCODE_CONFIG_PATH).contents).unwrap();
+            assert_eq!(
+                file,
+                serde_json::from_str::<serde_json::Value>(OPENCODE_ASK_ALL_JSON).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn claude_code_with_openai_compatible_is_refused() {
+        let yaml = openai_yaml(
+            "claude-code",
+            "http://model-proxy.example.com:4000",
+            "openai-compatible",
+        );
+        let config = load(&yaml).unwrap();
+        let err = generate_for(&config, CLAUDE).unwrap_err();
+        assert!(matches!(err, GenerateError::ClaudeCodeNeedsAnthropic));
+        assert!(
+            err.to_string()
+                .contains("cannot use gateway provider openai-compatible")
+        );
+        // The same config with opencode is fine.
+        assert!(generate_for(&config, OPENCODE).is_ok());
     }
 
     #[test]
@@ -753,6 +891,34 @@ mod tests {
     }
 
     #[test]
+    fn opencode_with_openai_compatible_opens_the_host_and_the_literal() {
+        let yaml = openai_yaml(
+            "opencode",
+            "http://model-proxy.example.com:4000",
+            "openai-compatible",
+        );
+        let out = domains(&files_for(&yaml, OPENCODE));
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0], "model-proxy.example.com");
+        assert!(out[1].contains(':'), "{out:?}");
+    }
+
+    #[test]
+    fn opencode_with_anthropic_opens_nothing() {
+        let yaml = openai_yaml(
+            "opencode",
+            "http://model-proxy.example.com:4000",
+            "anthropic",
+        );
+        assert!(domains(&files_for(&yaml, OPENCODE)).is_empty());
+    }
+
+    #[test]
+    fn opencode_with_a_proxy_but_no_gateway_opens_nothing() {
+        assert!(domains(&files_for(&with_proxy(""), OPENCODE)).is_empty());
+    }
+
+    #[test]
     fn a_file_secret_joins_deny_read_once_for_both_harnesses() {
         for harness in [CLAUDE, OPENCODE] {
             let out = files_for(&gateway_yaml(""), harness);
@@ -780,6 +946,41 @@ mod tests {
             assert_eq!(engine_sandbox(&out), SandboxConfig::None {});
             assert!(paths(&out).contains(&AGENTGATEWAY_CONFIG_PATH));
         }
+    }
+
+    #[test]
+    fn opencode_openai_compatible_with_sandbox_none_adds_no_domains() {
+        let yaml = openai_yaml(
+            "opencode",
+            "http://model-proxy.example.com:4000",
+            "openai-compatible",
+        )
+        .replace("model_proxy:", "sandbox:\n  kind: none\nmodel_proxy:");
+        let out = files_for(&yaml, OPENCODE);
+        assert_eq!(engine_sandbox(&out), SandboxConfig::None {});
+        assert!(paths(&out).contains(&AGENTGATEWAY_CONFIG_PATH));
+    }
+
+    #[test]
+    fn opencode_openai_compatible_env_secret_stays_out_of_opencode_json() {
+        let yaml = openai_yaml(
+            "opencode",
+            "http://model-proxy.example.com:4000",
+            "openai-compatible",
+        )
+        .replace(
+            "file: /run/secrets/example-model-key",
+            "env: EXAMPLE_MODEL_KEY",
+        );
+        let out = files_for(&yaml, OPENCODE);
+        let gateway = &find(&out, AGENTGATEWAY_CONFIG_PATH).contents;
+        assert!(
+            gateway.contains("      apiKey: $EXAMPLE_MODEL_KEY\n"),
+            "{gateway}"
+        );
+        let opencode = &find(&out, OPENCODE_CONFIG_PATH).contents;
+        assert!(opencode.contains(PLACEHOLDER_CREDENTIAL), "{opencode}");
+        assert!(!opencode.contains("EXAMPLE_MODEL_KEY"), "{opencode}");
     }
 
     #[test]

@@ -31,6 +31,7 @@ pub(crate) struct GatewayPlan {
     provider: GatewayProvider,
     auth: GatewayAuth,
     upstream: Option<String>,
+    model: Option<String>,
     secret: SecretSource,
 }
 
@@ -43,6 +44,16 @@ impl GatewayPlan {
         }
     }
 
+    /// The provider the gateway talks to.
+    pub fn provider(&self) -> GatewayProvider {
+        self.provider
+    }
+
+    /// The model id the upstream serves, for the `openai-compatible` provider; `None` otherwise.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     /// The srt allow-list literal that lets a sandboxed harness reach the gateway port.
     pub fn allowed_literal(&self) -> String {
         format!("127.0.0.1:{}", self.port)
@@ -52,6 +63,7 @@ impl GatewayPlan {
     pub fn render(&self) -> Result<String, GenerateError> {
         let provider = match self.provider {
             GatewayProvider::Anthropic => "anthropic",
+            GatewayProvider::OpenAiCompatible => "openAI",
         };
         let secret = match &self.secret {
             SecretSource::File(path) => SecretRef::File { file: path },
@@ -59,6 +71,7 @@ impl GatewayPlan {
         };
         let base_url = self.upstream.as_deref();
         let (policies, params, auth) = match self.auth {
+            // The key goes upstream as `Authorization: Bearer <key>`; no policies, no auth block.
             GatewayAuth::ApiKey => (
                 None,
                 Some(Params {
@@ -266,6 +279,31 @@ pub(crate) fn plan(config: &WorkcellConfig) -> Result<Option<GatewayPlan>, Gatew
             secret: gateway.secret.clone(),
         });
     }
+    match gateway.provider {
+        GatewayProvider::Anthropic => {
+            if gateway.model.is_some() {
+                return Err(GatewayError::ModelNeedsOpenAiCompatible);
+            }
+        }
+        GatewayProvider::OpenAiCompatible => {
+            if gateway.auth == GatewayAuth::Subscription {
+                return Err(GatewayError::SubscriptionNeedsAnthropic);
+            }
+            if gateway.upstream.is_none() {
+                return Err(GatewayError::OpenAiCompatibleNeedsUpstream);
+            }
+            let Some(model) = &gateway.model else {
+                return Err(GatewayError::OpenAiCompatibleNeedsModel);
+            };
+            if model.is_empty()
+                || model
+                    .chars()
+                    .any(|c| c.is_whitespace() || is_unsafe_char(c))
+            {
+                return Err(GatewayError::ModelInvalid);
+            }
+        }
+    }
     if let Some(upstream) = &gateway.upstream {
         // The same checks as `model_proxy.url`, but a path is allowed and the srt host rules
         // do not apply.
@@ -280,6 +318,7 @@ pub(crate) fn plan(config: &WorkcellConfig) -> Result<Option<GatewayPlan>, Gatew
         provider: gateway.provider,
         auth: gateway.auth,
         upstream: gateway.upstream.clone(),
+        model: gateway.model.clone(),
         secret,
     }))
 }
@@ -307,16 +346,18 @@ fn listen_port(url: &str) -> Result<u16, GatewayError> {
 /// Control characters (C0, DEL, C1) and the line and paragraph separators. They are
 /// awkward in a YAML file and in a path, so `plan` refuses them.
 fn has_unsafe_char(value: &str) -> bool {
-    value
-        .chars()
-        .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    value.chars().any(is_unsafe_char)
+}
+
+fn is_unsafe_char(c: char) -> bool {
+    c.is_control() || c == '\u{2028}' || c == '\u{2029}'
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::{ConfigError, ModelProxyUrlError};
-    use crate::generate::{AGENTGATEWAY_CONFIG_PATH, generate};
+    use crate::generate::{AGENTGATEWAY_CONFIG_PATH, generate_for};
     use crate::validate::{SAMPLE, load};
     use serde_json::{Value, json};
 
@@ -341,7 +382,8 @@ mod tests {
 
     fn rendered(yaml: &str) -> String {
         let config = load(yaml).unwrap();
-        let files = generate(&config).unwrap();
+        // The agentgateway file does not depend on the harness; opencode works with every provider.
+        let files = generate_for(&config, workcell_engine::HarnessKind::Opencode).unwrap();
         files
             .into_iter()
             .find(|f| f.path == AGENTGATEWAY_CONFIG_PATH)
@@ -692,6 +734,168 @@ mod tests {
         );
     }
 
+    const OAI: &str = "    provider: openai-compatible\n    secret: example-model-key\n    upstream: http://models.example.com:8000/v1\n    model: example-model\n";
+
+    #[test]
+    fn an_openai_compatible_file_secret_round_trips_exactly() {
+        let value = parsed(&yaml(URL, OAI));
+        assert_eq!(
+            value,
+            json!({
+                "config": {
+                    "adminAddr": "off",
+                    "readinessAddr": "127.0.0.1:15021",
+                    "statsAddr": "127.0.0.1:15020"
+                },
+                "gateways": {"models": {"port": 4000, "bindAddress": "127.0.0.1"}},
+                "llm": {
+                    "gateways": "models",
+                    "models": [{
+                        "name": "*",
+                        "provider": "openAI",
+                        "params": {
+                            "baseUrl": "http://models.example.com:8000/v1",
+                            "apiKey": {"file": "/run/secrets/example-model-key"}
+                        }
+                    }]
+                }
+            })
+        );
+        let text = rendered(&yaml(URL, OAI));
+        for needle in ["example-model\n", "policies", "auth:"] {
+            assert!(!text.contains(needle), "{needle} in {text}");
+        }
+    }
+
+    #[test]
+    fn an_openai_compatible_env_secret_is_a_plain_reference() {
+        let lines = OAI.replace("example-model-key", "example-git-token");
+        let text = rendered(&yaml(URL, &lines));
+        assert!(text.contains("apiKey: $EXAMPLE_GIT_TOKEN\n"), "{text}");
+        assert!(!text.contains("file:"), "{text}");
+    }
+
+    #[test]
+    fn the_openai_compatible_plan_exposes_the_model() {
+        let config = load(&yaml(URL, OAI)).unwrap();
+        let gateway = plan(&config).unwrap().unwrap();
+        assert_eq!(gateway.model(), Some("example-model"));
+        let config = load(&yaml(URL, GW)).unwrap();
+        assert_eq!(plan(&config).unwrap().unwrap().model(), None);
+    }
+
+    #[test]
+    fn openai_compatible_with_subscription_is_refused() {
+        let lines = format!("{OAI}    auth: subscription\n");
+        assert_eq!(
+            gateway_err(&yaml(URL, &lines)),
+            GatewayError::SubscriptionNeedsAnthropic
+        );
+        assert!(load(&yaml(URL, &format!("{OAI}    auth: api-key\n"))).is_ok());
+    }
+
+    #[test]
+    fn openai_compatible_needs_an_upstream_and_a_model() {
+        let no_upstream =
+            "    provider: openai-compatible\n    secret: example-model-key\n    model: m\n";
+        assert_eq!(
+            gateway_err(&yaml(URL, no_upstream)),
+            GatewayError::OpenAiCompatibleNeedsUpstream
+        );
+        let no_model = "    provider: openai-compatible\n    secret: example-model-key\n    upstream: http://models.example.com:8000/v1\n";
+        assert_eq!(
+            gateway_err(&yaml(URL, no_model)),
+            GatewayError::OpenAiCompatibleNeedsModel
+        );
+    }
+
+    #[test]
+    fn a_bad_model_is_refused_without_printing_it() {
+        for bad in [
+            "\"\"",
+            "\"a b\"",
+            "\" m\"",
+            "\"a\\tb\"",
+            "\"a\\u007fb\"",
+            "\"a\\u2028b\"",
+        ] {
+            let lines = OAI.replace("model: example-model", &format!("model: {bad}"));
+            let e = gateway_err(&yaml(URL, &lines));
+            assert_eq!(e, GatewayError::ModelInvalid, "{bad}");
+            assert!(!e.to_string().contains("a b"));
+        }
+        for good in ["org/model:8b", "Model_1.5-q4"] {
+            let lines = OAI.replace("model: example-model", &format!("model: \"{good}\""));
+            assert!(load(&yaml(URL, &lines)).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn anthropic_with_a_model_is_refused() {
+        let lines = format!("{GW}    model: example-model\n");
+        assert_eq!(
+            gateway_err(&yaml(URL, &lines)),
+            GatewayError::ModelNeedsOpenAiCompatible
+        );
+    }
+
+    #[test]
+    fn the_checks_apply_to_openai_compatible_too() {
+        let relative = yaml(URL, OAI).replace(
+            "file: /run/secrets/example-model-key",
+            "file: run/secrets/example-model-key",
+        );
+        assert_eq!(
+            gateway_err(&relative),
+            GatewayError::RelativeSecretFile {
+                secret: "example-model-key".into()
+            }
+        );
+        assert_eq!(
+            gateway_err(&yaml(URL, &OAI.replace("example-model-key", "gone"))),
+            GatewayError::UnknownSecret {
+                secret: "gone".into()
+            }
+        );
+        let bad = OAI.replace(
+            "http://models.example.com:8000/v1",
+            "ftp://models.example.com",
+        );
+        assert_eq!(
+            gateway_err(&yaml(URL, &bad)),
+            GatewayError::Upstream(ModelProxyUrlError::Scheme)
+        );
+        assert_eq!(
+            gateway_err(&yaml("http://model-proxy.workcell.internal:15021", OAI)),
+            GatewayError::UrlPortReserved
+        );
+    }
+
+    #[test]
+    fn openai_compatible_carries_the_management_baseline() {
+        use workcell_engine::HarnessKind;
+        // Claude Code is refused with this provider.
+        for harness in [HarnessKind::Opencode] {
+            for secret in ["example-model-key", "example-git-token"] {
+                let lines = OAI.replace("example-model-key", secret);
+                let config = load(&yaml(URL, &lines)).unwrap();
+                let files = generate_for(&config, harness).unwrap();
+                let file = files
+                    .iter()
+                    .find(|f| f.path == AGENTGATEWAY_CONFIG_PATH)
+                    .unwrap();
+                let value: Value = serde_saphyr::from_str(&file.contents).unwrap();
+                assert_eq!(value["config"]["adminAddr"], json!("off"));
+                assert_eq!(value["config"]["readinessAddr"], json!("127.0.0.1:15021"));
+                assert_eq!(value["config"]["statsAddr"], json!("127.0.0.1:15020"));
+                assert_eq!(
+                    value["gateways"]["models"]["bindAddress"],
+                    json!("127.0.0.1")
+                );
+            }
+        }
+    }
+
     /// Every string in the document, at any depth.
     fn strings(value: &Value, out: &mut Vec<String>) {
         match value {
@@ -704,7 +908,6 @@ mod tests {
 
     #[test]
     fn every_generated_file_carries_the_management_baseline() {
-        use crate::generate::generate_for;
         use workcell_engine::HarnessKind;
         let secrets = ["example-model-key", "example-git-token"];
         for harness in [HarnessKind::ClaudeCode, HarnessKind::Opencode] {

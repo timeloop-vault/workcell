@@ -189,6 +189,24 @@ pub enum GatewayError {
     /// `upstream` contains a control character (or U+2028/U+2029). The value is not printed.
     #[error("upstream may not contain control characters")]
     UpstreamControlChar,
+    /// `auth: subscription` with the `openai-compatible` provider.
+    #[error(
+        "auth: subscription is the Anthropic subscription token mode and cannot be used with \
+         provider openai-compatible"
+    )]
+    SubscriptionNeedsAnthropic,
+    /// The `openai-compatible` provider without `upstream`.
+    #[error("provider openai-compatible needs an upstream; it has no default server")]
+    OpenAiCompatibleNeedsUpstream,
+    /// The `openai-compatible` provider without `model`.
+    #[error("provider openai-compatible needs a model")]
+    OpenAiCompatibleNeedsModel,
+    /// `model` is empty, or has whitespace or control characters. The value is not printed.
+    #[error("model must not be empty or contain whitespace or control characters")]
+    ModelInvalid,
+    /// `model` with the `anthropic` provider, where nothing uses it.
+    #[error("model is only used with provider openai-compatible")]
+    ModelNeedsOpenAiCompatible,
 }
 
 /// Why a model proxy URL was refused. None of these messages quotes the URL.
@@ -243,6 +261,12 @@ pub enum GenerateError {
     /// The engine config could not be rendered.
     #[error("could not render the engine config: {0}")]
     Engine(#[from] EngineConfigError),
+
+    /// Claude Code was selected with a gateway provider it cannot use.
+    #[error(
+        "Claude Code speaks the Anthropic API and cannot use gateway provider openai-compatible"
+    )]
+    ClaudeCodeNeedsAnthropic,
 
     /// The model proxy URL is not usable (a config built without [`crate::load`]).
     #[error("model_proxy.url is not valid: {0}")]

@@ -1,0 +1,13 @@
+version: 1
+harness: claude-code
+agents:
+  coder: {}
+secrets:
+  example-model-key:
+    file: /run/secrets/example-model-key
+model_proxy:
+  url: http://model-proxy.workcell.internal:4000
+  gateway:
+    provider: openai-compatible
+    secret: example-model-key
+    upstream: http://models.example.com:8000/v1

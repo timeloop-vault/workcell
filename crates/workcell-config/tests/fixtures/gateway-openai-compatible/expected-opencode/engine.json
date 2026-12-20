@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "sessions_root": "/var/lib/workcell/sessions",
+  "sandbox": {
+    "kind": "srt",
+    "command": "srt",
+    "weaker_nested": false,
+    "allowed_domains": [
+      "registry.example.com",
+      "model-proxy.workcell.internal",
+      "127.0.0.1:4000"
+    ],
+    "deny_read": [
+      "/run/secrets/other",
+      "/run/secrets/example-model-key"
+    ]
+  },
+  "agents": {
+    "coder": {
+      "harness": "opencode",
+      "command": "opencode",
+      "args": [
+        "acp"
+      ],
+      "env_passthrough": [],
+      "env_fixed": {
+        "OPENCODE_CONFIG_CONTENT": "{\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"ask\"}],\"model\":\"workcell/default\",\"providers\":{\"workcell\":{\"name\":\"Workcell model proxy\",\"package\":\"@opencode/ai/providers/openai-compatible\",\"settings\":{\"baseURL\":\"http://model-proxy.workcell.internal:4000/v1\",\"apiKey\":\"workcell-placeholder-not-a-secret\"},\"models\":{\"default\":{\"modelID\":\"example-model\"}}}}}"
+      },
+      "permissions": {
+        "read": "allow",
+        "edit": "ask"
+      }
+    }
+  }
+}

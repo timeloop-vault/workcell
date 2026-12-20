@@ -106,7 +106,9 @@ with a stub model and no credentials, asked the engine before a tool call
 (ADR-0017, "Live run"). A later live run, on 2026-12-20, went through `serve` with a real model
 round trip: real Claude Code under srt, a real subscription token held by agentgateway, one
 pod, agentgateway started by a script (ADR-0017, "Live run through `serve`"; ADR-0020; the
-[bed](../scripts/live-e2e/README.md)). opencode 2.x, the MCP proxy and egress are untested.
+[bed](../scripts/live-e2e/README.md)). A further live run the same day drove opencode 2.6.6
+through an OpenAI-compatible server. The MCP proxy, egress and opencode with provider `anthropic`
+are untested.
 A REST call starts a run (Figure 8). The approval API and cancel are still to build, so every
 `ask` is a deny. Figure 5 shows one agent step.
 
@@ -138,7 +140,11 @@ covers both forms: an API key sent as `x-api-key` (the default), or, with
 with the OAuth beta header ensured exactly once
 ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md)). The
 generated file also binds agentgateway's stats and readiness endpoints to loopback on fixed ports
-(15020 and 15021) and turns the admin interface off. A credential inside
+(15020 and 15021) and turns the admin interface off. The upstream can also be any server that
+speaks the OpenAI chat completions API: with `model_proxy.gateway.provider: openai-compatible`
+the key is sent as `Authorization: Bearer` (the `api-key` auth only), `upstream` is required
+(plain `http://` allowed) and `model` names the model the server serves
+([ADR-0021](adr/0021-openai-compatible-model-provider.md), Proposed). A credential inside
 the sandbox would need its own ADR amending ADR-0003. srt's proxy refuses a target that resolves to
 loopback or to the container's own addresses. The proposed answer is to bind the model listener to
 `127.0.0.1` and allow-list exactly one loopback address and port in srt, so that every other
@@ -164,16 +170,19 @@ small root `workcell.yaml`: harness-neutral agents (the permission ceiling for n
 section with each harness's settings side by side, the selected `harness` and named secrets. Three
 optional sections cover the harness environment: `sessions_root`, `sandbox` (`kind` of `srt` or
 `none`, `command`, `weaker_nested`, `allowed_domains`, `deny_read`) and `model_proxy` (`url`, and an
-optional `gateway` with `provider`, `secret`, `upstream` and `auth`). Instruction files and skills
-will sit beside it later. One harness is selected per config, in the file or with
+optional `gateway` with `provider`, `secret`, `upstream`, `auth` and `model`). Instruction files
+and skills will sit beside it later. One harness is selected per config, in the file or with
 `--harness`, so switching harness needs no edit to any agent. The generator writes the same
 ask-for-everything permission config for the selected harness only and carries the agents'
 permission ceilings and launch data to `engine.json`, which the engine loads. That file also
 carries `sessions_root` and a `sandbox` block.
 With a model proxy configured and Claude Code selected, the generator adds the model base URL and
 the placeholder token to the agent's fixed pairs and the proxy host to the sandbox's allowed
-domains; for opencode it emits no model settings ([ADR-0013](adr/0013-harness-permission-policy.md),
-Accepted; [ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). It writes a fixed output
+domains. For opencode it emits model settings only with gateway provider `openai-compatible`
+(a provider `workcell`, base URL, placeholder key and one model `default`; ADR-0021), and none
+with provider `anthropic`. Claude Code with `openai-compatible` is refused
+([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
+[ADR-0016](adr/0016-workcell-config-and-generator.md), Accepted). It writes a fixed output
 tree only, and its harness files are reference copies that nothing reads. The engine writes the
 Claude Code settings itself, into the session's Claude config directory
 ([ADR-0017](adr/0017-harness-environment-contract.md), Accepted). When `model_proxy` has a `gateway`
@@ -326,18 +335,26 @@ harness files in the tree are reference copies.*
    ([ADR-0019](adr/0019-control-plane-rest-api.md)). At load, it refuses an opencode agent whose
    `OPENCODE_CONFIG_CONTENT` is missing or does not parse as a JSON object.
 9. For an opencode agent the engine puts the ask-everything text in the child's environment as
-   `OPENCODE_CONFIG_CONTENT`. This is how opencode asks today. Only opencode 2.x is supported.
-   opencode under srt was run only with 1.19.6, which rejects the 2.x config form
-   ([ADR-0017](adr/0017-harness-environment-contract.md)).
+   `OPENCODE_CONFIG_CONTENT`, with the model settings of step 11 when they apply. This is how
+   opencode asks today. Only opencode 2.x is supported.
+   opencode 1.19.6 rejects the 2.x config form
+   ([ADR-0017](adr/0017-harness-environment-contract.md)). opencode 2.6.6 under srt ran with it
+   in the live run of 2026-12-20, with provider `openai-compatible`.
 10. For a Claude Code agent the engine writes the same settings text into `.claude/settings.json`
     under the session home, which it sets as the Claude config directory, at every session start
     ([ADR-0017](adr/0017-harness-environment-contract.md), Accepted). It never writes into the
     step's working directory. The live run under srt confirmed that Claude Code reads it there and
     asks the engine; with the file removed it did not ask. A repo's own `.claude/settings.json` in
     the working directory did not override it.
-11. The generator emits model settings (base URL and placeholder token) for Claude Code only. For
-    opencode it emits only the ask-everything config, until its model settings are tested with
-    opencode 2.x.
+11. The generator emits model settings (base URL and placeholder token) for Claude Code with
+    provider `anthropic`. For opencode it adds model settings to the config only with provider
+    `openai-compatible`: provider `workcell` (opencode's OpenAI-compatible package), `baseURL` =
+    the model proxy URL plus `/v1`, a fixed placeholder key, one model `default` whose `modelID`
+    is `model_proxy.gateway.model`, and `model: workcell/default`
+    ([ADR-0021](adr/0021-openai-compatible-model-provider.md), Proposed). A live run on
+    2026-12-20 confirmed these settings with opencode 2.6.6. With opencode and provider
+    `anthropic` it emits only the ask-everything config, until those settings are tested with
+    opencode 2.x. Claude Code with `openai-compatible` is refused.
 
 The output is deterministic: no timestamps, no absolute paths, files sorted by path. The same config
 with the other harness selected gives a different, equally deterministic tree.
@@ -382,7 +399,8 @@ do.*
    the engine's
    environment. The Claude Code form is written by the engine into the session's Claude config
    directory ([ADR-0017](adr/0017-harness-environment-contract.md)); the live run under srt
-   confirmed that Claude Code then asks the engine. opencode 2.x under srt is untested.
+   confirmed that Claude Code then asks the engine. opencode 2.6.6 under srt completed a step through the engine in the live run of
+   2026-12-20 (provider `openai-compatible`); other opencode setups are untested.
 2. The engine looks up the effective policy by ACP tool-call kind (read, search, edit, delete,
    move, execute, fetch, think, other). Unlisted kinds are denied.
 3. The policy is the agent definition's ceiling, narrowed by the step. A step may only narrow it,
@@ -581,9 +599,9 @@ flowchart LR
         subgraph HENV["Harness environment, cleared first"]
             E1["1 base: PATH, LANG"]
             E2["2 pass-through names, never credential names"]
-            E3["3 fixed pairs: Claude Code only gets placeholder token and model base URL"]
+            E3["3 fixed pairs: Claude Code gets placeholder token and model base URL"]
             E4["4 engine-owned: HOME, TMPDIR, CLAUDE_CONFIG_DIR for Claude Code"]
-            E4B["4 opencode: OPENCODE_CONFIG_CONTENT, ask-everything config, no settings file"]
+            E4B["4 opencode: OPENCODE_CONFIG_CONTENT, opencode config; model settings with openai-compatible"]
             E5["5 added by srt: proxy and tool variables"]
         end
         HARN["Harness"]
@@ -624,12 +642,14 @@ completes. Edge 5 reaches the in-container model proxy through one allow-listed 
 2. The engine builds the child's environment in groups, and a later group wins. Group 1 is a small
    base copied from the engine (`PATH`, `LANG`, plus a few names on Windows). Group 2 is the
    harness's pass-through names. Group 3 is its fixed pairs. Model settings (the placeholder token
-   and the model proxy base URL, when one is configured) are emitted for Claude Code only; for
-   opencode they wait until tested with opencode 2.x. Group 4 is `HOME` and `TMPDIR`, set to
+   and the model proxy base URL, when one is configured) are emitted as pairs for Claude Code
+   only. For opencode the model settings are part of its config text, and only with gateway
+   provider `openai-compatible` (ADR-0021). Group 4 is `HOME` and `TMPDIR`, set to
    session paths, plus `CLAUDE_CONFIG_DIR` for Claude Code. opencode has no settings file. Its
-   ask-everything config travels in the fixed variable `OPENCODE_CONFIG_CONTENT`. Config load
-   refuses a credential name as a pass-through name, and allows a credential-named fixed pair only
-   with the placeholder value. Names the engine owns and proxy names cannot be set by config.
+   config (ask-everything, plus model settings) travels in the fixed variable
+   `OPENCODE_CONFIG_CONTENT`. Config load refuses a credential name as a pass-through name, and
+   allows a credential-named fixed pair only with the placeholder value. Names the engine owns
+   and proxy names cannot be set by config.
    Group 5 is what srt itself adds inside the sandbox: proxy variables and some tool variables.
    srt also sets `TMPDIR` to a path that is not writable, so the engine re-asserts its own.
 3. The engine drives the harness over ACP on stdio. Every tool call arrives as a permission
@@ -666,7 +686,7 @@ flowchart LR
     subgraph CTR["Container boundary: the single container"]
         SECF["Secret file, mounted, under deny_read"]
         subgraph SBX["Sandbox boundary: srt, no network interface"]
-            HARN["Harness: Claude Code, placeholder token only"]
+            HARN["Harness: Claude Code or opencode, placeholder token only"]
         end
         SPX["srt proxy: allow-list plus address guard, one loopback port exempt"]
         subgraph AGW["agentgateway"]
@@ -726,7 +746,7 @@ subscription token and real Claude Code, once in a pod and once in a plain Docke
 (ADR-0012 and ADR-0017, dated additions; the
 [bed](../scripts/live-e2e/README.md)). They covered a real upstream, a real subscription token
 through agentgateway, and the sandbox's lack of reach to ports 15020 and 15021. Still untested:
-non-default log levels, opencode 2.x, a container with its own user namespace (userns-remap or
+non-default log levels, opencode with provider `anthropic`, a container with its own user namespace (userns-remap or
 rootless Docker), and arm64. Known gap: without `SESSION_KEY` in its environment, agentgateway
 writes `config.session.key` into its working directory. Setting `SESSION_KEY` and a read-only
 config directory belongs to whatever starts agentgateway (the control plane) and is not done.
@@ -898,13 +918,15 @@ policy (ADR-0013).
   allow-listed loopback port, with agentgateway's model listener bound to `127.0.0.1`; ADR-0001
   stands. Measured with a stub upstream and a fake key, including the engine and the generated
   config. A live run on 2026-12-20 then used a real upstream (ADR-0018, "Live run 2026-12-20").
-  Still open: opencode and arm64. The generated file now binds stats and
+  opencode 2.6.6 ran through it with an OpenAI-compatible server on the same day. Still open:
+  opencode with provider `anthropic`, and arm64. The generated file now binds stats and
   readiness to loopback and turns admin off (ADR-0020). The rest of ADR-0009's baseline
   is not generated yet.
 - **srt in the loop.** ADR-0012 tested srt start-up. The live run happened: real Claude Code under
   real srt asked the engine before a tool call, with the engine-placed settings (ADR-0017, "Live
   run"). A real model round trip against a real upstream was done on 2026-12-20 (ADR-0017, "Live
-  run through `serve`"). Still open: opencode 2.x under srt, as are arm64 and SELinux hosts. The
+  run through `serve`"). opencode 2.6.6 under srt ran on 2026-12-20 (live-e2e README). Still open:
+  arm64 and SELinux hosts. The
   seccomp profile has been narrowed: it allows the resolved default plus five extra syscalls
   (unshare, clone, mount, umount2, pivot_root) to every process in the container. The profile is
   checked in under `spikes/sandbox-in-pod/seccomp/`. See "Seccomp narrowing" in

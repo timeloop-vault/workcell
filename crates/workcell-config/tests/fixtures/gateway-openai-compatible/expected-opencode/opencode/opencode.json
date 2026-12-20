@@ -1,0 +1,25 @@
+{
+  "permissions": [
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "ask"
+    }
+  ],
+  "model": "workcell/default",
+  "providers": {
+    "workcell": {
+      "name": "Workcell model proxy",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://model-proxy.workcell.internal:4000/v1",
+        "apiKey": "workcell-placeholder-not-a-secret"
+      },
+      "models": {
+        "default": {
+          "modelID": "example-model"
+        }
+      }
+    }
+  }
+}
