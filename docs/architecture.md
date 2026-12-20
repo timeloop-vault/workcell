@@ -124,7 +124,7 @@ environment, with its home and scratch directories inside the session directory
 ([ADR-0017](adr/0017-harness-environment-contract.md), Accepted).
 
 **Start step and uids.** The container runs three uids
-([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md), Proposed): a gateway uid for
+([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md)): a gateway uid for
 agentgateway, a control-plane uid for `workcell serve` (the control plane and the engine) and a
 harness uid for each harness and its srt sandbox. The live-bed numbers are 1001, 1002 and 1000;
 they are deployment settings. Before this, all three shared uid 1000, and only srt (`deny_read` and
@@ -910,7 +910,7 @@ in its capability rule, and the pod needs the Pod Security `baseline` level inst
 `restricted`.
 
 Renders: "Start step and uids" and "Security model in brief" in this document
-([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md), Proposed). Explainer:
+([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md)). Explainer:
 [separate-uids.html](explainers/separate-uids.html). Non-normative: the text is authoritative.
 
 ## Security model in brief
@@ -945,7 +945,7 @@ Renders: "Start step and uids" and "Security model in brief" in this document
   agent can read another agent's history. Writes are limited to the step's working directory and
   the session's own home and scratch directory.
 - The container runs three uids: gateway, control plane and harness
-  ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md), Proposed; Figure 9). The
+  ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md); Figure 9). The
   token file and agentgateway's config are readable by the gateway uid and gid only, so srt is no
   longer the only thing between the harness and the token. srt's `deny_read` is the second layer.
   The harness uid has no capabilities and cannot switch uid. The split also protects `serve`'s

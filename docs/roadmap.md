@@ -5,8 +5,8 @@ the design is in [`architecture.md`](architecture.md).
 
 ## Done
 
-- ADR-0022, separate uids for agentgateway, `workcell serve` and the harness, written 2026-12-20
-  (Proposed). Built and verified live in the pod on 2026-12-20: agentgateway 1001, `workcell serve`
+- ADR-0022, separate uids for agentgateway, `workcell serve` and the harness, accepted 2026-12-20.
+  Built and verified live in the pod on 2026-12-20: agentgateway 1001, `workcell serve`
   1002, the harness 1000. After a round of review fixes the bed was run again: one cycle in
   claude mode and one in opencode mode, both with check 7 (items A to H) passing (one pod, one
   machine, amd64). See the [live-e2e README](../scripts/live-e2e/README.md). The plain container
@@ -15,7 +15,7 @@ the design is in [`architecture.md`](architecture.md).
   "Next".
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
-- ADR-0001 to ADR-0021 (see the [index](adr/README.md)). All are Accepted.
+- ADR-0001 to ADR-0022 (see the [index](adr/README.md)). All are Accepted.
 - Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -99,7 +99,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - Keep the agentgateway process and its token file out of the harness's reach by more than
     srt. Built and verified in the pod: three uids in the one container (gateway, control plane,
     harness), a `setpriv` start step, the AppArmor `setuid setgid` change and live check 7
-    ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md), Proposed). Opencode mode
+    ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md)). Opencode mode
     with the split is done: run in the pod on 2026-12-20, seven checks pass. The plain container
     mode with the split was run twice on 2026-12-20: the first run failed check 7 item E because of
     an acceptance rule that has since been corrected, and the second run passes all checks that

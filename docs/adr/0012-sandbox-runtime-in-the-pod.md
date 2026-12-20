@@ -287,7 +287,7 @@ We will run srt as the sandbox that wraps each harness, inside the one container
    [Seccomp narrowing](#seccomp-narrowing-measured-2026-12-19).
 
    Update 2026-12-20 (uid split): [ADR-0022](0022-separate-uids-for-gateway-serve-and-harness.md)
-   (Proposed) amends this rule. If accepted, the container starts as root in the pod's user
+   amends this rule. The container starts as root in the pod's user
    namespace with SETUID and SETGID added, and every long-running process is non-root. The
    "non-root uid" and "no added capabilities" statements and the AppArmor `capability` rule
    (which gains `setuid setgid`) change as that ADR says.

@@ -1,6 +1,6 @@
 # 0022. Separate uids for the gateway, the control plane and the harness
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 
 ## Context
