@@ -721,10 +721,13 @@ source, and `deny_read` on a single file (ADR-0018, in a pod). Measured separate
 fake credentials, natively under WSL2 (ADR-0020): the management block, both auth modes, the
 beta header handling and six variants of the files `workcell generate` wrote, run as written
 (including a token file with a trailing newline; the two variants with no upstream were
-start-only checks). Not tested: a real upstream, a real subscription token through agentgateway,
-subscription mode under srt in a pod, a real Claude Code client in subscription mode (requests
-were made with curl), whether the sandbox can reach ports 15020 and 15021, non-default log
-levels, opencode and arm64. Known gap: without `SESSION_KEY` in its environment, agentgateway
+start-only checks). The live checks of 2026-12-20 then ran against the real API with a real
+subscription token and real Claude Code, once in a pod and once in a plain Docker container
+(ADR-0012 and ADR-0017, dated additions; the
+[bed](../scripts/live-e2e/README.md)). They covered a real upstream, a real subscription token
+through agentgateway, and the sandbox's lack of reach to ports 15020 and 15021. Still untested:
+non-default log levels, opencode 2.x, a container with its own user namespace (userns-remap or
+rootless Docker), and arm64. Known gap: without `SESSION_KEY` in its environment, agentgateway
 writes `config.session.key` into its working directory. Setting `SESSION_KEY` and a read-only
 config directory belongs to whatever starts agentgateway (the control plane) and is not done.
 
@@ -936,6 +939,6 @@ policy (ADR-0013).
 
 The engine crate holds the first slice described above. The generator crate reads the config
 directory and writes the output tree of Figure 2. The `workcell` binary has two subcommands,
-`generate` and `serve` (REST only, Figure 8). No Dockerfile or Kubernetes manifests exist yet.
-They follow the spikes, because the spikes decided what the image contains and which privileges
-the pod needs.
+`generate` and `serve` (REST only, Figure 8). There is no product Dockerfile or manifest yet. The
+only ones are test-bed files under `scripts/live-e2e/` and `spikes/`. The product ones follow the
+spikes, because the spikes decided what the image contains and which privileges the pod needs.

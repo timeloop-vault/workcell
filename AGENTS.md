@@ -35,7 +35,8 @@ docs/adr/README.md        index + how to add an ADR
 docs/adr/template.md
 docs/adr/NNNN-title.md
 spikes/<name>/            throwaway; each ends with a proposed ADR (five done, see Spikes)
-scripts/live-e2e/         live end-to-end bed: a colima/k3s pod, six live checks, README
+scripts/live-e2e/         live end-to-end bed: a colima/k3s pod (run.sh) or a plain Docker
+                          container (container.sh), six live checks, README
 ```
 
 ## Build, test, lint

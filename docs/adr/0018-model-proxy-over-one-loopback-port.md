@@ -330,6 +330,12 @@ path under srt in a pod with a real upstream:
   under the state dir. Starting without the variable is still not tested.
 - One pod, one run, amd64.
 
+Update 2026-12-20 (plain container): the same loopback model path was run again in one plain
+Docker container, with `model-proxy.workcell.internal` set by `--add-host` instead of a pod
+`hostAliases`. The results matched: direct connects inside srt were refused, and only
+127.0.0.1:4000 and the host name on port 4000 got through srt's proxy. One container, one run.
+See the container section of [`scripts/live-e2e/README.md`](../../scripts/live-e2e/README.md).
+
 ## Non-goals
 
 - Chaining srt's proxy to agentgateway's CONNECT egress.

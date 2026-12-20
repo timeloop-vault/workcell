@@ -437,3 +437,45 @@ fallback. Node stays in the image for now.
     hosts, runtimes other than containerd (another runtime may read the Docker-format fields
     differently), other containerd, runc or kernel versions, a model round trip or real tool use
     in a harness, and kind.
+
+
+## Live run in a plain Docker container, 2026-12-20
+
+Added after acceptance. The decision above is unchanged. A live run of the sandbox in one plain
+`docker run` container, with no Kubernetes, answered two items this ADR could only assume. The
+script, the flags and the full result are in
+[`scripts/live-e2e/README.md`](../../scripts/live-e2e/README.md) (container mode).
+
+- Bed: Docker 29.9.2 on kernel 6.12.118 (recorded in the script's saved output). The host's
+  owner reported Debian 13, rootful Docker without userns-remap, cgroup v2, unprivileged user
+  namespaces allowed and a daemon-wide `no-new-privileges`; this run did not measure those. The
+  container ran as uid 1000 with all
+  capabilities dropped, `no-new-privileges`, the `workcell-srt` AppArmor profile and the
+  `spike-bwrap.json` seccomp profile. Both profiles are the files of this ADR, unchanged. srt
+  0.0.83, bubblewrap 0.8.0.
+- Does bubblewrap get a user namespace of its own without `hostUsers: false`? Yes, with and
+  without the next flag. Unprivileged user namespaces are enough. That setuid bubblewrap could
+  not work under `no-new-privileges` is reasoning, not tested.
+- Can it mount a fresh `/proc`? Not with Docker's default masked paths: `bwrap: Can't mount proc
+  on /newroot/proc: Operation not permitted`. With `--security-opt systempaths=unconfined`, the
+  Docker equivalent of `procMount: Unmasked`, it can, and srt runs a command. srt ran only with
+  that flag.
+- Recorded in the script's saved output: the probe answers for (a), (b) and srt, and the identity
+  `uid_map`. The next bullets say where each remaining fact comes from.
+- The only AppArmor audit lines (in the probe output) were `sys_ptrace` denials from `bwrap`, which
+  the profile already expects. Neither profile was changed.
+- `--init` was needed. Observed by hand during the run, not in the saved output: without it, an
+  earlier attempt's `down` reported a process still running (zombies), and with it `down` did
+  not. The pod has a pause process for this.
+- The container has no user namespace of its own. Its `uid_map` is the identity map, so uid 1000 in
+  the container is uid 1000 on the host (the `uid_map` is in the saved output). Observed by hand,
+  not in the saved output: files written to a bind mount showed up owned by the host's uid-1000
+  account in a directory listing on the host. The harness still runs inside srt's own user
+  namespace, as a non-root uid with no capabilities and `no-new-privileges`. This is weaker than a
+  pod with `hostUsers: false`: a process that escaped the container would be a real host uid, not an
+  unmapped one.
+- A real Claude Code step through the engine and a real model round trip also worked in this
+  container. Five of the six live checks passed and one (opencode 2.x) was not run.
+- Not tested: userns-remap and rootless Docker (either would give the container its own user
+  namespace; the host's owner ruled out changes to the daemon configuration), a uid that maps to no
+  host account, other hosts and kernels, arm64, SELinux. One run, one host.

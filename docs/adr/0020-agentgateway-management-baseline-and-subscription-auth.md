@@ -269,6 +269,15 @@ Notes:
   results were reproduced on 2026-12-20 with the final version of the script, including one cycle
   from a cold VM start with the egress wait (113 s).
 
+Update 2026-12-20 (plain container): the table above was reproduced in one plain Docker container
+(Docker 29.9.2; the host's owner reported Debian 13 and rootful Docker), with a file bind-mounted
+read-only at the same token path instead of a Kubernetes Secret. Subscription injection (200 through
+the proxy against 401 direct), the token's secrecy in the sandbox, the 15020, 15021 and 8080 blocks,
+`SESSION_KEY` and the read-only config dir all gave the same results. Not tested there:
+`SESSION_KEY` absent. In the container, agentgateway, `serve` and the harness share uid 1000 by
+construction (`--user 1000:1000`, and `docker exec` inherits it); this was not measured. See the
+container section of [`scripts/live-e2e/README.md`](../../scripts/live-e2e/README.md).
+
 ## Non-goals
 
 - The MCP proxy config and the egress config.

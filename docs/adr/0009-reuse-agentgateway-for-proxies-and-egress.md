@@ -180,3 +180,9 @@ a harness under srt:
 
 Still untested: a run with `auth: api-key` against the real API, the MCP proxy and edge egress
 roles, arm64, and every other item in the "Not tested" list above that ADR-0020 does not cover.
+
+Update 2026-12-20 (plain container): the same checks were run again with agentgateway 1.8.1 in
+one plain Docker container, with no pod. The result was the same: HTTP 200 through the model
+proxy against 401 direct, and the proxy ports not reachable from the sandbox. See the container
+section of [`scripts/live-e2e/README.md`](../../scripts/live-e2e/README.md). The items still
+untested are unchanged.

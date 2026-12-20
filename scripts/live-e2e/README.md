@@ -1,12 +1,21 @@
 # Live end-to-end bed
 
-`run.sh` runs Workcell for real, once, on one machine. It starts one strict pod in a local colima
-VM. Inside the pod it runs agentgateway and `workcell serve`. It then makes six live checks with
-a real Claude subscription token, real Claude Code under srt and the real Anthropic API.
+This bed runs Workcell for real, once, on one machine. It starts one strict unit, runs
+agentgateway and `workcell serve` in it, and makes six live checks with a real Claude subscription
+token, real Claude Code under srt and the real Anthropic API. It has two modes. They share the
+config, the workflow and the in-container check scripts.
+
+- Pod mode, `run.sh`: one strict pod in a local colima VM with k3s. The script runs on the host
+  side (WSL or Linux), not in the pod.
+- Container mode, `container.sh`: one plain `docker run` container on a Docker host, no
+  Kubernetes. The script runs on that Docker host, as root.
+
+Use pod mode to test the Kubernetes settings of ADR-0012 (`hostUsers: false`, Pod Security). Use
+container mode to test Workcell as one container on a Docker host, which is what Workcell is meant
+to need. The first run of each mode is recorded below.
 
 It exists to answer what the stub-level tests could not: does the secret stay out of the sandbox,
-and does the whole path work with a real upstream. It is a test bed, not a product component. The
-script runs on the host side (WSL or Linux), not in the pod.
+and does the whole path work with a real upstream. It is a test bed, not a product component.
 
 Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md),
 [ADR-0012](../../docs/adr/0012-sandbox-runtime-in-the-pod.md),
@@ -19,13 +28,15 @@ Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md
 
 | Path | What it is |
 | --- | --- |
-| `run.sh` | The driver: `up`, `check`, `down`, `all` |
+| `run.sh` | Pod mode driver: `up`, `check`, `down`, `all` |
 | `pod.yaml` | The strict ADR-0012 pod `wce2e`; image and stage dir are set when applied |
+| `container.sh` | Container mode driver: `up`, `probe`, `check`, `down`, `purge`, `all` |
+| `Dockerfile.container` | Image for container mode: the spike's recipe plus agentgateway and the `workcell` binary |
 | `config/workcell.yaml` | Input to `workcell generate`: subscription auth, token file reference |
 | `workflows/hello.yaml` | The one-step `hello` workflow used by check 4 |
-| `in-pod/` | Scripts that run inside the pod: start and stop, and one per check |
+| `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check |
 
-## Prerequisites
+## Prerequisites, pod mode
 
 - A colima VM with k3s, containerd and AppArmor. The profile name is set by
   `WORKCELL_E2E_PROFILE`. The run recorded below used Ubuntu 24.04, kernel 6.8.0-117-generic and
@@ -41,7 +52,28 @@ Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md
 - A Claude subscription token in a file (see below). Without it the script still runs, but the
   checks that need a real token report NOT RUN.
 
-## Settings
+## Prerequisites, container mode
+
+- A Linux Docker host with a rootful Docker daemon, `docker buildx`, AppArmor enabled,
+  `apparmor_parser`, and unprivileged user namespaces allowed. The run recorded below used a
+  Debian 13 VM with rootful Docker 29.9.2, kernel 6.12.118, cgroup v2, no userns-remap and a
+  daemon-wide `no-new-privileges`. No Kubernetes.
+- Root on that host. `container.sh` refuses to run otherwise.
+- A copy of the repo on the host. Do not run it from a Windows checkout.
+- Network access for the build (base images, apt, npm, cargo) and for the container to reach the
+  model API host.
+- The AppArmor profile `workcell-srt` and the seccomp profile `spike-bwrap.json`, both from
+  `spikes/sandbox-in-pod`. `up` loads the AppArmor profile from the repo file, and `down` unloads
+  it only if `up` was the one that loaded it. The seccomp profile is passed to `docker run` as a
+  file path.
+- No local Rust toolchain: the `workcell` binary is built in the image build. agentgateway,
+  srt and Claude Code come from `Dockerfile.container` at pinned versions. The base images
+  (`rust:1-bookworm`, `node:22-bookworm-slim`) and the apt packages are floating, not pinned by
+  digest.
+- A Claude subscription token in a file (see below). Without it the checks that need it report
+  NOT RUN.
+
+## Settings, pod mode
 
 Environment variables, with the defaults in `run.sh`. `pod.yaml` holds the default image and
 stage dir. `up` writes `WORKCELL_E2E_IMAGE` and `WORKCELL_E2E_STAGE` over them when it applies the
@@ -62,7 +94,24 @@ plain path under `/var/tmp` (no `//`, `..`, `./` or trailing slash).
 | `WORKCELL_E2E_STOP_VM` | `0` | `1` stops the VM at the end of `down` |
 | `WORKCELL_E2E_EGRESS_WAIT` | `360` | seconds `up` waits at its end for the pod to reach the model API host (`api.anthropic.com`, the provider default). `0` skips the wait. At the limit `up` warns and goes on |
 
+## Settings, container mode
+
+Environment variables, with the defaults in `container.sh`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WORKCELL_E2E_WORK` | `$HOME/workcell-e2e-container-work` | work dir, mode 0700: build context, stage dir, token copy, results, records for `purge`. The name must start with `workcell-e2e` |
+| `WORKCELL_E2E_IMAGE` | `workcell-e2e-container:dev` | image tag |
+| `WORKCELL_E2E_TOKEN_FILE` | `/root/.workcell-e2e/claude-oauth-token` | token file, mode 600 |
+| `WORKCELL_E2E_SYSTEMPATHS` | `unconfined` | `unconfined` adds `--security-opt systempaths=unconfined` (the pod's `procMount: Unmasked`); `masked` keeps the Docker default. See `probe` |
+| `WORKCELL_E2E_EGRESS_WAIT` | `360` | seconds `up` waits at its end for the container to reach `api.anthropic.com`. `0` skips the wait. At the limit `up` warns and goes on |
+| `WORKCELL_E2E_RUST_IMAGE` | `rust:1-bookworm` | image of the cargo build stage |
+| `WORKCELL_E2E_NODE_IMAGE` | `node:22-bookworm-slim` | base of the runtime image |
+
 ## Supplying the token
+
+This section describes pod mode. Container mode differs only in how the file reaches the sandbox
+side: see the end of the section.
 
 1. Put the token in a file outside the repo, readable only by you (mode 600). The default path is
    `$HOME/.workcell-e2e/claude-oauth-token`.
@@ -80,12 +129,19 @@ gets the label `real`. Checks that need a real token read the label and report N
 `placeholder`. This is the placeholder mode. Checks 2, 3 and 6 still run in it, but check 2 then
 has no real token to look for.
 
+Container mode: `up` streams the token file (through `tr`, never a variable) into a copy under a
+root-only directory in the work dir. The copy is owned by uid 1000 with mode 0400, and its
+directory is bind-mounted read-only at `/run/secrets/wce2e`, the same path as in pod mode. The
+token file itself must be mode 600 and owned by root or the invoking user. With no token file the
+copy holds the same fake placeholder and the token state is `placeholder`. `down` removes the
+copy, and so does a failed `up`.
+
 All `check` output passes through a redaction filter for `sk-ant-` token shapes and 64-character
 hex strings (the `SESSION_KEY` shape) before it is printed or saved. The `up` output of the
 in-pod start step, including the log tail printed when a start fails, passes through the same
 filter.
 
-## Commands
+## Commands, pod mode
 
 - `run.sh up`: preflight (VM, node Ready, AppArmor and seccomp profiles, image, agentgateway
   checksum), build `workcell`, run `workcell generate`, create the Secret, stage files into the VM,
@@ -105,6 +161,50 @@ stops and says so.
 
 `serve` listens on `127.0.0.1:8080` in the pod. agentgateway is started by the script
 (`in-pod/start.sh`), not by `serve`. Starting it from `serve` is still on the roadmap.
+
+## Commands, container mode
+
+- `container.sh up`: preflight, load the AppArmor profile, build the image, run `workcell
+  generate` in a throwaway container, stage `/stage` (binaries copied out of the image), prepare
+  the token copy, start the container, start agentgateway and `workcell serve` in it, and wait
+  for egress.
+- `container.sh probe`: answers the two sandbox questions below, with and without
+  `systempaths=unconfined`. It runs short-lived containers of the same image under the same
+  strict flags and prints `PROBE <variant>/<question>: yes|no - <evidence>` lines, then `ANSWER`
+  lines. It needs `up` to have built the image and loaded the profile.
+- `container.sh check`: the six checks in the running container. Same output and exit codes as
+  `run.sh check`. Results are saved under `$WORKCELL_E2E_WORK/results/`.
+- `container.sh down`: stop the processes, remove the container, the token copy and the stage
+  dir, and unload the AppArmor profile if `up` loaded it. A failing step warns, the rest still
+  runs, and the exit code is 1.
+- `container.sh purge`: `down`, then remove the image, the base images this script pulled, the
+  build-cache records that appeared during this script's builds, and the work dir. It runs no
+  machine-wide prune. Cache ownership assumes no other build ran on the host at the same time.
+  `purge` always runs all its steps. It exits 0 only if everything it owns was removed and the
+  build cache could be verified. Otherwise the exit code is non-zero (`down` failed, an image or
+  cache record could not be removed, or the cache check failed). If a cache record remains or
+  the cache check fails, `purge` keeps its work dir, because the dir holds the cache records a
+  re-run needs, and says so.
+- `container.sh all`: `up`, `probe`, `check`, `down`. `down` always runs. The exit code is the
+  first failing step's, and the probe only reports.
+
+### Container flags and the pod setting each one replaces
+
+| `docker run` flag | Pod setting it replaces | Note |
+| --- | --- | --- |
+| `--user 1000:1000` | `runAsUser`, `runAsGroup`, `runAsNonRoot` | |
+| `--cap-drop ALL` | `capabilities.drop: [ALL]` | |
+| `--security-opt no-new-privileges` | `allowPrivilegeEscalation: false` | |
+| `--security-opt apparmor=workcell-srt` | `appArmorProfile` Localhost `workcell-srt` | profile unchanged |
+| `--security-opt seccomp=<spike-bwrap.json>` | `seccompProfile` Localhost | profile unchanged |
+| `--add-host model-proxy.workcell.internal:127.0.0.1` | `hostAliases` | |
+| `-v <stage>:/stage:ro` | read-only `hostPath` volume | |
+| `-v <token dir>:/run/secrets/wce2e:ro` | Secret volume | copy owned by uid 1000, mode 0400, no `fsGroup` |
+| `--tmpfs` on the sessions, db, state and `/work` dirs | `emptyDir` volumes | `exec`, owned by uid 1000 |
+| `--security-opt systempaths=unconfined` | `procMount: Unmasked` | srt runs only with it, see below |
+| none | `hostUsers: false` | not replaced: the container has no user namespace of its own |
+| `--init` | the pod's pause process as PID 1 | needed to reap zombies; not a pod setting |
+| default bridge network, no published ports | pod network | |
 
 ## The six checks
 
@@ -149,6 +249,8 @@ Results are saved to `$WORKCELL_E2E_WORK/results/check-<timestamp>.txt`. The run
 
 ## Limits
 
+These are the limits of pod mode. The limits of container mode are in its result section.
+
 - One pod, one run of each check, on one machine, amd64 only.
 - Inside the pod, agentgateway, `serve` and the harness share uid 1000. The token file is kept from
   the harness by srt's `deny_read` and namespaces, not by file ownership.
@@ -160,7 +262,9 @@ Results are saved to `$WORKCELL_E2E_WORK/results/check-<timestamp>.txt`. The run
   run and confirms it equals what it reproduces from `engine.json`.
 - `SESSION_KEY` is visible in agentgateway's `/proc/<pid>/environ` to other processes of the same
   uid outside the sandbox. The sandbox cannot see that process.
-- Not checked: a Docker-only host, opencode, arm64. `shellcheck` was not available for the scripts.
+- Not checked: opencode, arm64. `shellcheck` was not available for the scripts.
+- Pod mode was run only on a k3s pod. Container mode was run only on a Docker host, once. Neither
+  mode ran on SELinux hosts.
 
 ## Pod egress after a VM start
 
@@ -182,7 +286,7 @@ recovery time was not measured. So `up` now ends with a bounded wait for pod egr
 pod, outside the sandbox, and prints one line per try. If the limit passes, it warns and goes on,
 so a real egress problem still fails checks 1 and 4.
 
-## Result of the run on 2026-12-20
+## Result of the pod run on 2026-12-20
 
 Test bed: the colima VM above, one strict ADR-0012 pod (uid 1000, no capabilities, no privilege
 escalation, `hostUsers: false`, `procMount: Unmasked`, Localhost seccomp profile, AppArmor
@@ -207,3 +311,94 @@ What this shows: the management ports and the control-plane API are not reachabl
 sandbox, and the model path works only through srt's proxy, as ADR-0018 says. Whatever starts
 agentgateway in the product (`serve`, roadmap "Next") must own both `SESSION_KEY` and the read-only
 config dir.
+
+## Result of the container run on 2026-12-20
+
+Where the facts below come from, in three classes:
+
+- Recorded in the script's saved output: the six check results, the probe answers (a), (b) and
+  srt, the identity `uid_map`, the tool versions and the kernel string.
+- Observed by hand during the run, not in the saved output: marked "by hand" below.
+- Reported by the host's owner, not measured by this run: Debian 13, rootful Docker without
+  userns-remap, cgroup v2, unprivileged user namespaces allowed, a daemon-wide
+  `no-new-privileges`, and the rule that the daemon configuration was not to be changed.
+
+Test bed: a Docker host (Docker 29.9.2, kernel 6.12.118, AppArmor enabled) of the kind described
+under "Prerequisites, container mode". No Kubernetes. One container made with the flags in the table above (uid 1000:1000, all
+capabilities dropped, `no-new-privileges`, AppArmor profile `workcell-srt`, the spike seccomp
+profile, default bridge network, no published ports, `systempaths=unconfined`, `--init`). Both
+profiles are the files from `spikes/sandbox-in-pod`, unchanged. The image was built from
+`Dockerfile.container` with srt 0.0.83, Claude Code 2.1.353, agentgateway 1.8.1, bubblewrap 0.8.0
+and Node 22. The token was a real subscription token. The checks ran with exit code 0.
+
+The two questions this run had to answer (the roadmap item that asked for it):
+
+| Question | Answer |
+| --- | --- |
+| (a) Does bubblewrap get a user namespace of its own without the pod's `hostUsers: false`? | Yes, with and without `systempaths=unconfined`. `bwrap --unshare-user` ran and its namespace differed from the container's. Unprivileged user namespaces are enough. That setuid bubblewrap could not work under `no-new-privileges` is reasoning, not tested |
+| (b) Can bubblewrap mount a fresh `/proc` without `procMount: Unmasked`? | Not with Docker's default masked paths: `bwrap: Can't mount proc on /newroot/proc: Operation not permitted`. With `--security-opt systempaths=unconfined`, the Docker equivalent of `procMount: Unmasked`, it can, and srt runs (`srt-ok`). srt ran only with it |
+
+The probe's own answer lines: `ANSWER (systempaths) needed: srt works only with
+systempaths=unconfined`. The only AppArmor audit lines in the probe's window were `sys_ptrace`
+denials from `bwrap` that the profile already expects. Neither profile was changed.
+
+`--init` was needed too. By hand: without it, an earlier attempt's `down` reported a process still
+running (zombies), and with it `down` did not. The pod has a pause process for this.
+
+The user-namespace point, stated plainly: the container has no user namespace of its own. Its
+`uid_map` is the identity map (`0 0 4294967295`), so uid 1000 in the container is uid 1000 on the
+host (the `uid_map` is in the saved output). By hand: files the container wrote to a bind mount
+showed up owned by the host's uid-1000 account in a directory listing on the host. What still holds: the harness runs inside srt's own user namespace, as a non-root uid with no
+capabilities and `no-new-privileges`. What is weaker than the pod: a process that escaped the
+container would be a real host uid (1000), not an unmapped one as with `hostUsers: false`.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| 1 Token injection | PASS | Placeholder-only request through the model proxy got HTTP 200 from the real API (`claude-haiku-4-5-20251001`, reply `pong`, 5 output tokens). The same request direct to the API got 401 |
+| 2 Secrecy in the sandbox | PASS | Secret file unreadable inside srt. No token-shaped value in the places searched. agentgateway not visible from the sandbox. The control outside the sandbox read the file and found the pattern in `/run/secrets/wce2e/token` |
+| 3 Loopback reach | PASS | Inside srt every direct connect was refused or unreachable. Via srt's proxy, 15020, 15021, 8080 and the closed port got 403 "Connection blocked by network allowlist". Port 4000, by IP and by the model host name, got an HTTP 400 from agentgateway (the probe sent no JSON body), so it got through. Outside srt, 15020, 15021, 8080 and 4000 connect |
+| 4 Real hello run | PASS | `POST /v1/runs` gave 202. Run `completed` after 3 s. `/work/hello.txt` has 20 bytes (`hello from workcell`). The eight events in the expected order |
+| 5 opencode, subscription | NOT RUN | Image holds opencode 1.19.6, no 2.x |
+| 6 `SESSION_KEY`, read-only config | PASS | `/stage` mounted read-only, a write failed. `SESSION_KEY` is in agentgateway's environment. No `config.session.key` file in this run. The key value is in no file under the state dir. The without-key behaviour was not re-tested |
+
+Checks 1, 2, 3, 4 and 6 passed, 5 was not run, and the exit code was 0.
+
+Verified live in this run:
+
+- Container mode works as one plain Docker container, with the pod's strict profiles unchanged and
+  no Kubernetes.
+- The same in-container scripts, config, workflow and paths (`/stage`, `/run/secrets/wce2e`,
+  `/work`, the session dirs) ran unchanged.
+- The answers to (a) and (b), the need for `systempaths=unconfined` and `--init`, and the
+  user-namespace point above.
+- The same six check results as the pod run, for the same reasons: the token stays out of the
+  sandbox, the management ports and the REST API are not reachable from it, and the model path
+  works only through srt's proxy.
+- By hand, not in the saved output: after `purge` there was no container and no image, the
+  AppArmor profile was unloaded (the profile count was back to its starting value) and the work
+  dirs were gone. One 12.94 MB build-cache record remained. It came from a trial build during
+  script development and is shared with a base image already on the host. `purge` runs no
+  machine-wide prune.
+- By hand: a first `purge` reported success while most build-cache records remained. The script
+  was changed to repeat passes, and the changed `purge` then removed all of its own records.
+- By hand: the last edits to `container.sh` (the `purge` exit codes and its cache-removal
+  reporting) came after the real-token run. The final script was then run once more on the same
+  host with the placeholder token: `up`, `check` (exit code 3: checks 3 and 6 passed, 1, 2 and 4
+  not run) and `purge` (exit code 0, all 26 of its build-cache records gone). The host ended in
+  the state it started in.
+
+Not verified:
+
+- A container in its own user namespace: userns-remap or rootless Docker. Either would give the
+  container the isolation `hostUsers: false` gives the pod. The host's owner ruled out changes to
+  the daemon configuration. Also not tested: a uid that maps to no host account.
+- opencode 2.x and opencode with `auth: subscription` (check 5).
+- A second host, another kernel, another Docker version, arm64, SELinux. One run, one host, one
+  kernel, amd64.
+- The base images and apt packages in `Dockerfile.container` are floating tags, not pinned by
+  digest. agentgateway, srt and Claude Code are pinned.
+- The cache cleanup in `purge` assumes no other build ran on the host at the same time.
+- Pod mode (`run.sh`) was not re-run and is unchanged. The engine, generator and `serve` code are
+  unchanged.
+- The `sys_ptrace` denials were read from the host's kernel log by the probe. A cause beyond
+  "the profile already expects them" was not investigated.

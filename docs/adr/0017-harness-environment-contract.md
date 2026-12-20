@@ -490,6 +490,33 @@ result table are in [`scripts/live-e2e/README.md`](../../scripts/live-e2e/README
 - Still untested: opencode 2.x under srt, arm64, SELinux hosts, a Docker-only host. One pod, one
   run, amd64.
 
+## Live run in a plain container, 2026-12-20
+
+Added after acceptance. The decision above is unchanged. The same live run was repeated in one
+plain Docker container, with no Kubernetes (container mode of
+[`scripts/live-e2e/README.md`](../../scripts/live-e2e/README.md)). The sandbox findings are in
+[ADR-0012](0012-sandbox-runtime-in-the-pod.md).
+
+- Bed: a Docker host with Docker 29.9.2 and kernel 6.12.118 (recorded in the script's saved
+  output). The host's owner reported Debian 13 and rootful Docker, not measured by this run. srt
+  0.0.83, Claude Code 2.1.353, agentgateway 1.8.1, the `workcell` binary built from this branch.
+- The harness environment contract held unchanged in a container. The session directories, the
+  `srt --settings` launch, the settings file the engine writes, `/work`, `/stage` (read-only) and
+  `/run/secrets/wce2e` were the same paths as in the pod, on tmpfs and bind mounts instead of
+  `emptyDir` and Secret volumes. The same in-container scripts ran without change.
+- The `hello` workflow completed within 3 s (the run state was polled at 3 s). Claude Code under srt
+  wrote `/work/hello.txt` (20 bytes), and the event log held the same eight events in the same
+  order. The srt settings file captured during the run equalled what the script reproduces from
+  `engine.json`.
+- Inside srt the secret file could not be read, and no token-shaped value was found in the places
+  searched.
+- srt starts only when the container is run with `--security-opt systempaths=unconfined` (the
+  pod's `procMount: Unmasked`). With Docker's default masked paths bubblewrap cannot mount a fresh
+  `/proc`.
+- Of the items the earlier "Still untested" lines name, this run covers a Docker-only host. Still
+  untested: opencode 2.x under srt, arm64, SELinux hosts, a container in its own user namespace.
+  One container, one run, amd64.
+
 ## Non-goals
 
 - The model proxy and agentgateway configuration.

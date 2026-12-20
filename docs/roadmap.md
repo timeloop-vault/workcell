@@ -39,6 +39,15 @@ the design is in [`architecture.md`](architecture.md).
   not reachable from the sandbox), a real `hello` run through `POST /v1/runs`, and `SESSION_KEY`
   handling with a read-only config dir. opencode with `auth: subscription` was not run. One pod,
   one run, amd64. Results are added to ADR-0009, ADR-0017, ADR-0018 and ADR-0020.
+- Live end-to-end run in one plain Docker container, without Kubernetes, 2026-12-20, with
+  `scripts/live-e2e/container.sh` ([README](../scripts/live-e2e/README.md)). A Debian 13 VM with
+  rootful Docker, the pod's AppArmor and seccomp profiles unchanged. Same five checks passed,
+  and opencode was not run. Answers: bubblewrap gets its own user namespace without
+  `hostUsers: false`; it can mount a fresh `/proc` only with `--security-opt
+  systempaths=unconfined` (the equivalent of `procMount: Unmasked`); `--init` is needed to reap
+  processes. The container has no user namespace of its own, so uid 1000 inside is uid 1000 on
+  the host. One host, one run, amd64. Results are added to ADR-0012 and ADR-0017, with short
+  notes in ADR-0009, ADR-0018 and ADR-0020.
 
 ## Now: proxy slice (in progress)
 
@@ -88,17 +97,12 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     with `auth: subscription` (untested: the live run's image holds opencode 1.19.6).
   - Data flow between steps and the expression language
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
-- Test what ADR-0012 leaves untested: arm64, SELinux hosts, a Docker-only host, and a comparison
-  against containerd's own default profile. (A model round trip in a harness was done in the live
-  run of 2026-12-20.)
-- Run the live checks in a plain container, without Kubernetes. The live run of 2026-12-20
-  covered one k3s pod only, and Workcell is not meant to need Kubernetes. Reuse the config, the
-  workflow and the in-pod checks of [`scripts/live-e2e/`](../scripts/live-e2e/README.md), and
-  replace the pod bring-up with container flags: the `workcell-srt` AppArmor profile, the seccomp
-  profile, a host alias for the model proxy name, a file-mounted secret and a read-only config
-  mount. Two points are uncertain and are what the run must answer: whether bubblewrap gets a
-  user namespace of its own (the pod used `hostUsers: false`), and whether it can mount a fresh
-  `/proc` (the pod used `procMount: Unmasked`).
+- Test what ADR-0012 leaves untested: arm64, SELinux hosts, and a comparison against containerd's
+  own default profile. (A model round trip in a harness was done in the live run of 2026-12-20,
+  and a Docker-only host in the plain-container run of the same day.)
+- Run the live checks with the container in its own user namespace (userns-remap or rootless
+  Docker). The plain-container run of 2026-12-20 had none: uid 1000 in the container was uid 1000
+  on the host. Also untested there: a uid that maps to no host account.
 - Tighten the seccomp profile further: argument filters for the `clone` and `unshare` flags, or a
   traced allowlist. Do it once a harness does real tool use in the sandbox, because start-up
   tests alone cannot show what a harness needs. See

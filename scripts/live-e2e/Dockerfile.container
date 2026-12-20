@@ -1,0 +1,58 @@
+# Image for the plain-container live end-to-end mode (container.sh). Build context: a staged
+# directory with the cargo inputs only (Cargo.toml, Cargo.lock, rustfmt.toml, crates/), no target/.
+#
+# Stage 2 repeats the recipe of spikes/sandbox-in-pod/image/Dockerfile (Node 22, bubblewrap, socat,
+# ripgrep, srt, Claude Code, claude-agent-acp, opencode, uid 1000 "spike") and adds agentgateway and
+# the `workcell` binary. The spike's probe/ files are not needed here.
+
+ARG RUST_IMAGE=rust:1-bookworm
+ARG NODE_IMAGE=node:22-bookworm-slim
+
+FROM ${RUST_IMAGE} AS build
+WORKDIR /src
+COPY . .
+# The cache mounts keep the registry and the target dir between builds. container.sh purge removes
+# the cache records of this build.
+RUN --mount=type=cache,id=wce2e-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=wce2e-cargo-target,target=/src/target \
+    cargo build --release --locked -p workcell \
+    && install -D -m 755 target/release/workcell /out/workcell
+
+FROM ${NODE_IMAGE}
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bubblewrap socat ripgrep curl ca-certificates procps \
+        util-linux mount perl-base \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g @anthropic-ai/sandbox-runtime@0.0.83
+
+RUN npm install -g @anthropic-ai/claude-code@2.1.353 \
+        @agentclientprotocol/claude-agent-acp@0.118.1 opencode-ai@1.19.6
+
+# agentgateway v1.8.1, Linux amd64, from the public release. The sha256 is pinned: the build fails
+# on any other content.
+ARG AGW_VERSION=v1.8.1
+ARG AGW_SHA256=69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191
+RUN curl -fsSL -o /tmp/agentgateway \
+        "https://github.com/agentgateway/agentgateway/releases/download/${AGW_VERSION}/agentgateway-linux-amd64" \
+    && echo "${AGW_SHA256}  /tmp/agentgateway" | sha256sum -c - \
+    && install -D -m 755 /tmp/agentgateway /opt/workcell/bin/agentgateway \
+    && rm -f /tmp/agentgateway
+
+COPY --from=build /out/workcell /opt/workcell/bin/workcell
+
+# The node base image already has a user with uid 1000 (node). Replace it with "spike".
+RUN (userdel -r node 2>/dev/null || true) \
+    && groupadd --gid 1000 spike \
+    && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/spike --shell /bin/bash spike
+
+# Writable by uid 1000, like the emptyDir volumes of the pod. container.sh mounts tmpfs over the
+# state, db and sessions dirs and /work.
+RUN mkdir -p /var/lib/wce2e/sessions /var/lib/wce2e/db /var/lib/wce2e/state /work \
+    && chown -R 1000:1000 /var/lib/wce2e /work
+
+USER 1000
+WORKDIR /home/spike
+CMD ["sleep", "infinity"]
