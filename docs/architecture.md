@@ -36,7 +36,7 @@ step is the custom call `agent-session:<version>@default`; a session lives insid
 later step can continue it. The engine is the single decision point for harness permission requests
 and answers each one from the step's policy ([ADR-0013](adr/0013-harness-permission-policy.md),
 Accepted). Crate: [`crates/workcell-engine`](../crates/workcell-engine). A first slice exists
-([ADR-0014](adr/0014-workflow-engine-skeleton.md), Proposed): a strict parser and typed model for
+([ADR-0014](adr/0014-workflow-engine-skeleton.md)): a strict parser and typed model for
 the whole workflow subset, an append-only SQLite event log, and a run-to-outcome `Engine` that
 executes sequential `do` and agent steps through a pluggable `StepExecutor`. The other constructs
 (`fork`, `for`, `switch`, `listen`, `wait`, `try`/`catch`) are parsed but fail up front as not

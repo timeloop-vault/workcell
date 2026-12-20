@@ -7,8 +7,7 @@ the design is in [`architecture.md`](architecture.md).
 
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
-- ADR-0001 to ADR-0019 (see the [index](adr/README.md)). All are Accepted except ADR-0014, which
-  is still Proposed.
+- ADR-0001 to ADR-0019 (see the [index](adr/README.md)). All are Accepted.
 - Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp

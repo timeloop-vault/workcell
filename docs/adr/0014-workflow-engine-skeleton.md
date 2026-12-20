@@ -1,6 +1,6 @@
 # 0014. Workflow engine skeleton: sequential steps, strict parser, SQLite event log
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context

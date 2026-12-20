@@ -17,7 +17,7 @@ What earlier ADRs settled:
   for the OpenAPI document. The crate names there were expectations to confirm.
 - [ADR-0007](0007-own-minimal-workflow-engine.md): the engine runs in-process, writes a SQLite
   event log, and resumes by running the same run again. Completed steps are skipped.
-- [ADR-0014](0014-workflow-engine-skeleton.md) (Proposed): the engine skeleton. It left open a
+- [ADR-0014](0014-workflow-engine-skeleton.md): the engine skeleton. It left open a
   guard against two concurrent runs of one run id, status and cancel, the SQLite journal and
   synchronous settings, and a busy timeout.
 - [ADR-0015](0015-acp-step-executor.md): when no approver is installed, an `ask` permission
