@@ -30,13 +30,15 @@ use super::approver::{ApprovalRequest, Approver, resolve_ask};
 use super::error::AcpError;
 use super::harness::{Harness, LaunchSpec};
 use super::process::{ChildEnv, Spawned, spawn};
-use super::session::{SessionDir, owned_env, remove_run, session_env, wrap_command};
+use super::session::{
+    SessionDir, harness_user_command, owned_env, remove_run_as, session_env, wrap_command,
+};
 use super::turn::{
     Answer, Attach, Capabilities, DeniedRequest, ResumePlan, ToolTracker, TurnOutcome, TurnRecord,
     UnaskedCall, attach_order, kind_name, permission_kind, resume_plan, select_option,
     stop_reason_name,
 };
-use crate::config::HarnessEnvironment;
+use crate::config::{HarnessEnvironment, HarnessUser};
 use crate::event_log::EventKind;
 use crate::executor::{StepError, StepEvents, StepExecutor, StepOutput, StepRequest};
 use crate::model::{AgentSession, PermissionAction, PermissionKind, Task, TaskKind, Workflow};
@@ -150,14 +152,19 @@ impl AcpExecutor {
             &request.call.agent,
         )
         .map_err(AcpError::from)?;
-        dir.prepare(&harness.session_files())
+        let user = self.environment.harness_user;
+        dir.prepare_as(&harness.session_files(), user)
             .map_err(AcpError::from)?;
-        dir.write_srt_settings(&self.environment.sandbox, &cwd)
+        dir.write_srt_settings_as(&self.environment.sandbox, &cwd, user)
             .map_err(AcpError::from)?;
         let owned = owned_env(&dir, harness.as_ref()).map_err(AcpError::from)?;
         // The real process environment is the source; only the listed names are copied from it.
         let env = session_env(&spec, &owned, |name| std::env::var(name).ok());
         let (command, args) = wrap_command(&self.environment.sandbox, &spec, &dir);
+        let (command, args) = match user {
+            Some(user) => harness_user_command(user, &command, &args),
+            None => (command, args),
+        };
         let plan = Plan {
             harness: harness.name().to_owned(),
             spec,
@@ -168,6 +175,7 @@ impl AcpExecutor {
             cwd,
             prompt: request.call.prompt.clone(),
             session_id,
+            harness_user: user,
         };
         let record = run_session(&plan, &shared).await?;
         finish(harness.as_ref(), &record)
@@ -185,7 +193,17 @@ impl StepExecutor for AcpExecutor {
 
     /// Delete the run's session directories. A missing directory is not an error.
     async fn run_finished(&self, run_id: &str) -> Result<(), StepError> {
-        remove_run(&self.environment.sessions_root, run_id).map_err(|e| AcpError::from(e).into())
+        // `find -delete` over a large tree can take long: keep it off the async worker.
+        // The blocking task is not cancelled when this future is dropped: it runs to the end on
+        // its own. A re-run that recreates the same run directory while it is still deleting
+        // could lose files, so callers must not start a run with this id before this returns.
+        let sessions_root = self.environment.sessions_root.clone();
+        let run_id = run_id.to_owned();
+        let user = self.environment.harness_user;
+        tokio::task::spawn_blocking(move || remove_run_as(&sessions_root, &run_id, user))
+            .await
+            .map_err(|e| StepError::failed(format!("the run cleanup task failed: {e}")))?
+            .map_err(|e| AcpError::from(e).into())
     }
 }
 
@@ -229,6 +247,8 @@ struct Plan {
     cwd: PathBuf,
     prompt: String,
     session_id: Option<String>,
+    /// The uid the harness runs as, when it differs from the engine's.
+    harness_user: Option<HarnessUser>,
 }
 
 /// State shared with the connection callbacks.
@@ -284,11 +304,16 @@ async fn run_session(plan: &Plan, shared: &Arc<Shared>) -> Result<TurnRecord, Ac
         process,
         stdin,
         stdout,
-    } = spawn(&plan.command, &plan.args, &plan.env, &plan.cwd).map_err(|source| {
-        AcpError::Launch {
-            command: plan.command.clone(),
-            source,
-        }
+    } = spawn(
+        &plan.command,
+        &plan.args,
+        &plan.env,
+        &plan.cwd,
+        plan.harness_user,
+    )
+    .map_err(|source| AcpError::Launch {
+        command: plan.command.clone(),
+        source,
     })?;
     let transport = ByteStreams::new(stdin, stdout);
 
@@ -339,6 +364,15 @@ async fn run_session(plan: &Plan, shared: &Arc<Shared>) -> Result<TurnRecord, Ac
     };
     // The connection is closed, so the child's stdin is too.
     let exit = process.finish().await;
+    if let Some(stuck) = exit.stuck {
+        // The step fails whatever the turn did: a harness left running is not a finished step.
+        return Err(AcpError::HarnessStuck {
+            pid: stuck.pid,
+            signal_failed: stuck.signal_failed,
+            // Keep the turn's own failure: it is often the reason the harness hung.
+            cause: result.err().map(|e| e.to_string()),
+        });
+    }
     match (result, exit.abnormal) {
         (Err(AcpError::Protocol(protocol)), Some(status)) => Err(AcpError::HarnessExited {
             status,
@@ -714,6 +748,7 @@ mod tests {
             cwd: PathBuf::from("/work"),
             prompt: "do it".to_owned(),
             session_id: None,
+            harness_user: None,
         }
     }
 
@@ -730,6 +765,7 @@ mod tests {
             HarnessEnvironment {
                 sessions_root: PathBuf::from("/sessions"),
                 sandbox: crate::config::SandboxConfig::None {},
+                harness_user: None,
             },
         )
     }

@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use super::harness::{Harness, LaunchSpec, SessionFile};
 use super::process::ChildEnv;
-use crate::config::SandboxConfig;
+use crate::config::{HarnessUser, SandboxConfig};
 
 /// Variables a process needs in order to start, copied by name from the engine's environment
 /// when set. A harness adds anything else through [`LaunchSpec::pass_through`]; nothing else is
@@ -121,6 +121,49 @@ pub enum SessionError {
         /// The path.
         path: PathBuf,
     },
+    /// Giving a session path to the harness group failed. The engine's user must be a member of
+    /// that group: it cannot change the group of its own files to one it is not in.
+    #[error(
+        "cannot give {} to group {gid}: the engine's user must be a member of the harness group (gid {gid}): {source}",
+        path.display()
+    )]
+    GroupChown {
+        /// The path.
+        path: PathBuf,
+        /// The harness group id.
+        gid: u32,
+        /// The underlying error.
+        source: io::Error,
+    },
+    /// A session path the engine must change the group or mode of is not what it placed there
+    /// (a symlink, or the wrong kind of file). It is never followed or changed.
+    #[error("{} is {found}, expected {expected}; left unchanged", path.display())]
+    NotPlainEntry {
+        /// The path.
+        path: PathBuf,
+        /// What it should be: `a directory` or `a regular file`.
+        expected: &'static str,
+        /// What it is.
+        found: &'static str,
+    },
+    /// A session path the engine must change the group or mode of is owned by another uid, for
+    /// example a directory the harness created in place of one the engine placed. It is left
+    /// unchanged.
+    #[error(
+        "{} is owned by uid {found_uid}, not by the engine (uid {engine_uid}); left unchanged",
+        path.display()
+    )]
+    ForeignOwner {
+        /// The path.
+        path: PathBuf,
+        /// The owner found.
+        found_uid: u32,
+        /// The engine's own uid.
+        engine_uid: u32,
+    },
+    /// `harness_user` is set on a platform that cannot run the harness under another uid.
+    #[error("harness_user is only supported on Unix")]
+    HarnessUserUnsupported,
     /// The srt settings could not be rendered.
     #[error("cannot render the srt settings: {0}")]
     Render(#[from] serde_json::Error),
@@ -230,6 +273,26 @@ impl SessionDir {
     ///
     /// Also puts the [`RUN_MARKER`] file in the run directory, which [`remove_run`] requires.
     pub fn prepare(&self, files: &[SessionFile]) -> Result<(), SessionError> {
+        self.prepare_as(files, None)
+    }
+
+    /// [`SessionDir::prepare`] for a harness that runs as `user` (Unix only; on other platforms a
+    /// `Some` fails with [`SessionError::HarnessUserUnsupported`] before anything is touched).
+    ///
+    /// With a user, the group of what the harness needs is set to `user.gid`: the run directory
+    /// and the agent root get mode 0750, `home`, `tmp` and the directories below `home` get mode
+    /// 2770 (setgid), and the files get mode 0660. The engine's user must be in that group.
+    pub fn prepare_as(
+        &self,
+        files: &[SessionFile],
+        user: Option<HarnessUser>,
+    ) -> Result<(), SessionError> {
+        #[cfg(not(unix))]
+        if user.is_some() {
+            return Err(SessionError::HarnessUserUnsupported);
+        }
+        let traverse = user.map(|u| GroupAccess::new(u.gid, 0o750));
+        let shared = user.map(|u| GroupAccess::new(u.gid, 0o2770));
         for file in files {
             check_file_path(&file.path)?;
         }
@@ -237,7 +300,7 @@ impl SessionDir {
             if let Some(sessions_root) = run_dir.parent() {
                 fs::create_dir_all(sessions_root).map_err(io_err("create", sessions_root))?;
             }
-            ensure_dir(run_dir, Existing::Refuse)?;
+            ensure_dir(run_dir, Existing::Refuse, traverse)?;
             let marker = run_dir.join(RUN_MARKER);
             match fs::OpenOptions::new()
                 .write(true)
@@ -249,22 +312,27 @@ impl SessionDir {
                 Err(source) => return Err(io_err("create", &marker)(source)),
             }
         }
-        for dir in [&self.root, &self.home, &self.tmp] {
-            ensure_dir(dir, Existing::Refuse)?;
+        ensure_dir(&self.root, Existing::Refuse, traverse)?;
+        for dir in [&self.home, &self.tmp] {
+            ensure_dir(dir, Existing::Refuse, shared)?;
         }
         for file in files {
-            self.place_file(file)?;
+            self.place_file(file, user.map(|u| u.gid))?;
         }
         Ok(())
     }
 
-    fn place_file(&self, file: &SessionFile) -> Result<(), SessionError> {
+    fn place_file(&self, file: &SessionFile, gid: Option<u32>) -> Result<(), SessionError> {
         let mut current = self.home.clone();
         let mut parts = file.path.split('/').peekable();
         while let Some(part) = parts.next() {
             current.push(part);
             if parts.peek().is_some() {
-                ensure_dir(&current, Existing::Replace)?;
+                ensure_dir(
+                    &current,
+                    Existing::Replace,
+                    gid.map(|g| GroupAccess::new(g, 0o2770)),
+                )?;
             } else {
                 remove_entry(&current)?;
                 let mut out = fs::OpenOptions::new()
@@ -274,6 +342,9 @@ impl SessionDir {
                     .map_err(io_err("create", &current))?;
                 io::Write::write_all(&mut out, file.contents.as_bytes())
                     .map_err(io_err("write", &current))?;
+                if let Some(gid) = gid {
+                    GroupAccess::new(gid, 0o660).apply_handle(&out, &current)?;
+                }
             }
         }
         Ok(())
@@ -285,6 +356,21 @@ impl SessionDir {
         sandbox: &SandboxConfig,
         cwd: &Path,
     ) -> Result<(), SessionError> {
+        self.write_srt_settings_as(sandbox, cwd, None)
+    }
+
+    /// [`SessionDir::write_srt_settings`] for a harness that runs as `user`: the file gets group
+    /// `user.gid` and mode 0640 (readable, not replaceable: the agent root is 0750).
+    pub fn write_srt_settings_as(
+        &self,
+        sandbox: &SandboxConfig,
+        cwd: &Path,
+        user: Option<HarnessUser>,
+    ) -> Result<(), SessionError> {
+        #[cfg(not(unix))]
+        if user.is_some() {
+            return Err(SessionError::HarnessUserUnsupported);
+        }
         let SandboxConfig::Srt {
             weaker_nested,
             allowed_domains,
@@ -302,7 +388,12 @@ impl SessionDir {
             .create_new(true)
             .open(&self.srt_settings)
             .map_err(io_err("create", &self.srt_settings))?;
-        io::Write::write_all(&mut out, json.as_bytes()).map_err(io_err("write", &self.srt_settings))
+        io::Write::write_all(&mut out, json.as_bytes())
+            .map_err(io_err("write", &self.srt_settings))?;
+        if let Some(user) = user {
+            GroupAccess::new(user.gid, 0o640).apply_handle(&out, &self.srt_settings)?;
+        }
+        Ok(())
     }
 }
 
@@ -315,16 +406,161 @@ enum Existing {
     Replace,
 }
 
-/// Make `dir` a real directory (mode 0700 on Unix), looking at it with `symlink_metadata` so a
-/// symlink is never followed. The parent must exist.
-fn ensure_dir(dir: &Path, existing: Existing) -> Result<(), SessionError> {
+/// A group and a mode to give a session path so a harness under another uid, in that group only,
+/// can use it. Only used on Unix.
+#[derive(Debug, Clone, Copy)]
+struct GroupAccess {
+    #[cfg_attr(not(unix), allow(dead_code))]
+    gid: u32,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    mode: u32,
+}
+
+impl GroupAccess {
+    fn new(gid: u32, mode: u32) -> Self {
+        Self { gid, mode }
+    }
+
+    /// Set the group, then the mode (a chown can clear setgid, so the order matters), both on one
+    /// handle opened without following a symlink ([`open_engine_entry`]), so the harness cannot
+    /// swap the path between the two calls. The engine's user must be in the group. Use this only
+    /// where no creating handle exists (see [`GroupAccess::apply_handle`]).
+    #[cfg(unix)]
+    fn apply(self, path: &Path, kind: EntryKind) -> Result<(), SessionError> {
+        let handle = open_engine_entry(path, kind)?;
+        self.apply_handle(&handle, path)
+    }
+
+    #[cfg(not(unix))]
+    fn apply(self, _path: &Path, _kind: EntryKind) -> Result<(), SessionError> {
+        Err(SessionError::HarnessUserUnsupported)
+    }
+
+    /// [`GroupAccess::apply`] on a handle the engine already holds, for example the one returned by
+    /// the `create_new` that made the file: no path is looked up, so nothing the harness does to
+    /// the path can redirect the fchown or fchmod. `path` is for error messages only.
+    #[cfg(unix)]
+    fn apply_handle(self, handle: &fs::File, path: &Path) -> Result<(), SessionError> {
+        use std::os::unix::fs::{PermissionsExt, fchown};
+        fchown(handle, None, Some(self.gid)).map_err(|source| SessionError::GroupChown {
+            path: path.to_path_buf(),
+            gid: self.gid,
+            source,
+        })?;
+        handle
+            .set_permissions(fs::Permissions::from_mode(self.mode))
+            .map_err(io_err("set permissions of", path))
+    }
+
+    #[cfg(not(unix))]
+    fn apply_handle(self, _handle: &fs::File, _path: &Path) -> Result<(), SessionError> {
+        Err(SessionError::HarnessUserUnsupported)
+    }
+}
+
+/// What a session path must be for [`open_engine_entry`].
+#[derive(Debug, Clone, Copy)]
+enum EntryKind {
+    Dir,
+    // Only the tests open a file by path now; the engine creates files and uses the handle.
+    #[cfg_attr(not(all(test, unix)), allow(dead_code))]
+    File,
+}
+
+/// Open `path` without following a symlink and check, on the handle, that it is the expected kind
+/// and owned by the engine's own uid. Flags: `O_NOFOLLOW | O_CLOEXEC` (std adds the latter),
+/// read-only, plus `O_DIRECTORY` for a directory or `O_NONBLOCK` for a file (a planted FIFO then
+/// cannot block the open). Group and mode changes go through the returned handle (fchown,
+/// fchmod), never through the path.
+#[cfg(unix)]
+fn open_engine_entry(path: &Path, kind: EntryKind) -> Result<fs::File, SessionError> {
+    use rustix::fs::OFlags;
+    use rustix::io::Errno;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let (flags, expected) = match kind {
+        EntryKind::Dir => (OFlags::NOFOLLOW | OFlags::DIRECTORY, "a directory"),
+        EntryKind::File => (OFlags::NOFOLLOW | OFlags::NONBLOCK, "a regular file"),
+    };
+    let not_plain = |found: &'static str| SessionError::NotPlainEntry {
+        path: path.to_path_buf(),
+        expected,
+        found,
+    };
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+        .map_err(|source| match Errno::from_io_error(&source) {
+            // O_NOFOLLOW on a symlink; O_DIRECTORY on anything that is not a directory.
+            Some(Errno::LOOP) => not_plain("a symlink"),
+            Some(Errno::NOTDIR) => match fs::symlink_metadata(path) {
+                Ok(meta) => not_plain(describe(meta.file_type())),
+                Err(_) => not_plain("not a directory"),
+            },
+            _ => io_err("open", path)(source),
+        })?;
+    let meta = handle.metadata().map_err(io_err("inspect", path))?;
+    let right_kind = match kind {
+        EntryKind::Dir => meta.is_dir(),
+        EntryKind::File => meta.is_file(),
+    };
+    if !right_kind {
+        return Err(not_plain(describe(meta.file_type())));
+    }
+    // The effective uid: files the engine creates take the effective (fs) uid.
+    let engine_uid = rustix::process::geteuid().as_raw();
+    if meta.uid() != engine_uid {
+        return Err(SessionError::ForeignOwner {
+            path: path.to_path_buf(),
+            found_uid: meta.uid(),
+            engine_uid,
+        });
+    }
+    // A hard link to another engine-owned file would let a chown or chmod reach that inode.
+    if meta.is_file() && meta.nlink() != 1 {
+        return Err(not_plain("a file with more than one hard link"));
+    }
+    Ok(handle)
+}
+
+#[cfg(unix)]
+fn describe(file_type: fs::FileType) -> &'static str {
+    if file_type.is_symlink() {
+        "a symlink"
+    } else if file_type.is_dir() {
+        "a directory"
+    } else if file_type.is_file() {
+        "a regular file"
+    } else {
+        "another kind of file"
+    }
+}
+
+/// Set mode 0700 on a directory the engine owns, on a handle ([`open_engine_entry`]).
+#[cfg(unix)]
+fn set_private_dir(path: &Path) -> Result<(), SessionError> {
+    use std::os::unix::fs::PermissionsExt;
+    open_engine_entry(path, EntryKind::Dir)?
+        .set_permissions(fs::Permissions::from_mode(0o700))
+        .map_err(io_err("set permissions of", path))
+}
+
+/// Make `dir` a real directory (mode 0700 on Unix, or `group`'s mode and group when given),
+/// looking at it with `symlink_metadata` so a symlink is never followed. The parent must exist.
+fn ensure_dir(
+    dir: &Path,
+    existing: Existing,
+    group: Option<GroupAccess>,
+) -> Result<(), SessionError> {
     match fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => {
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-                    .map_err(io_err("set permissions of", dir))?;
+                match group {
+                    Some(access) => access.apply(dir, EntryKind::Dir)?,
+                    None => set_private_dir(dir)?,
+                }
             }
             return Ok(());
         }
@@ -346,7 +582,11 @@ fn ensure_dir(dir: &Path, existing: Existing) -> Result<(), SessionError> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(dir).map_err(io_err("create", dir))
+    builder.create(dir).map_err(io_err("create", dir))?;
+    match group {
+        Some(access) => access.apply(dir, EntryKind::Dir),
+        None => Ok(()),
+    }
 }
 
 /// Remove whatever is at `path` without following a symlink; absent is fine.
@@ -507,11 +747,89 @@ pub fn wrap_command(
     }
 }
 
+/// The program and arguments that run `program args...` as `user` with no supplementary groups
+/// and no capabilities: `setpriv --reuid U --regid G --clear-groups --inh-caps=-all
+/// --ambient-caps=-all -- <program> <args...>`. `setpriv` is found through `PATH`. The caller
+/// must hold CAP_SETUID and CAP_SETGID.
+pub(crate) fn harness_user_command(
+    user: HarnessUser,
+    program: &str,
+    args: &[String],
+) -> (String, Vec<String>) {
+    let mut out = vec![
+        "--reuid".to_owned(),
+        user.uid.to_string(),
+        "--regid".to_owned(),
+        user.gid.to_string(),
+        "--clear-groups".to_owned(),
+        "--inh-caps=-all".to_owned(),
+        "--ambient-caps=-all".to_owned(),
+        "--".to_owned(),
+        program.to_owned(),
+    ];
+    out.extend(args.iter().cloned());
+    ("setpriv".to_owned(), out)
+}
+
 /// Delete `<sessions_root>/<run_id>/` and everything in it, but only when it holds the
 /// [`RUN_MARKER`] that [`SessionDir::prepare`] creates. A directory that is not there is success.
 /// A symlink, a plain file or a directory without the marker is refused with
 /// [`SessionError::NotARunDirectory`] and nothing is deleted.
 pub fn remove_run(sessions_root: &Path, run_id: &str) -> Result<(), SessionError> {
+    remove_run_as(sessions_root, run_id, None)
+}
+
+/// The program and arguments that delete the contents of `dirs` as `user`:
+/// `setpriv <drop flags> -- find <dirs...> -mindepth 1 -delete`. A path that is not absolute is
+/// left out, so an argument can never be read as an option. `None` when no path is left.
+pub(crate) fn clean_dirs_command(
+    user: HarnessUser,
+    dirs: &[PathBuf],
+) -> Option<(String, Vec<String>)> {
+    let mut args: Vec<String> = dirs
+        .iter()
+        .filter(|d| d.is_absolute())
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect();
+    if args.is_empty() {
+        return None;
+    }
+    args.extend(["-mindepth", "1", "-delete"].map(str::to_owned));
+    Some(harness_user_command(user, "find", &args))
+}
+
+/// The `home` and `tmp` directories of one run that are real directories (never symlinks), for
+/// each agent directory in `run_dir`.
+fn harness_owned_dirs(run_dir: &Path) -> Vec<Vec<PathBuf>> {
+    let is_real_dir =
+        |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+    let Ok(entries) = fs::read_dir(run_dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|agent| is_real_dir(agent))
+        .map(|agent| {
+            ["home", "tmp"]
+                .iter()
+                .map(|name| agent.join(name))
+                .filter(|d| is_real_dir(d))
+                .collect::<Vec<_>>()
+        })
+        .filter(|dirs| !dirs.is_empty())
+        .collect()
+}
+
+/// [`remove_run`], and with `user` set first empties each agent's `home` and `tmp` through a
+/// drop to that uid, because the harness creates owner-only directories there that the engine
+/// (another uid) cannot remove. One helper per agent; its exit status is ignored, the final
+/// removal reports what is left (Unix only: a set user fails earlier on other platforms).
+pub fn remove_run_as(
+    sessions_root: &Path,
+    run_id: &str,
+    user: Option<HarnessUser>,
+) -> Result<(), SessionError> {
     check_component(NameKind::RunId, run_id)?;
     let dir = sessions_root.join(run_id);
     match fs::symlink_metadata(&dir) {
@@ -523,6 +841,18 @@ pub fn remove_run(sessions_root: &Path, run_id: &str) -> Result<(), SessionError
     match fs::symlink_metadata(dir.join(RUN_MARKER)) {
         Ok(meta) if meta.is_file() => {}
         _ => return Err(SessionError::NotARunDirectory { path: dir }),
+    }
+    if let Some(user) = user {
+        for dirs in harness_owned_dirs(&dir) {
+            if let Some((program, args)) = clean_dirs_command(user, &dirs) {
+                let _ = std::process::Command::new(program)
+                    .args(args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
     }
     match fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
@@ -948,6 +1278,330 @@ mod tests {
         assert!(!tmp.0.join("run").exists());
     }
 
+    const USER: HarnessUser = HarnessUser {
+        uid: 4242,
+        gid: 4343,
+    };
+
+    fn drop_flags() -> Vec<String> {
+        [
+            "--reuid",
+            "4242",
+            "--regid",
+            "4343",
+            "--clear-groups",
+            "--inh-caps=-all",
+            "--ambient-caps=-all",
+            "--",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    #[test]
+    fn harness_user_command_has_the_exact_argv() {
+        let args = ["--a".to_owned(), "b c".to_owned()];
+        let (program, argv) = harness_user_command(USER, "prog", &args);
+        assert_eq!(program, "setpriv");
+        let mut want = drop_flags();
+        want.extend(["prog", "--a", "b c"].map(str::to_owned));
+        assert_eq!(argv, want);
+        let (_, argv) = harness_user_command(USER, "prog", &[]);
+        assert_eq!(argv.last().map(String::as_str), Some("prog"));
+        assert_eq!(argv.len(), drop_flags().len() + 1);
+    }
+
+    #[test]
+    fn the_planned_launch_command_wraps_the_inner_command_after_the_double_dash() {
+        // The executor composes these two calls in `AcpExecutor::run`; the plan itself is only
+        // built inside `run`, so this is the reachable level without spawning.
+        let dir = SessionDir::locate(Path::new("root"), "run", "coder").unwrap();
+        let spec = LaunchSpec::new("claude-agent-acp").args(["--a", "b"]);
+        for sandbox in [SandboxConfig::None {}, srt(&["example.com"], &[])] {
+            let (inner, inner_args) = wrap_command(&sandbox, &spec, &dir);
+            let (command, args) = harness_user_command(USER, &inner, &inner_args);
+            assert_eq!(command, "setpriv", "{}", sandbox.kind_name());
+            let split = args.iter().position(|a| a == "--").unwrap();
+            assert_eq!(args[..=split], drop_flags()[..], "{}", sandbox.kind_name());
+            assert_eq!(args[split + 1], inner);
+            assert_eq!(args[split + 2..], inner_args[..]);
+        }
+        // Without a user the command is the wrapped one, unchanged.
+        let (command, args) = wrap_command(&SandboxConfig::None {}, &spec, &dir);
+        assert_eq!(
+            (command.as_str(), args.as_slice()),
+            ("claude-agent-acp", &["--a".to_owned(), "b".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn clean_dirs_command_keeps_absolute_paths_and_drops_the_rest() {
+        let a = std::env::temp_dir().join("a");
+        let b = std::env::temp_dir().join("b");
+        let (program, argv) = clean_dirs_command(
+            USER,
+            &[a.clone(), PathBuf::from("rel/dir"), b.clone(), "-rf".into()],
+        )
+        .unwrap();
+        assert_eq!(program, "setpriv");
+        let mut want = drop_flags();
+        want.push("find".to_owned());
+        want.push(a.to_string_lossy().into_owned());
+        want.push(b.to_string_lossy().into_owned());
+        want.extend(["-mindepth", "1", "-delete"].map(str::to_owned));
+        assert_eq!(argv, want);
+        assert_eq!(
+            clean_dirs_command(USER, &[PathBuf::from("rel"), "-x".into()]),
+            None
+        );
+        assert_eq!(clean_dirs_command(USER, &[]), None);
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn prepare_as_with_a_user_is_unsupported_and_creates_nothing() {
+        let tmp = TempRoot::new("nounix");
+        let sessions = tmp.0.join("s");
+        let dir = SessionDir::locate(&sessions, "run", "coder").unwrap();
+        assert!(matches!(
+            dir.prepare_as(&[], Some(USER)),
+            Err(SessionError::HarnessUserUnsupported)
+        ));
+        assert!(matches!(
+            dir.write_srt_settings_as(&srt(&[], &[]), Path::new("work"), Some(USER)),
+            Err(SessionError::HarnessUserUnsupported)
+        ));
+        assert!(!sessions.exists());
+    }
+
+    #[cfg(unix)]
+    mod harness_user {
+        use super::*;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+        /// The test process's own primary gid, read from a file it creates.
+        fn own_gid(tmp: &TempRoot) -> u32 {
+            let probe = tmp.0.join("gid-probe");
+            fs::write(&probe, "x").unwrap();
+            fs::metadata(&probe).unwrap().gid()
+        }
+
+        fn user_with(gid: u32) -> HarnessUser {
+            HarnessUser { uid: 4242, gid }
+        }
+
+        fn mode(path: &Path) -> u32 {
+            fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+        }
+
+        fn gid_of(path: &Path) -> u32 {
+            fs::symlink_metadata(path).unwrap().gid()
+        }
+
+        fn nested_file() -> Vec<SessionFile> {
+            vec![SessionFile {
+                path: ".config/app/settings.json".to_owned(),
+                contents: "inside".to_owned(),
+            }]
+        }
+
+        #[test]
+        fn prepare_as_and_write_srt_settings_as_set_modes_and_group() {
+            let tmp = TempRoot::new("hu-modes");
+            let gid = own_gid(&tmp);
+            let user = user_with(gid);
+            let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
+            dir.prepare_as(&nested_file(), Some(user)).unwrap();
+            dir.write_srt_settings_as(&srt(&["example.com"], &[]), Path::new("work"), Some(user))
+                .unwrap();
+            let run_dir = dir.root.parent().unwrap();
+            let checks: Vec<(PathBuf, u32)> = vec![
+                (run_dir.to_path_buf(), 0o750),
+                (dir.root.clone(), 0o750),
+                (dir.home.clone(), 0o2770),
+                (dir.tmp.clone(), 0o2770),
+                (dir.home.join(".config"), 0o2770),
+                (dir.home.join(".config/app"), 0o2770),
+                (dir.home.join(".config/app/settings.json"), 0o660),
+                (dir.srt_settings.clone(), 0o640),
+            ];
+            for (path, want) in checks {
+                assert_eq!(mode(&path), want, "mode of {}", path.display());
+                assert_eq!(gid_of(&path), gid, "gid of {}", path.display());
+            }
+            assert_eq!(
+                fs::read_to_string(dir.home.join(".config/app/settings.json")).unwrap(),
+                "inside"
+            );
+        }
+
+        #[test]
+        fn prepare_as_again_fixes_wrong_modes() {
+            let tmp = TempRoot::new("hu-fix");
+            let gid = own_gid(&tmp);
+            let user = user_with(gid);
+            let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
+            dir.prepare_as(&nested_file(), Some(user)).unwrap();
+            let run_dir = dir.root.parent().unwrap().to_path_buf();
+            let file = dir.home.join(".config/app/settings.json");
+            let paths = [
+                run_dir.clone(),
+                dir.root.clone(),
+                dir.home.clone(),
+                dir.tmp.clone(),
+                dir.home.join(".config"),
+                file.clone(),
+            ];
+            for p in &paths {
+                fs::set_permissions(p, fs::Permissions::from_mode(0o777)).unwrap();
+            }
+            dir.prepare_as(&nested_file(), Some(user)).unwrap();
+            assert_eq!(mode(&run_dir), 0o750);
+            assert_eq!(mode(&dir.root), 0o750);
+            assert_eq!(mode(&dir.home), 0o2770);
+            assert_eq!(mode(&dir.tmp), 0o2770);
+            assert_eq!(mode(&dir.home.join(".config")), 0o2770);
+            assert_eq!(mode(&file), 0o660);
+        }
+
+        #[test]
+        fn prepare_as_none_keeps_owner_only_modes() {
+            let tmp = TempRoot::new("hu-none");
+            let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
+            dir.prepare_as(&nested_file(), None).unwrap();
+            let run_dir = dir.root.parent().unwrap();
+            for p in [
+                run_dir,
+                &dir.root,
+                &dir.home,
+                &dir.tmp,
+                &dir.home.join(".config"),
+            ] {
+                assert_eq!(mode(p), 0o700, "{}", p.display());
+            }
+        }
+
+        /// A gid the process is not a member of, or `None` when it runs as root.
+        fn foreign_gid() -> Option<u32> {
+            let status = fs::read_to_string("/proc/self/status").ok()?;
+            let field = |name: &str| -> Vec<u32> {
+                status
+                    .lines()
+                    .find_map(|l| l.strip_prefix(name))
+                    .map(|v| {
+                        v.split_whitespace()
+                            .filter_map(|n| n.parse().ok())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            if field("Uid:").contains(&0) {
+                return None;
+            }
+            let mut known = field("Groups:");
+            known.extend(field("Gid:"));
+            (54321..).find(|g| !known.contains(g))
+        }
+
+        #[test]
+        fn a_gid_the_process_is_not_in_gives_group_chown() {
+            let Some(gid) = foreign_gid() else {
+                eprintln!("skipped: running as uid 0 (or no /proc), a group change cannot fail");
+                return;
+            };
+            let tmp = TempRoot::new("hu-foreign");
+            let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
+            match dir.prepare_as(&[], Some(user_with(gid))) {
+                Err(SessionError::GroupChown { gid: got, .. }) => assert_eq!(got, gid),
+                other => panic!("expected GroupChown, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_symlinked_home_is_refused_and_its_target_is_untouched() {
+            let tmp = TempRoot::new("hu-linkhome");
+            let gid = own_gid(&tmp);
+            let outside = tmp.0.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+            let (m, g) = (mode(&outside), gid_of(&outside));
+            let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
+            fs::create_dir_all(&dir.root).unwrap();
+            symlink(&outside, &dir.home).unwrap();
+            assert!(matches!(
+                dir.prepare_as(&nested_file(), Some(user_with(gid))),
+                Err(SessionError::NotADirectory { .. })
+            ));
+            assert_eq!((mode(&outside), gid_of(&outside)), (m, g));
+            assert!(
+                fs::symlink_metadata(&dir.home)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert!(!outside.join(".config").exists());
+        }
+
+        #[test]
+        fn a_symlinked_intermediate_directory_is_replaced_and_its_target_is_untouched() {
+            let tmp = TempRoot::new("hu-linkmid");
+            let gid = own_gid(&tmp);
+            let outside = tmp.0.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+            let (m, g) = (mode(&outside), gid_of(&outside));
+            let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
+            dir.prepare_as(&[], Some(user_with(gid))).unwrap();
+            symlink(&outside, dir.home.join(".config")).unwrap();
+            dir.prepare_as(&nested_file(), Some(user_with(gid)))
+                .unwrap();
+            let config = dir.home.join(".config");
+            let meta = fs::symlink_metadata(&config).unwrap();
+            assert!(meta.is_dir() && !meta.file_type().is_symlink());
+            assert_eq!(mode(&config), 0o2770);
+            assert_eq!((mode(&outside), gid_of(&outside)), (m, g));
+            assert!(!outside.join("app").exists());
+        }
+
+        #[test]
+        fn remove_run_as_removes_the_run_even_when_the_helper_cannot_work() {
+            let tmp = TempRoot::new("hu-remove");
+            let gid = own_gid(&tmp);
+            let user = user_with(gid);
+            let sessions = tmp.0.join("s");
+            let dir = SessionDir::locate(&sessions, "run", "coder").unwrap();
+            dir.prepare_as(&nested_file(), Some(user)).unwrap();
+            fs::write(dir.tmp.join("scratch"), "x").unwrap();
+            // The test process has no CAP_SETUID, so setpriv fails or is missing; its status is
+            // ignored and the engine removes the tree itself.
+            remove_run_as(&sessions, "run", Some(user)).unwrap();
+            assert!(!sessions.join("run").exists());
+            remove_run_as(&sessions, "run", Some(user)).unwrap();
+        }
+
+        #[test]
+        fn remove_run_as_still_checks_the_marker_and_the_run_id() {
+            let tmp = TempRoot::new("hu-marker");
+            let user = user_with(own_gid(&tmp));
+            let sessions = tmp.0.join("s");
+            let foreign = sessions.join("foreign");
+            fs::create_dir_all(foreign.join("coder/home")).unwrap();
+            fs::write(foreign.join("coder/home/keep.txt"), "x").unwrap();
+            assert!(matches!(
+                remove_run_as(&sessions, "foreign", Some(user)),
+                Err(SessionError::NotARunDirectory { .. })
+            ));
+            assert!(foreign.join("coder/home/keep.txt").is_file());
+            assert!(matches!(
+                remove_run_as(&sessions, "..", Some(user)),
+                Err(SessionError::UnsafeName {
+                    kind: NameKind::RunId,
+                    ..
+                })
+            ));
+        }
+    }
+
     #[cfg(unix)]
     mod symlinks {
         use super::*;
@@ -1064,6 +1718,349 @@ mod tests {
                 Err(SessionError::NotARunDirectory { .. })
             ));
             assert!(outside.join("settings.json").is_file());
+        }
+    }
+
+    /// The handle-based group and mode changes. A symlink or other odd entry is only reachable
+    /// through a race with the harness (`ensure_dir`, `place_file` and the srt settings look at
+    /// or remove the entry first), so these call the primitives directly.
+    #[cfg(unix)]
+    mod open_entry {
+        use super::*;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+        fn mode(path: &Path) -> u32 {
+            fs::metadata(path).unwrap().permissions().mode() & 0o7777
+        }
+
+        fn own_gid(tmp: &TempRoot) -> u32 {
+            let probe = tmp.0.join("gid-probe");
+            fs::write(&probe, "x").unwrap();
+            fs::metadata(&probe).unwrap().gid()
+        }
+
+        fn found(result: Result<(), SessionError>) -> (&'static str, &'static str) {
+            match result {
+                Err(SessionError::NotPlainEntry {
+                    expected, found, ..
+                }) => (expected, found),
+                other => panic!("expected NotPlainEntry, got {other:?}"),
+            }
+        }
+
+        /// A directory `target` (mode 0755) and a symlink `link` to it.
+        fn linked_dir(tmp: &TempRoot) -> (PathBuf, PathBuf) {
+            let target = tmp.0.join("target");
+            fs::create_dir(&target).unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+            let link = tmp.0.join("link");
+            symlink(&target, &link).unwrap();
+            (target, link)
+        }
+
+        #[test]
+        fn a_symlink_where_a_directory_belongs_is_not_followed() {
+            let tmp = TempRoot::new("oe-dirlink");
+            let gid = own_gid(&tmp);
+            let (target, link) = linked_dir(&tmp);
+            let before = (mode(&target), fs::metadata(&target).unwrap().gid());
+            let with_group = GroupAccess::new(gid, 0o2770).apply(&link, EntryKind::Dir);
+            assert_eq!(found(with_group), ("a directory", "a symlink"));
+            assert_eq!(found(set_private_dir(&link)), ("a directory", "a symlink"));
+            assert_eq!(
+                (mode(&target), fs::metadata(&target).unwrap().gid()),
+                before
+            );
+        }
+
+        #[test]
+        fn a_symlink_where_a_file_belongs_is_not_followed() {
+            let tmp = TempRoot::new("oe-filelink");
+            let gid = own_gid(&tmp);
+            let target = tmp.0.join("target.txt");
+            fs::write(&target, "x").unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+            let link = tmp.0.join("link.txt");
+            symlink(&target, &link).unwrap();
+            let result = GroupAccess::new(gid, 0o660).apply(&link, EntryKind::File);
+            assert_eq!(found(result), ("a regular file", "a symlink"));
+            assert_eq!(mode(&target), 0o644);
+            // A dangling link is a symlink too.
+            let dangling = tmp.0.join("dangling");
+            symlink(tmp.0.join("nowhere"), &dangling).unwrap();
+            let result = GroupAccess::new(gid, 0o660).apply(&dangling, EntryKind::File);
+            assert_eq!(found(result), ("a regular file", "a symlink"));
+        }
+
+        #[test]
+        fn the_wrong_kind_of_entry_is_named() {
+            let tmp = TempRoot::new("oe-kind");
+            let gid = own_gid(&tmp);
+            let file = tmp.0.join("f");
+            fs::write(&file, "x").unwrap();
+            let result = GroupAccess::new(gid, 0o2770).apply(&file, EntryKind::Dir);
+            assert_eq!(found(result), ("a directory", "a regular file"));
+            let dir = tmp.0.join("d");
+            fs::create_dir(&dir).unwrap();
+            let result = GroupAccess::new(gid, 0o660).apply(&dir, EntryKind::File);
+            assert_eq!(found(result), ("a regular file", "a directory"));
+        }
+
+        /// Make a FIFO at `path`; `None` (with a note) when `mkfifo` is not available.
+        fn mkfifo(path: &Path) -> Option<()> {
+            let made = std::process::Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !made {
+                eprintln!("skipped: the mkfifo command is not available");
+            }
+            made.then_some(())
+        }
+
+        #[test]
+        fn a_fifo_where_a_file_belongs_does_not_block() {
+            let tmp = TempRoot::new("oe-fifo");
+            let gid = own_gid(&tmp);
+            let fifo = tmp.0.join("fifo");
+            if mkfifo(&fifo).is_none() {
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let path = fifo.clone();
+            // A blocking open would hang this thread; the timeout turns that into a failure.
+            std::thread::spawn(move || {
+                let _ = tx.send(GroupAccess::new(gid, 0o660).apply(&path, EntryKind::File));
+            });
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("opening a FIFO must not block");
+            assert_eq!(found(result), ("a regular file", "another kind of file"));
+        }
+
+        #[test]
+        fn a_fifo_in_a_placed_file_path_is_replaced_without_blocking() {
+            let tmp = TempRoot::new("oe-fifo-place");
+            let gid = own_gid(&tmp);
+            let user = HarnessUser { uid: 4242, gid };
+            let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
+            dir.prepare_as(&[], Some(user)).unwrap();
+            let target = dir.home.join("settings.json");
+            if mkfifo(&target).is_none() {
+                return;
+            }
+            let files = [SessionFile {
+                path: "settings.json".to_owned(),
+                contents: "inside".to_owned(),
+            }];
+            let (tx, rx) = std::sync::mpsc::channel();
+            let dir_for_thread = dir.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(dir_for_thread.prepare_as(&files, Some(user)));
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("prepare must not block on a FIFO")
+                .unwrap();
+            assert!(fs::metadata(&target).unwrap().is_file());
+            assert_eq!(mode(&target), 0o660);
+        }
+
+        #[test]
+        fn a_symlink_in_the_session_tree_leaves_its_target_alone_with_and_without_a_user() {
+            let tmp = TempRoot::new("oe-tree");
+            let gid = own_gid(&tmp);
+            let (target, _link) = linked_dir(&tmp);
+            let before = (mode(&target), fs::metadata(&target).unwrap().gid());
+            for (n, user) in [None, Some(HarnessUser { uid: 4242, gid })]
+                .into_iter()
+                .enumerate()
+            {
+                let dir =
+                    SessionDir::locate(&tmp.0.join("s"), &format!("run{n}"), "coder").unwrap();
+                dir.prepare_as(&[], user).unwrap();
+                let slot = dir.home.join("slot");
+                symlink(&target, &slot).unwrap();
+                let files = [SessionFile {
+                    path: "slot/settings.json".to_owned(),
+                    contents: "inside".to_owned(),
+                }];
+                dir.prepare_as(&files, user).unwrap();
+                assert!(fs::symlink_metadata(&slot).unwrap().is_dir());
+                assert!(!target.join("settings.json").exists());
+                assert_eq!(
+                    (mode(&target), fs::metadata(&target).unwrap().gid()),
+                    before
+                );
+            }
+        }
+
+        #[test]
+        fn the_happy_path_sets_group_and_mode_on_an_owned_entry() {
+            let tmp = TempRoot::new("oe-happy");
+            let gid = own_gid(&tmp);
+            let dir = tmp.0.join("d");
+            fs::create_dir(&dir).unwrap();
+            GroupAccess::new(gid, 0o2770)
+                .apply(&dir, EntryKind::Dir)
+                .unwrap();
+            assert_eq!(mode(&dir), 0o2770);
+            set_private_dir(&dir).unwrap();
+            assert_eq!(mode(&dir), 0o700);
+            let file = tmp.0.join("f");
+            fs::write(&file, "x").unwrap();
+            GroupAccess::new(gid, 0o640)
+                .apply(&file, EntryKind::File)
+                .unwrap();
+            assert_eq!(mode(&file), 0o640);
+            assert_eq!(fs::metadata(&file).unwrap().gid(), gid);
+        }
+
+        #[test]
+        fn a_foreign_owned_entry_is_refused_when_the_test_can_make_one() {
+            let tmp = TempRoot::new("oe-foreign");
+            let gid = own_gid(&tmp);
+            let engine_uid = rustix::process::getuid().as_raw();
+            if engine_uid != 0 {
+                // Without root there is no way to hand an entry to another uid, and every entry
+                // the engine can reach is its own; see the message test below.
+                eprintln!("skipped: needs root to create an entry owned by another uid");
+                return;
+            }
+            let dir = tmp.0.join("d");
+            fs::create_dir(&dir).unwrap();
+            std::os::unix::fs::chown(&dir, Some(12345), Some(gid)).unwrap();
+            let file = tmp.0.join("f");
+            fs::write(&file, "x").unwrap();
+            std::os::unix::fs::chown(&file, Some(12345), Some(gid)).unwrap();
+            let before = (mode(&dir), mode(&file));
+            for (path, kind) in [(&dir, EntryKind::Dir), (&file, EntryKind::File)] {
+                let result = GroupAccess::new(gid, 0o660).apply(path, kind);
+                assert!(
+                    matches!(
+                        result,
+                        Err(SessionError::ForeignOwner {
+                            found_uid: 12345,
+                            engine_uid: 0,
+                            ..
+                        })
+                    ),
+                    "{result:?}"
+                );
+            }
+            assert!(matches!(
+                set_private_dir(&dir),
+                Err(SessionError::ForeignOwner { .. })
+            ));
+            assert_eq!((mode(&dir), mode(&file)), before);
+        }
+
+        /// `original` (mode 0644, content "outside") and a second hard link `alias` to it.
+        fn hard_linked_file(tmp: &TempRoot) -> (PathBuf, PathBuf) {
+            let original = tmp.0.join("original.txt");
+            fs::write(&original, "outside").unwrap();
+            fs::set_permissions(&original, fs::Permissions::from_mode(0o644)).unwrap();
+            let alias = tmp.0.join("alias.txt");
+            fs::hard_link(&original, &alias).unwrap();
+            (original, alias)
+        }
+
+        #[test]
+        fn a_file_with_a_second_hard_link_is_refused_and_left_unchanged() {
+            let tmp = TempRoot::new("oe-hardlink");
+            let gid = own_gid(&tmp);
+            let (original, alias) = hard_linked_file(&tmp);
+            let before = (mode(&original), fs::metadata(&original).unwrap().gid());
+            for path in [&original, &alias] {
+                let result = GroupAccess::new(gid, 0o660).apply(path, EntryKind::File);
+                assert_eq!(
+                    found(result),
+                    ("a regular file", "a file with more than one hard link")
+                );
+            }
+            assert_eq!(
+                (mode(&original), fs::metadata(&original).unwrap().gid()),
+                before
+            );
+            assert_eq!(mode(&alias), before.0);
+            // With the second link gone the same file is accepted.
+            fs::remove_file(&alias).unwrap();
+            GroupAccess::new(gid, 0o660)
+                .apply(&original, EntryKind::File)
+                .unwrap();
+            assert_eq!(mode(&original), 0o660);
+        }
+
+        #[test]
+        fn a_hard_linked_file_in_a_placed_path_is_replaced_not_written_through() {
+            let tmp = TempRoot::new("oe-hardlink-place");
+            let gid = own_gid(&tmp);
+            let user = HarnessUser { uid: 4242, gid };
+            let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
+            dir.prepare_as(&[], Some(user)).unwrap();
+            let (original, _alias) = hard_linked_file(&tmp);
+            let target = dir.home.join("settings.json");
+            fs::hard_link(&original, &target).unwrap();
+            let files = [SessionFile {
+                path: "settings.json".to_owned(),
+                contents: "inside".to_owned(),
+            }];
+            dir.prepare_as(&files, Some(user)).unwrap();
+            assert_eq!(fs::read_to_string(&target).unwrap(), "inside");
+            assert_eq!(mode(&target), 0o660);
+            assert_eq!(fs::metadata(&target).unwrap().gid(), gid);
+            assert_eq!(fs::metadata(&target).unwrap().nlink(), 1);
+            // The other links keep their content and mode.
+            assert_eq!(fs::read_to_string(&original).unwrap(), "outside");
+            assert_eq!(mode(&original), 0o644);
+        }
+
+        #[test]
+        fn the_srt_settings_file_is_created_with_group_and_mode_and_replaces_an_entry() {
+            let tmp = TempRoot::new("oe-srt");
+            let gid = own_gid(&tmp);
+            let user = HarnessUser { uid: 4242, gid };
+            let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
+            dir.prepare_as(&[], Some(user)).unwrap();
+            // A pre-existing hard link to an outside file sits where the settings go.
+            let (original, _alias) = hard_linked_file(&tmp);
+            fs::hard_link(&original, &dir.srt_settings).unwrap();
+            dir.write_srt_settings_as(&srt(&["example.com"], &[]), Path::new("work"), Some(user))
+                .unwrap();
+            assert!(
+                fs::read_to_string(&dir.srt_settings)
+                    .unwrap()
+                    .contains("example.com")
+            );
+            assert_eq!(mode(&dir.srt_settings), 0o640);
+            assert_eq!(fs::metadata(&dir.srt_settings).unwrap().gid(), gid);
+            assert_eq!(fs::metadata(&dir.srt_settings).unwrap().nlink(), 1);
+            assert_eq!(fs::read_to_string(&original).unwrap(), "outside");
+            assert_eq!(mode(&original), 0o644);
+        }
+
+        #[test]
+        fn the_entry_errors_read_clearly() {
+            let plain = SessionError::NotPlainEntry {
+                path: PathBuf::from("/s/run/coder/home"),
+                expected: "a directory",
+                found: "a symlink",
+            }
+            .to_string();
+            assert!(plain.contains("/s/run/coder/home"), "{plain}");
+            assert!(
+                plain.contains("is a symlink, expected a directory"),
+                "{plain}"
+            );
+            assert!(plain.contains("left unchanged"), "{plain}");
+            let foreign = SessionError::ForeignOwner {
+                path: PathBuf::from("/s/run/coder/home"),
+                found_uid: 4242,
+                engine_uid: 1000,
+            }
+            .to_string();
+            assert!(foreign.contains("owned by uid 4242"), "{foreign}");
+            assert!(foreign.contains("engine (uid 1000)"), "{foreign}");
+            assert!(foreign.contains("left unchanged"), "{foreign}");
         }
     }
 }

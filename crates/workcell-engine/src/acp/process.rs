@@ -38,12 +38,21 @@ use async_process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use futures_lite::AsyncReadExt;
 use tokio::task::JoinHandle;
 
+#[cfg(unix)]
+use super::session::harness_user_command;
+use crate::config::HarnessUser;
+
 /// How long a child gets to exit by itself once its stdin is closed.
 pub const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// How long the leader gets to exit after SIGTERM before the group is killed (Unix).
 #[cfg(unix)]
 pub const TERM_GRACE: Duration = Duration::from_secs(2);
+
+/// How long the final wait for the leader gets after SIGKILL before the harness counts as
+/// unstoppable (Unix). Without a harness user the direct kill makes the wait return at once.
+#[cfg(unix)]
+const KILL_GRACE: Duration = Duration::from_secs(2);
 
 /// How often the leader is checked for an exit while a grace period runs (Unix).
 #[cfg(unix)]
@@ -81,7 +90,18 @@ pub struct Spawned {
 /// Must run inside a tokio runtime, because it starts the task that drains stderr. The runtime
 /// must also have the time driver enabled: [`HarnessProcess::finish`] uses `tokio::time::timeout`,
 /// which panics without it.
-pub fn spawn(command: &str, args: &[String], env: &ChildEnv, cwd: &Path) -> io::Result<Spawned> {
+///
+/// `harness_user` is set when the command runs under another uid (a `setpriv` drop): the engine
+/// then cannot signal the group directly, so signals go through the same drop (Unix).
+pub fn spawn(
+    command: &str,
+    args: &[String],
+    env: &ChildEnv,
+    cwd: &Path,
+    harness_user: Option<HarnessUser>,
+) -> io::Result<Spawned> {
+    #[cfg(not(unix))]
+    let _ = harness_user;
     let mut std_command = StdCommand::new(command);
     std_command
         .args(args)
@@ -125,10 +145,16 @@ pub fn spawn(command: &str, args: &[String], env: &ChildEnv, cwd: &Path) -> io::
         child,
         #[cfg(unix)]
         group,
+        #[cfg(unix)]
+        harness_user,
         tail,
         drain,
         reaped: false,
         done: false,
+        #[cfg(unix)]
+        kill_grace: KILL_GRACE,
+        #[cfg(test)]
+        skip_direct_kill: false,
     };
     match (stdin, stdout) {
         (Some(stdin), Some(stdout)) => Ok(Spawned {
@@ -160,6 +186,31 @@ pub struct Exit {
     /// The last bytes the child wrote to stderr. It can hold anything, so it must stay out of
     /// event payloads. Empty unless the child exited abnormally.
     pub stderr_tail: String,
+    /// Set when the harness could not be stopped: it outlived SIGKILL and [`KILL_GRACE`]. The
+    /// caller must fail the step. Always `None` on Windows.
+    pub stuck: Option<StuckHarness>,
+}
+
+/// A harness process group that survived the kill. The leader is left behind unreaped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StuckHarness {
+    /// The leader's process id, which is also the group id.
+    pub pid: u32,
+    /// True when the kill helper (or the direct kill) reported a failure; false when the signal
+    /// was delivered as far as the engine can tell and the harness simply did not die.
+    pub signal_failed: bool,
+}
+
+/// The program and arguments that signal the process group `pgid` as `user`:
+/// `setpriv <drop flags> -- kill -<signal> -- -<pgid>`. `signal` is `TERM` or `KILL`.
+#[cfg(unix)]
+pub(crate) fn group_signal_command(
+    user: HarnessUser,
+    signal: &str,
+    pgid: i32,
+) -> (String, Vec<String>) {
+    let args = [format!("-{signal}"), "--".to_owned(), format!("-{pgid}")];
+    harness_user_command(user, "kill", &args)
 }
 
 /// What the non-reaping exit check found.
@@ -188,6 +239,9 @@ pub struct HarnessProcess {
     child: Child,
     #[cfg(unix)]
     group: Option<rustix::process::Pid>,
+    /// The uid the harness runs as, when it differs from the engine's.
+    #[cfg(unix)]
+    harness_user: Option<HarnessUser>,
     tail: Arc<Mutex<Vec<u8>>>,
     drain: Option<JoinHandle<()>>,
     /// Set once the leader has been waited on and reaped. Its id can then be reused by an
@@ -195,19 +249,83 @@ pub struct HarnessProcess {
     reaped: bool,
     /// Set once the child is dealt with, so a later drop does not signal again.
     done: bool,
+    /// How long the final wait gets after SIGKILL. [`KILL_GRACE`] in production; only tests
+    /// change it ([`HarnessProcess::set_kill_grace`]).
+    #[cfg(unix)]
+    kill_grace: Duration,
+    /// Test seam: skip the engine's direct `kill` of the leader, so that with a failing group
+    /// helper nothing ends the harness and the stuck branch can be reached. Never set in
+    /// production code; the field does not exist outside tests.
+    #[cfg(test)]
+    skip_direct_kill: bool,
 }
 
 impl HarnessProcess {
+    /// Send `signal` (TERM or KILL) to the group. Returns whether it was delivered as far as the
+    /// engine can tell: the direct `kill` succeeded, or the helper started and exited 0. Drop
+    /// ignores the result. Without a harness user this is a direct `kill`. With one, the engine
+    /// gets EPERM, so the helper runs `kill` after a drop to the harness uid. Callers keep the
+    /// guards (group known, leader not reaped).
+    ///
+    /// The helper is waited for synchronously, also from `Drop`, which cannot await: it is one
+    /// short `kill` call (bounded, tens of milliseconds), so the block is acceptable and the
+    /// group is dead before the guard returns.
+    #[cfg(unix)]
+    fn signal_group(&self, group: rustix::process::Pid, signal: rustix::process::Signal) -> bool {
+        match self.harness_user {
+            None => rustix::process::kill_process_group(group, signal).is_ok(),
+            Some(user) => {
+                let name = if signal == rustix::process::Signal::TERM {
+                    "TERM"
+                } else {
+                    "KILL"
+                };
+                let (program, args) = group_signal_command(user, name, group.as_raw_pid());
+                StdCommand::new(program)
+                    .args(args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            }
+        }
+    }
+
     /// Send the kill to the group (Unix, only while the leader is not reaped) and the child.
-    fn signal(&mut self) {
+    /// Returns false when the group kill was attempted and not delivered.
+    fn signal(&mut self) -> bool {
         #[cfg(unix)]
-        if let (Some(group), false) = (self.group, self.reaped) {
+        let delivered = if let (Some(group), false) = (self.group, self.reaped) {
             // While the leader is not reaped its id stays reserved, even if it has exited, so
             // the id cannot belong to an unrelated group. After the reap it could.
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            self.signal_group(group, rustix::process::Signal::KILL)
+        } else {
+            true
+        };
+        #[cfg(not(unix))]
+        let delivered = true;
+        // An error means the child already exited (or, with a harness user, EPERM).
+        #[cfg(test)]
+        if self.skip_direct_kill {
+            return delivered;
         }
-        // An error means the child already exited.
         let _ = self.child.kill();
+        delivered
+    }
+
+    /// Test seam: change the wait after SIGKILL (default [`KILL_GRACE`]) so a stuck harness is
+    /// reported quickly.
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_kill_grace(&mut self, grace: Duration) {
+        self.kill_grace = grace;
+    }
+
+    /// Test seam: skip the engine's direct `kill` of the leader (see `skip_direct_kill`).
+    #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))] // only the Unix stuck-harness tests use it
+    pub(crate) fn set_skip_direct_kill(&mut self, skip: bool) {
+        self.skip_direct_kill = skip;
     }
 
     /// Whether the leader has exited, checked without reaping it, so its id stays reserved.
@@ -253,35 +371,51 @@ impl HarnessProcess {
     async fn terminate(&mut self) {
         let Some(group) = self.group else { return };
         // The leader is not reaped here, so its id is still reserved.
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::TERM);
+        self.signal_group(group, rustix::process::Signal::TERM);
         self.exited_within(TERM_GRACE).await;
     }
 
-    /// Unix: wait for the leader, end the group, reap the leader. Returns the abnormal status.
+    /// Unix: wait for the leader, end the group, reap the leader. Returns the abnormal status,
+    /// and the failure when the harness survived SIGKILL for [`KILL_GRACE`]; the leader is then
+    /// left unreaped (the child handle reaps it in the background if it ever dies).
     #[cfg(unix)]
-    async fn stop(&mut self) -> Option<String> {
+    async fn stop(&mut self) -> (Option<String>, Option<StuckHarness>) {
         let by_itself = self.exited_within(EXIT_GRACE).await;
         if !by_itself {
             self.terminate().await;
         }
         // The leader is exited but not reaped, or still running: the group id is reserved, so
         // the kill reaches helpers and nothing else.
-        self.signal();
-        let status = self.child.status().await;
-        match status {
-            Ok(status) => {
+        let delivered = self.signal();
+        match tokio::time::timeout(self.kill_grace, self.child.status()).await {
+            Ok(Ok(status)) => {
                 self.reaped = true;
                 // An exit after the engine's own signal is not abnormal.
-                (by_itself && !status.success()).then(|| status.to_string())
+                (
+                    (by_itself && !status.success()).then(|| status.to_string()),
+                    None,
+                )
             }
-            Err(error) => Some(format!("the exit status is unknown: {error}")),
+            Ok(Err(error)) => {
+                // The state of the leader is unknown (something else may have reaped it): its id
+                // may be reused, so the group is not signalled any more.
+                self.reaped = true;
+                (Some(format!("the exit status is unknown: {error}")), None)
+            }
+            Err(_) => (
+                None,
+                Some(StuckHarness {
+                    pid: self.child.id(),
+                    signal_failed: !delivered,
+                }),
+            ),
         }
     }
 
     /// Windows: wait for the child to exit by itself; end it if it does not.
     #[cfg(not(unix))]
-    async fn stop(&mut self) -> Option<String> {
-        match tokio::time::timeout(EXIT_GRACE, self.child.status()).await {
+    async fn stop(&mut self) -> (Option<String>, Option<StuckHarness>) {
+        let abnormal = match tokio::time::timeout(EXIT_GRACE, self.child.status()).await {
             Ok(Ok(status)) => {
                 self.reaped = true;
                 (!status.success()).then(|| status.to_string())
@@ -289,7 +423,8 @@ impl HarnessProcess {
             Ok(Err(error)) => Some(format!("the exit status is unknown: {error}")),
             // Still running after the grace period: the engine ends it, which is not abnormal.
             Err(_) => None,
-        }
+        };
+        (abnormal, None)
     }
 
     fn kill(&mut self) {
@@ -303,10 +438,14 @@ impl HarnessProcess {
     /// child [`EXIT_GRACE`] to exit by itself, then end it. Unix: SIGTERM to the group with
     /// [`TERM_GRACE`], and always SIGKILL to the group before the leader is reaped.
     pub async fn finish(mut self) -> Exit {
-        let abnormal = self.stop().await;
+        let (abnormal, stuck) = self.stop().await;
         // Windows: ends the child. Unix: the group was killed in `stop`; once the leader is
-        // reaped this does not signal the group again.
-        self.signal();
+        // reaped this does not signal the group again. When `stop` reported the harness stuck, the
+        // KILL already went out once (a synchronous helper spawn with a harness user) and did not
+        // work, so nothing is sent again: the group KILL goes out at most once per finish.
+        if stuck.is_none() {
+            self.signal();
+        }
         let mut stderr_tail = String::new();
         if abnormal.is_some() {
             if let Some(mut drain) = self.drain.take() {
@@ -318,11 +457,14 @@ impl HarnessProcess {
             let tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
             stderr_tail = String::from_utf8_lossy(&tail).into_owned();
         }
-        self.kill();
+        if let Some(drain) = &self.drain {
+            drain.abort();
+        }
         self.done = true;
         Exit {
             abnormal,
             stderr_tail,
+            stuck,
         }
     }
 }
@@ -338,6 +480,36 @@ impl Drop for HarnessProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn group_signal_command_has_the_exact_argv() {
+        let user = HarnessUser {
+            uid: 4242,
+            gid: 4343,
+        };
+        for signal in ["TERM", "KILL"] {
+            let (program, args) = group_signal_command(user, signal, 777);
+            assert_eq!(program, "setpriv");
+            let want: Vec<String> = [
+                "--reuid",
+                "4242",
+                "--regid",
+                "4343",
+                "--clear-groups",
+                "--inh-caps=-all",
+                "--ambient-caps=-all",
+                "--",
+                "kill",
+                &format!("-{signal}"),
+                "--",
+                "-777",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            assert_eq!(args, want);
+        }
+    }
 
     #[cfg(unix)]
     #[test]
@@ -365,7 +537,7 @@ mod tests {
             base: Vec::new(),
         };
         let cwd = std::env::temp_dir();
-        let spawned = spawn(command, &args, &env, &cwd).expect("the shell starts");
+        let spawned = spawn(command, &args, &env, &cwd, None).expect("the shell starts");
         let Spawned {
             process,
             stdin,
@@ -393,13 +565,23 @@ mod tests {
     /// Start `sh -c script` and read the helper pid it prints on its first line.
     #[cfg(unix)]
     async fn spawn_script(script: &str) -> (HarnessProcess, ChildStdin, ChildStdout, i32) {
+        spawn_script_as(script, None).await
+    }
+
+    /// [`spawn_script`] with a `harness_user`, so signals go through `setpriv` (the script itself
+    /// runs as the test's own uid: the drop is not applied to it).
+    #[cfg(unix)]
+    async fn spawn_script_as(
+        script: &str,
+        user: Option<HarnessUser>,
+    ) -> (HarnessProcess, ChildStdin, ChildStdout, i32) {
         let args = ["-c".to_owned(), script.to_owned()];
         let cwd = std::env::temp_dir();
         let Spawned {
             process,
             stdin,
             mut stdout,
-        } = spawn("sh", &args, &unix_env(), &cwd).expect("the shell starts");
+        } = spawn("sh", &args, &unix_env(), &cwd, user).expect("the shell starts");
         let mut line = Vec::new();
         let mut byte = [0u8; 1];
         let read = async {
@@ -464,8 +646,338 @@ mod tests {
         let started = std::time::Instant::now();
         let exit = process.finish().await;
         assert!(exit.abnormal.is_none(), "{exit:?}");
+        assert!(exit.stuck.is_none(), "{exit:?}");
         assert!(started.elapsed() >= EXIT_GRACE + TERM_GRACE, "{exit:?}");
         assert!(gone_soon(helper).await, "the helper survived");
+    }
+
+    // The tests below put a stub `setpriv` first on PATH. PATH is process-wide and cannot be
+    // changed without `unsafe` (edition 2024), and the other tests run in threads of this
+    // process. So each "outer" test re-runs this test binary, filtered to one "inner" test, as a
+    // child process with PATH set through `Command::env`. An inner test does nothing unless
+    // `WC_STUB_DIR` is set, so a plain `cargo test` run passes it trivially.
+
+    #[cfg(unix)]
+    const STUB_DIR_ENV: &str = "WC_STUB_DIR";
+    #[cfg(unix)]
+    const STUB_USER: HarnessUser = HarnessUser {
+        uid: 4242,
+        gid: 4343,
+    };
+
+    /// Records its arguments (one line per call) in `argv.log` next to itself, then runs what
+    /// follows `--` as the test's own uid.
+    #[cfg(unix)]
+    const STUB_PASS: &str = "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/argv.log\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n";
+    /// Records its arguments and fails without doing anything.
+    #[cfg(unix)]
+    const STUB_FAIL: &str = "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/argv.log\"\nexit 1\n";
+
+    /// Re-run the inner test `name` in a child of this binary with a stub `setpriv` first on PATH.
+    #[cfg(unix)]
+    fn run_inner_with_stub(name: &str, stub: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "workcell-stub-{}-{}",
+            std::process::id(),
+            name.replace("::", "-")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("stub dir");
+        let script = dir.join("setpriv");
+        std::fs::write(&script, stub).expect("stub written");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let path = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let output = StdCommand::new(std::env::current_exe().expect("test binary path"))
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env("PATH", path)
+            .env(STUB_DIR_ENV, &dir)
+            .output()
+            .expect("the test binary re-runs");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "inner test {name} failed\n{stdout}\n{stderr}"
+        );
+    }
+
+    /// Sends SIGKILL to a pid when dropped.
+    #[cfg(unix)]
+    struct KillOnDrop(i32);
+
+    #[cfg(unix)]
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = StdCommand::new("kill")
+                .args(["-KILL", &self.0.to_string()])
+                .status();
+        }
+    }
+
+    #[cfg(unix)]
+    fn stub_dir() -> Option<std::path::PathBuf> {
+        std::env::var_os(STUB_DIR_ENV).map(std::path::PathBuf::from)
+    }
+
+    #[cfg(unix)]
+    fn stub_calls(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("argv.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn expected_call(signal: &str, pgid: i32) -> String {
+        let (program, args) = group_signal_command(STUB_USER, signal, pgid);
+        assert_eq!(program, "setpriv");
+        args.join(" ")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_harness_with_a_user_signals_term_then_kill_through_setpriv() {
+        run_inner_with_stub(
+            "acp::process::tests::inner_term_then_kill_through_the_stub",
+            STUB_PASS,
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inner_term_then_kill_through_the_stub() {
+        let Some(dir) = stub_dir() else { return };
+        let script = "trap '' TERM; sleep 60 & echo $!; wait";
+        let (process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
+        let leader = i32::try_from(process.child.id()).expect("a pid");
+        drop(stdin);
+        let exit = process.finish().await;
+        let calls = stub_calls(&dir);
+        let alive = (is_alive(leader), gone_soon(helper).await);
+        assert!(exit.abnormal.is_none() && exit.stuck.is_none(), "{exit:?}");
+        assert_eq!(
+            calls,
+            [expected_call("TERM", leader), expected_call("KILL", leader)]
+        );
+        assert!(!alive.0, "the leader survived");
+        assert!(alive.1, "the helper survived");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_setpriv_is_not_a_delivered_signal_and_finish_does_not_hang() {
+        run_inner_with_stub(
+            "acp::process::tests::inner_failing_stub_is_bounded_and_not_delivered",
+            STUB_FAIL,
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inner_failing_stub_is_bounded_and_not_delivered() {
+        let Some(dir) = stub_dir() else { return };
+        let script = "trap '' TERM; sleep 60 & echo $!; wait";
+        let (process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
+        // Ends the helper by its pid on any exit, also when an assert below fails.
+        let _helper_guard = KillOnDrop(helper);
+        let leader = i32::try_from(process.child.id()).expect("a pid");
+        let group = process.group.expect("a group");
+        assert!(
+            !process.signal_group(group, rustix::process::Signal::TERM),
+            "a helper that exits non-zero must not count as delivered"
+        );
+        assert!(is_alive(leader), "the failed signal still ended the leader");
+        drop(stdin);
+        let started = std::time::Instant::now();
+        let exit = process.finish().await;
+        let elapsed = started.elapsed();
+        let calls = stub_calls(&dir);
+        // The group kill never arrived, so the helper is still there: end it by its pid.
+        let helper_left = is_alive(helper);
+        drop(_helper_guard);
+        assert!(
+            elapsed < EXIT_GRACE + TERM_GRACE + KILL_GRACE + Duration::from_secs(3),
+            "{elapsed:?}"
+        );
+        // Only the engine's own direct kill of the leader works here (same uid), so the leader
+        // dies and nothing is stuck; the group signals all went to the failing stub.
+        assert!(exit.stuck.is_none(), "{exit:?}");
+        assert!(
+            helper_left,
+            "the failing stub must not have killed the group"
+        );
+        assert_eq!(
+            calls,
+            [
+                expected_call("TERM", leader),
+                expected_call("TERM", leader),
+                expected_call("KILL", leader)
+            ]
+        );
+        assert!(gone_soon(helper).await, "the helper was not cleaned up");
+    }
+
+    /// Records its arguments and exits 0 without sending anything: "delivered" to the engine, but
+    /// the harness does not die.
+    #[cfg(unix)]
+    const STUB_NOOP: &str = "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/argv.log\"\nexit 0\n";
+
+    /// Spawn the stuck-harness script under the stub with no direct kill and a short grace, run
+    /// `finish`, and return the exit, the stub calls, the leader pid and how long it took. The
+    /// leader and its helper are killed by pid at the end, also when an assert fails.
+    #[cfg(unix)]
+    async fn finish_a_stuck_harness(dir: &Path) -> (Exit, Vec<String>, i32, Duration) {
+        let script = "trap '' TERM; sleep 60 & echo $!; wait";
+        let (mut process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
+        let leader = i32::try_from(process.child.id()).expect("a pid");
+        // Created right after the spawn: whatever happens below, nothing is left running.
+        let _leader_guard = KillOnDrop(leader);
+        let _helper_guard = KillOnDrop(helper);
+        process.set_skip_direct_kill(true);
+        process.set_kill_grace(Duration::from_millis(300));
+        drop(stdin);
+        let started = std::time::Instant::now();
+        let exit = process.finish().await;
+        let elapsed = started.elapsed();
+        assert!(
+            is_alive(leader),
+            "the leader must still run after a stuck stop"
+        );
+        (exit, stub_calls(dir), leader, elapsed)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_harness_that_survives_a_failing_kill_helper_is_reported_stuck_and_bounded() {
+        run_inner_with_stub(
+            "acp::process::tests::inner_stuck_with_a_failing_helper",
+            STUB_FAIL,
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inner_stuck_with_a_failing_helper() {
+        let Some(dir) = stub_dir() else { return };
+        let (exit, calls, leader, elapsed) = finish_a_stuck_harness(&dir).await;
+        assert!(
+            elapsed < EXIT_GRACE + TERM_GRACE + Duration::from_secs(3),
+            "{elapsed:?}"
+        );
+        let stuck = exit.stuck.as_ref().expect("the harness is reported stuck");
+        assert_eq!(i64::from(stuck.pid), i64::from(leader));
+        assert!(stuck.signal_failed, "{exit:?}");
+        assert!(exit.abnormal.is_none(), "{exit:?}");
+        // One TERM from `terminate`, and exactly one KILL: the two redundant sends are gone.
+        assert_eq!(
+            calls,
+            [expected_call("TERM", leader), expected_call("KILL", leader)]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_harness_that_survives_a_delivered_kill_is_reported_stuck_without_a_failed_signal() {
+        run_inner_with_stub(
+            "acp::process::tests::inner_stuck_with_a_delivering_helper",
+            STUB_NOOP,
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inner_stuck_with_a_delivering_helper() {
+        let Some(dir) = stub_dir() else { return };
+        let (exit, calls, leader, elapsed) = finish_a_stuck_harness(&dir).await;
+        assert!(
+            elapsed < EXIT_GRACE + TERM_GRACE + Duration::from_secs(3),
+            "{elapsed:?}"
+        );
+        let stuck = exit.stuck.as_ref().expect("the harness is reported stuck");
+        assert_eq!(i64::from(stuck.pid), i64::from(leader));
+        assert!(!stuck.signal_failed, "{exit:?}");
+        assert_eq!(
+            calls,
+            [expected_call("TERM", leader), expected_call("KILL", leader)]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_passing_setpriv_counts_as_delivered() {
+        run_inner_with_stub(
+            "acp::process::tests::inner_passing_stub_is_delivered",
+            STUB_PASS,
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inner_passing_stub_is_delivered() {
+        let Some(dir) = stub_dir() else { return };
+        let script = "trap '' TERM; sleep 60 & echo $!; wait";
+        let (process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
+        let leader = i32::try_from(process.child.id()).expect("a pid");
+        let group = process.group.expect("a group");
+        let delivered = process.signal_group(group, rustix::process::Signal::KILL);
+        assert!(delivered);
+        assert!(gone_soon(helper).await, "the group kill did not arrive");
+        assert_eq!(stub_calls(&dir), [expected_call("KILL", leader)]);
+        drop(stdin);
+        let exit = process.finish().await;
+        assert!(exit.stuck.is_none(), "{exit:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_setpriv_is_not_a_delivered_signal() {
+        // No stub: an empty PATH makes the helper unstartable, which must read as "not delivered".
+        let output = StdCommand::new(std::env::current_exe().expect("test binary path"))
+            .args([
+                "--exact",
+                "acp::process::tests::inner_missing_helper_is_not_delivered",
+                "--nocapture",
+            ])
+            .env("PATH", "/nonexistent-workcell-dir")
+            .env(STUB_DIR_ENV, "unused")
+            .output()
+            .expect("the test binary re-runs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inner_missing_helper_is_not_delivered() {
+        if stub_dir().is_none() {
+            return;
+        }
+        // `sh` and `sleep` need PATH, so spawn by absolute path through a script that does not.
+        let args = ["-c".to_owned(), "read line".to_owned()];
+        let Spawned { process, stdin, .. } = spawn(
+            "/bin/sh",
+            &args,
+            &unix_env(),
+            &std::env::temp_dir(),
+            Some(STUB_USER),
+        )
+        .expect("the shell starts");
+        let group = process.group.expect("a group");
+        assert!(!process.signal_group(group, rustix::process::Signal::TERM));
+        drop(stdin);
+        let exit = process.finish().await;
+        assert!(exit.stuck.is_none(), "{exit:?}");
     }
 
     /// Run `script` (which prints a helper pid first), close stdin and finish.

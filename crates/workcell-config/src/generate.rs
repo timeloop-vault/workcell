@@ -81,6 +81,7 @@ pub fn generate_for(
             .sessions_root
             .clone()
             .unwrap_or_else(|| DEFAULT_SESSIONS_ROOT.to_string()),
+        harness_user: config.harness_user,
         sandbox: sandbox_config(
             config,
             // Open the proxy only for a harness that is given settings pointing at it.
@@ -382,6 +383,45 @@ mod tests {
              file: /run/secrets/example-model-key\nmodel_proxy:\n  url: {url}\n  gateway:\n    \
              provider: {provider}\n    secret: example-model-key\n{model}"
         )
+    }
+
+    #[test]
+    fn harness_user_is_emitted_only_when_set() {
+        let out = files_for(&minimal("claude-code"), CLAUDE);
+        assert!(
+            !find(&out, ENGINE_JSON_PATH)
+                .contents
+                .contains("harness_user")
+        );
+        assert_eq!(engine(&out).harness_user, None);
+        let yaml = format!(
+            "{}harness_user:\n  uid: 1000\n  gid: 1001\n",
+            minimal("claude-code")
+        );
+        let out = files_for(&yaml, CLAUDE);
+        let json: serde_json::Value =
+            serde_json::from_str(&find(&out, ENGINE_JSON_PATH).contents).unwrap();
+        assert_eq!(
+            json["harness_user"],
+            serde_json::json!({"uid": 1000, "gid": 1001})
+        );
+    }
+
+    /// Generation never depends on the host: a config with a harness user generates, and what it
+    /// generates loads again, on every platform (only `workcell serve` checks the host).
+    #[test]
+    fn a_harness_user_generates_and_reloads_on_every_platform() {
+        let yaml = format!(
+            "{}harness_user:\n  uid: 1000\n  gid: 1001\n",
+            minimal("opencode")
+        );
+        let out = files_for(&yaml, OPENCODE);
+        let text = &find(&out, ENGINE_JSON_PATH).contents;
+        let loaded = EngineConfig::from_json(text).unwrap();
+        assert_eq!(
+            loaded.harness_user.map(|u| (u.uid, u.gid)),
+            Some((1000, 1001))
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Parsing `workcell.yaml` and checking the rules the shape cannot express.
 
 use serde_saphyr::options::DuplicateKeyPolicy;
+use workcell_engine::EngineConfigError;
 use workcell_engine::acp::OPENCODE_CONFIG_ENV;
 
 use crate::error::{ConfigError, ModelProxyUrlError};
@@ -127,12 +128,21 @@ pub(crate) fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || std::path::Path::new(path).is_absolute()
 }
 
-/// The `sessions_root`, `sandbox` and `model_proxy` sections.
+/// The `sessions_root`, `harness_user`, `sandbox` and `model_proxy` sections.
 fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
     if let Some(root) = &config.sessions_root
         && !is_absolute(root)
     {
         return Err(ConfigError::RelativeSessionsRoot);
+    }
+    if let Some(user) = &config.harness_user {
+        // One range check, the engine's, so the two cannot drift.
+        user.validate().map_err(|err| match err {
+            EngineConfigError::InvalidHarnessUser { field } => {
+                ConfigError::InvalidHarnessUser { field }
+            }
+            other => ConfigError::EngineRule(other),
+        })?;
     }
     if let Some(sandbox) = &config.sandbox {
         match sandbox.kind {
@@ -625,6 +635,43 @@ mod tests {
             err(&with_tail("sessions_root: sessions\n")),
             ConfigError::RelativeSessionsRoot
         ));
+    }
+
+    #[test]
+    fn harness_user_loads_and_is_validated() {
+        assert!(load(SAMPLE).unwrap().harness_user.is_none());
+        let config = load(&with_tail("harness_user:\n  uid: 1000\n  gid: 1001\n")).unwrap();
+        let user = config.harness_user.unwrap();
+        assert_eq!((user.uid, user.gid), (1000, 1001));
+        for (uid, gid, want) in [
+            (0, 1000, "uid"),
+            (1000, 0, "gid"),
+            (65536, 1000, "uid"),
+            (1000, 65536, "gid"),
+        ] {
+            let yaml = with_tail(&format!("harness_user:\n  uid: {uid}\n  gid: {gid}\n"));
+            assert!(
+                matches!(err(&yaml), ConfigError::InvalidHarnessUser { field } if field == want),
+                "{uid} {gid}"
+            );
+        }
+        assert!(load(&with_tail("harness_user:\n  uid: 1000\n")).is_err());
+        assert!(load(&with_tail("harness_user:\n  gid: 1000\n")).is_err());
+        assert!(
+            load(&with_tail(
+                "harness_user:\n  uid: 1000\n  gid: 1000\n  name: x\n"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn harness_user_range_bounds_are_inclusive() {
+        for (uid, gid) in [(1, 1), (65535, 65535), (1, 65535)] {
+            let yaml = with_tail(&format!("harness_user:\n  uid: {uid}\n  gid: {gid}\n"));
+            let user = load(&yaml).unwrap().harness_user.unwrap();
+            assert_eq!((user.uid, user.gid), (uid, gid));
+        }
     }
 
     #[test]

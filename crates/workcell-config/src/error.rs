@@ -106,6 +106,18 @@ pub enum ConfigError {
     #[error("sessions_root must be an absolute path")]
     RelativeSessionsRoot,
 
+    /// `harness_user.uid` or `harness_user.gid` is outside `1..=65535` (0 would be root).
+    #[error("harness_user.{field} must be between 1 and 65535 (the harness is never root)")]
+    InvalidHarnessUser {
+        /// `uid` or `gid`.
+        field: &'static str,
+    },
+
+    /// An engine-side check of the `harness_user` section failed with a rule this crate has no
+    /// message of its own for. Not expected: the engine's check only reports the range.
+    #[error("harness_user is not valid: {0}")]
+    EngineRule(EngineConfigError),
+
     /// `sandbox.command` is empty.
     #[error("sandbox.command is empty")]
     EmptySandboxCommand,

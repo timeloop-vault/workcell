@@ -9,7 +9,7 @@ use std::fmt;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use workcell_engine::{HarnessKind, PermissionAction, PermissionKind};
+use workcell_engine::{HarnessKind, HarnessUser, PermissionAction, PermissionKind};
 
 /// The whole Workcell config: the content of `workcell.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -30,6 +30,9 @@ pub struct WorkcellConfig {
     /// Where the engine keeps its per-run session directories. Optional; an absolute path.
     #[serde(default)]
     pub sessions_root: Option<String>,
+    /// The uid and gid the harness runs as. Optional; both fields are required when present.
+    #[serde(default)]
+    pub harness_user: Option<HarnessUser>,
     /// How harnesses are sandboxed. Optional; the default is strict srt.
     #[serde(default)]
     pub sandbox: Option<SandboxSettings>,

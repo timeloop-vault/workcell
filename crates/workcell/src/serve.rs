@@ -210,6 +210,7 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
     let text = std::fs::read_to_string(&args.config)
         .with_context(|| format!("cannot read engine config {}", args.config.display()))?;
     let config = EngineConfig::from_json(&text)
+        .and_then(|config| config.validate_for_host().map(|()| config))
         .with_context(|| format!("engine config {} is not usable", args.config.display()))?;
     let workflows = Arc::new(load_workflows(&args.workflows)?);
     let log = EventLog::open(&args.db)

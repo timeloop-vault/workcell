@@ -84,6 +84,23 @@ pub enum AcpError {
         stderr_tail: String,
     },
 
+    /// The harness process group survived SIGKILL, so the step cannot end cleanly. The leader is
+    /// left behind unreaped.
+    #[error(
+        "the harness process group {pid} could not be stopped ({}){}",
+        if *signal_failed { "the kill signal was not delivered" } else { "it did not exit after the kill signal" },
+        cause.as_deref().map(|c| format!("; the turn had already failed: {c}")).unwrap_or_default()
+    )]
+    HarnessStuck {
+        /// The leader's process id, which is also the group id.
+        pid: u32,
+        /// True when the kill helper (or direct kill) failed; false when the harness did not die.
+        signal_failed: bool,
+        /// The error the turn itself ended with, when it failed before the harness got stuck, so
+        /// the first failure is not lost.
+        cause: Option<String>,
+    },
+
     /// Recording an event failed.
     #[error("recording an ACP event failed: {0}")]
     Events(#[from] StepEventsError),
@@ -117,5 +134,63 @@ impl AcpError {
 impl From<AcpError> for StepError {
     fn from(error: AcpError) -> Self {
         StepError::failed(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stuck_harness_message_names_the_group_and_the_cause() {
+        let delivered = AcpError::HarnessStuck {
+            pid: 4321,
+            signal_failed: false,
+            cause: None,
+        }
+        .to_string();
+        assert!(delivered.contains("4321"), "{delivered}");
+        assert!(delivered.contains("did not exit"), "{delivered}");
+        let failed = AcpError::HarnessStuck {
+            pid: 4321,
+            signal_failed: true,
+            cause: None,
+        };
+        assert!(failed.to_string().contains("not delivered"));
+        assert!(failed.stderr_tail().is_none());
+    }
+
+    #[test]
+    fn a_stuck_harness_message_carries_the_turn_error_only_when_there_is_one() {
+        let without = AcpError::HarnessStuck {
+            pid: 77,
+            signal_failed: false,
+            cause: None,
+        }
+        .to_string();
+        assert_eq!(
+            without,
+            "the harness process group 77 could not be stopped (it did not exit after the kill signal)"
+        );
+        assert!(!without.contains("already failed"), "{without}");
+        let with = AcpError::HarnessStuck {
+            pid: 77,
+            signal_failed: true,
+            cause: Some("the model timed out".to_owned()),
+        }
+        .to_string();
+        assert_eq!(
+            with,
+            "the harness process group 77 could not be stopped (the kill signal was not delivered); \
+             the turn had already failed: the model timed out"
+        );
+        // The step error keeps the whole text.
+        let step: StepError = AcpError::HarnessStuck {
+            pid: 77,
+            signal_failed: true,
+            cause: Some("boom".to_owned()),
+        }
+        .into();
+        assert!(format!("{step:?}").contains("boom"), "{step:?}");
     }
 }

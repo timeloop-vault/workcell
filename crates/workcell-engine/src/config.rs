@@ -89,6 +89,31 @@ pub struct HarnessEnvironment {
     pub sessions_root: PathBuf,
     /// How harnesses are wrapped.
     pub sandbox: SandboxConfig,
+    /// The identity harnesses run as, when it differs from the engine's. `None`: the engine's own.
+    pub harness_user: Option<HarnessUser>,
+}
+
+/// The uid and gid the harness runs as, when it runs under a different identity from the
+/// engine. Both are in `1..=65535`: the harness is never root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessUser {
+    /// The numeric user id.
+    pub uid: u32,
+    /// The numeric group id.
+    pub gid: u32,
+}
+
+impl HarnessUser {
+    /// Check that `uid` and `gid` are each in `1..=65535`.
+    pub fn validate(&self) -> Result<(), EngineConfigError> {
+        for (field, value) in [("uid", self.uid), ("gid", self.gid)] {
+            if !(1..=65535).contains(&value) {
+                return Err(EngineConfigError::InvalidHarnessUser { field });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The whole engine config.
@@ -101,6 +126,9 @@ pub struct EngineConfig {
     pub sessions_root: String,
     /// How harnesses are wrapped.
     pub sandbox: SandboxConfig,
+    /// The identity the harness runs as. Optional; the key is absent when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_user: Option<HarnessUser>,
     /// Agent name to its config.
     pub agents: BTreeMap<String, AgentConfig>,
 }
@@ -132,6 +160,19 @@ pub enum EngineConfigError {
     /// `sessions_root` is not an absolute path.
     #[error("sessions_root must be an absolute path")]
     RelativeSessionsRoot,
+
+    /// `harness_user.uid` or `harness_user.gid` is outside `1..=65535` (0 would be root).
+    #[error("harness_user.{field} must be between 1 and 65535 (the harness is never root)")]
+    InvalidHarnessUser {
+        /// `uid` or `gid`.
+        field: &'static str,
+    },
+
+    /// `harness_user` is set but this host is not Unix, so the harness cannot run under another
+    /// uid. Only [`EngineConfig::validate_for_host`] reports it; `validate` does not, so a Linux
+    /// config can still be generated and read elsewhere.
+    #[error("harness_user is set, but running the harness as another user needs a Unix host")]
+    HarnessUserNeedsUnix,
 
     /// An agent passes a credential-named variable through from the engine's environment.
     #[error("agent `{agent}` passes through `{name}`, which is a credential name")]
@@ -196,6 +237,9 @@ impl EngineConfig {
         if !is_absolute(&config.sessions_root) {
             return Err(EngineConfigError::RelativeSessionsRoot);
         }
+        if let Some(user) = &config.harness_user {
+            user.validate()?;
+        }
         for (name, agent) in &config.agents {
             check_env(name, agent)?;
             let has_ask_config = agent.env_fixed.get(OPENCODE_CONFIG_ENV).is_some_and(|v| {
@@ -213,6 +257,17 @@ impl EngineConfig {
         Ok(())
     }
 
+    /// Check that this host can run the config: [`validate`](Self::validate)'s rules do not depend
+    /// on the host, this one does. `workcell serve` calls it after loading; `workcell generate`
+    /// does not, because generating a Linux config on another OS is normal.
+    pub fn validate_for_host(&self) -> Result<(), EngineConfigError> {
+        #[cfg(not(unix))]
+        if self.harness_user.is_some() {
+            return Err(EngineConfigError::HarnessUserNeedsUnix);
+        }
+        Ok(())
+    }
+
     /// Pretty JSON with one trailing newline. The output is deterministic.
     pub fn to_json(&self) -> Result<String, EngineConfigError> {
         let mut text = serde_json::to_string_pretty(self)?;
@@ -225,6 +280,7 @@ impl EngineConfig {
         HarnessEnvironment {
             sessions_root: PathBuf::from(&self.sessions_root),
             sandbox: self.sandbox.clone(),
+            harness_user: self.harness_user,
         }
     }
 
@@ -344,6 +400,80 @@ mod tests {
         assert!(text.ends_with("}\n") && !text.ends_with("\n\n"));
         assert_eq!(EngineConfig::from_json(&text).unwrap(), config);
         assert_eq!(config.to_json().unwrap(), text);
+    }
+
+    #[test]
+    fn harness_user_defaults_to_none_and_parses() {
+        let config = EngineConfig::from_json(SAMPLE).unwrap();
+        assert_eq!(config.harness_user, None);
+        assert!(!config.to_json().unwrap().contains("harness_user"));
+        let mut v = sample_value();
+        v["harness_user"] = serde_json::json!({"uid": 1000, "gid": 1001});
+        let config = load(&v).unwrap();
+        assert_eq!(
+            config.harness_user,
+            Some(HarnessUser {
+                uid: 1000,
+                gid: 1001
+            })
+        );
+        let text = config.to_json().unwrap();
+        assert_eq!(EngineConfig::from_json(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn harness_user_out_of_range_or_malformed_is_rejected() {
+        for (uid, gid, field) in [
+            (0, 1000, "uid"),
+            (1000, 0, "gid"),
+            (65536, 1000, "uid"),
+            (1000, 65536, "gid"),
+        ] {
+            let mut v = sample_value();
+            v["harness_user"] = serde_json::json!({"uid": uid, "gid": gid});
+            assert!(matches!(
+                load(&v),
+                Err(EngineConfigError::InvalidHarnessUser { field: f }) if f == field
+            ));
+        }
+        let mut v = sample_value();
+        v["harness_user"] = serde_json::json!({"uid": 1000});
+        assert!(matches!(load(&v), Err(EngineConfigError::Json(_))));
+        v["harness_user"] = serde_json::json!({"uid": 1000, "gid": 1000, "extra": 1});
+        assert!(matches!(load(&v), Err(EngineConfigError::Json(_))));
+    }
+
+    #[test]
+    fn validate_for_host_accepts_a_config_without_a_harness_user() {
+        let config = EngineConfig::from_json(SAMPLE).unwrap();
+        assert!(config.validate_for_host().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_for_host_accepts_a_harness_user_on_unix() {
+        let mut v = sample_value();
+        v["harness_user"] = serde_json::json!({"uid": 1000, "gid": 1001});
+        assert!(load(&v).unwrap().validate_for_host().is_ok());
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn validate_for_host_rejects_a_harness_user_off_unix() {
+        let mut v = sample_value();
+        v["harness_user"] = serde_json::json!({"uid": 1000, "gid": 1001});
+        // Loading and the host-independent validation still accept it.
+        let config = load(&v).unwrap();
+        assert!(config.validate().is_ok());
+        assert!(matches!(
+            config.validate_for_host(),
+            Err(EngineConfigError::HarnessUserNeedsUnix)
+        ));
+        assert!(
+            EngineConfigError::HarnessUserNeedsUnix
+                .to_string()
+                .contains("Unix")
+        );
     }
 
     #[test]

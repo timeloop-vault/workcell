@@ -186,6 +186,7 @@ impl Rig {
         HarnessEnvironment {
             sessions_root: self.sessions_root(),
             sandbox: self.sandbox.lock().unwrap().clone(),
+            harness_user: None,
         }
     }
 
