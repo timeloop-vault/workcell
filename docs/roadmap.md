@@ -91,6 +91,14 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
 - Test what ADR-0012 leaves untested: arm64, SELinux hosts, a Docker-only host, and a comparison
   against containerd's own default profile. (A model round trip in a harness was done in the live
   run of 2026-12-20.)
+- Run the live checks in a plain container, without Kubernetes. The live run of 2026-12-20
+  covered one k3s pod only, and Workcell is not meant to need Kubernetes. Reuse the config, the
+  workflow and the in-pod checks of [`scripts/live-e2e/`](../scripts/live-e2e/README.md), and
+  replace the pod bring-up with container flags: the `workcell-srt` AppArmor profile, the seccomp
+  profile, a host alias for the model proxy name, a file-mounted secret and a read-only config
+  mount. Two points are uncertain and are what the run must answer: whether bubblewrap gets a
+  user namespace of its own (the pod used `hostUsers: false`), and whether it can mount a fresh
+  `/proc` (the pod used `procMount: Unmasked`).
 - Tighten the seccomp profile further: argument filters for the `clone` and `unshare` flags, or a
   traced allowlist. Do it once a harness does real tool use in the sandbox, because start-up
   tests alone cannot show what a harness needs. See
