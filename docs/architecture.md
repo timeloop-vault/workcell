@@ -103,10 +103,12 @@ policy. How it fits:
 
 It has been tested against a fake ACP agent. One live run exists: real Claude Code under real srt,
 with a stub model and no credentials, asked the engine before a tool call
-(ADR-0017, "Live run"). A real model round trip, opencode 2.x and the proxies are untested.
-A REST call now starts a run (Figure 8), but no live run through `serve` with a real harness has
-been done. The approval API and cancel are still to build, so every `ask` is a deny. Figure 5 shows
-one agent step.
+(ADR-0017, "Live run"). A later live run, on 2026-12-20, went through `serve` with a real model
+round trip: real Claude Code under srt, a real subscription token held by agentgateway, one
+pod, agentgateway started by a script (ADR-0017, "Live run through `serve`"; ADR-0020; the
+[bed](../scripts/live-e2e/README.md)). opencode 2.x, the MCP proxy and egress are untested.
+A REST call starts a run (Figure 8). The approval API and cancel are still to build, so every
+`ask` is a deny. Figure 5 shows one agent step.
 
 **Sandboxed harness.** A sandbox runtime (Anthropic sandbox-runtime, which uses bubblewrap on
 Linux) wrapping a coding agent such as opencode or Claude Code through its ACP adapter. The
@@ -892,16 +894,17 @@ policy (ADR-0013).
   [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) (Accepted). One
   allow-listed loopback port, with agentgateway's model listener bound to `127.0.0.1`; ADR-0001
   stands. Measured with a stub upstream and a fake key, including the engine and the generated
-  config. Still open: a real upstream, opencode and arm64. The generated file now binds stats and
+  config. A live run on 2026-12-20 then used a real upstream (ADR-0018, "Live run 2026-12-20").
+  Still open: opencode and arm64. The generated file now binds stats and
   readiness to loopback and turns admin off (ADR-0020). The rest of ADR-0009's baseline
   is not generated yet.
 - **srt in the loop.** ADR-0012 tested srt start-up. The live run happened: real Claude Code under
   real srt asked the engine before a tool call, with the engine-placed settings (ADR-0017, "Live
-  run"). Still open: opencode 2.x under srt and a real model round trip against a real upstream,
-  as are arm64 and SELinux hosts. The seccomp profile has been
-  narrowed: it allows the resolved default plus five extra syscalls (unshare, clone, mount,
-  umount2, pivot_root) to every process in the container. The profile is checked in under
-  `spikes/sandbox-in-pod/seccomp/`. See "Seccomp narrowing" in
+  run"). A real model round trip against a real upstream was done on 2026-12-20 (ADR-0017, "Live
+  run through `serve`"). Still open: opencode 2.x under srt, as are arm64 and SELinux hosts. The
+  seccomp profile has been narrowed: it allows the resolved default plus five extra syscalls
+  (unshare, clone, mount, umount2, pivot_root) to every process in the container. The profile is
+  checked in under `spikes/sandbox-in-pod/seccomp/`. See "Seccomp narrowing" in
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md#seccomp-narrowing-measured-2026-12-19).
 - **Who holds the session key.** agentgateway needs a session key for MCP sessions. Which
   component generates and holds it, and where it is stored.

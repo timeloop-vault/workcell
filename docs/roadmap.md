@@ -31,6 +31,14 @@ the design is in [`architecture.md`](architecture.md).
     with the engine config loader wired in, a run registry with a guard against concurrent runs
     of one run id, auto-resume of interrupted runs, and an event log in WAL mode. Loopback by
     default, no authentication ([ADR-0019](adr/0019-control-plane-rest-api.md)).
+- First live end-to-end run, 2026-12-20, with `scripts/live-e2e/`
+  ([README](../scripts/live-e2e/README.md)). One strict ADR-0012 pod in a local colima VM, a real
+  subscription token, real Claude Code under srt, agentgateway and `workcell serve` in the pod.
+  Five checks passed: a placeholder-only request got 200 through the proxy and 401 direct,
+  secrecy of the token in the sandbox, loopback reach (the management ports and the REST API are
+  not reachable from the sandbox), a real `hello` run through `POST /v1/runs`, and `SESSION_KEY`
+  handling with a read-only config dir. opencode with `auth: subscription` was not run. One pod,
+  one run, amd64. Results are added to ADR-0009, ADR-0017, ADR-0018 and ADR-0020.
 
 ## Now: proxy slice (in progress)
 
@@ -39,13 +47,15 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
 - The same-container model proxy is reached through one allow-listed loopback port, with the
   listener bound to `127.0.0.1`
   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Measured with a stub
-  upstream, including one engine-driven Claude Code step. A real upstream is not tested.
+  upstream, including one engine-driven Claude Code step. A real upstream was tested in the live
+  run of 2026-12-20 (see Done).
 - Generated agentgateway config for both injection forms and the management endpoints
   ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md)):
   an API key as `x-api-key`, or a subscription token as `Authorization: Bearer` with the OAuth
   beta header ensured. Stats and readiness are bound to loopback and admin is off. Measured with
-  a stub and fake credentials. The rest of ADR-0009's baseline (header allowlist, egress port
-  pin, `SESSION_KEY`, MCP stdio wrapper) is not generated yet.
+  a stub and fake credentials, then live with a real token on 2026-12-20. The rest of ADR-0009's
+  baseline (header allowlist, egress port pin, `SESSION_KEY`, MCP stdio wrapper) is not generated
+  yet. The live run set `SESSION_KEY` and a read-only config dir by script only.
 - agentgateway config generation, and a consumer for the named secrets in the generator
   ([ADR-0016](adr/0016-workcell-config-and-generator.md)). The model path is covered by ADR-0018.
   The MCP proxy and the egress are not.
@@ -56,7 +66,11 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - Authentication for the REST API, before it may listen beyond loopback.
   - Start agentgateway from `serve`, and check that the proxy hostname resolves to `127.0.0.1`.
-  - A live run through `serve` with a real harness.
+    `serve` must also own a fresh `SESSION_KEY` in agentgateway's environment only, and a
+    read-only config dir. The live run did both by script.
+  - Keep the agentgateway process and its token file out of the harness's reach by more than
+    srt: in the live run agentgateway, `serve` and the harness shared uid 1000.
+  - Restrict the pod's egress. In the live run agentgateway reached the API directly.
 - Open items from the engine slices:
   - Cancel API and `session/cancel`
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
@@ -70,11 +84,13 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - A time limit for ACP `initialize` ([ADR-0017](adr/0017-harness-environment-contract.md)).
   - Clean-up of failed sessions' directories
     ([ADR-0017](adr/0017-harness-environment-contract.md)).
-  - opencode 2.x under srt ([ADR-0017](adr/0017-harness-environment-contract.md)).
+  - opencode 2.x under srt ([ADR-0017](adr/0017-harness-environment-contract.md)), and opencode
+    with `auth: subscription` (untested: the live run's image holds opencode 1.19.6).
   - Data flow between steps and the expression language
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
-- Test what ADR-0012 leaves untested: arm64, SELinux hosts, a model round trip in a harness, and a
-  comparison against containerd's own default profile.
+- Test what ADR-0012 leaves untested: arm64, SELinux hosts, a Docker-only host, and a comparison
+  against containerd's own default profile. (A model round trip in a harness was done in the live
+  run of 2026-12-20.)
 - Tighten the seccomp profile further: argument filters for the `clone` and `unshare` flags, or a
   traced allowlist. Do it once a harness does real tool use in the sandbox, because start-up
   tests alone cannot show what a harness needs. See
@@ -94,20 +110,19 @@ One path through the whole design. It must show:
   ([ADR-0019](adr/0019-control-plane-rest-api.md)).
 
 Built so far: the REST start, the SQLite step state, the engine, the executor, srt launch and the
-model proxy path measured with a stub upstream. Still missing for the prototype: one live run
-through `serve` with a real harness and a real model upstream, started with agentgateway running
-beside it, and a way to approve or cancel a step.
+model proxy path. The live run of 2026-12-20 showed the whole path once, with a real harness and
+a real model upstream, and agentgateway started by a script beside `serve`. Still missing for the
+prototype: `serve` starting agentgateway itself, the pod's egress restricted, and a way to
+approve or cancel a step.
 
 ## Later, unscheduled
 
 - A2A and MCP on the control plane, beyond the REST start, status and list calls.
 - Generator follow-ups (see ADR-0016):
   - Instruction files and skills, MCP servers and model choice in the config.
-- A live check of subscription (OAuth bearer) injection: a real subscription token through
-  agentgateway to the real API, with a real Claude Code client, and the run under srt in a pod.
-  The generated config and a stub-level measurement of the generated files are done (see "Now").
-  Two named checks for that run: a sandboxed harness cannot reach the gateway's stats and
-  readiness ports (127.0.0.1:15020 and 127.0.0.1:15021); and opencode with `auth: subscription`.
+- Live runs beyond the first one: another host, arm64, and opencode with `auth: subscription`.
+  The first live check of subscription (OAuth bearer) injection is done (see "Done"), including
+  the sandbox's lack of reach to ports 15020 and 15021.
 - A visual editor as a view over the workflow YAML.
 - An outer orchestrator that starts Workcells.
 - Dockerfile and Kubernetes manifests, shaped by the spike results.

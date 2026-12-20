@@ -1,0 +1,60 @@
+# Live end-to-end pod: the strict ADR-0012 settings, plus a read-only stage directory, the model
+# token Secret and writable scratch volumes. The Secret `wce2e-model-token` (key `token`) is
+# created by run.sh; this file carries no value. run.sh writes its own image
+# (WORKCELL_E2E_IMAGE) and stage dir (WORKCELL_E2E_STAGE) over the defaults below when it applies
+# the file; the defaults keep the file valid YAML on its own.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: wce2e
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  hostUsers: false
+  hostAliases:
+    - ip: "127.0.0.1"
+      hostnames: ["model-proxy.workcell.internal"]
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    # Lets uid 1000 read the Secret files (mode 0440, group 1000) and nobody else.
+    fsGroup: 1000
+    runAsNonRoot: true
+    seccompProfile:
+      type: Localhost
+      localhostProfile: profiles/spike-bwrap.json
+    appArmorProfile:
+      type: Localhost
+      localhostProfile: workcell-srt
+  containers:
+    - name: wce2e
+      image: workcell-spike-a:dev
+      imagePullPolicy: Never
+      command: ["/bin/sh", "-c", "sleep 36000"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        procMount: Unmasked
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - {name: stage, mountPath: /stage, readOnly: true}
+        - {name: token, mountPath: /run/secrets/wce2e, readOnly: true}
+        - {name: sessions, mountPath: /var/lib/wce2e/sessions}
+        - {name: db, mountPath: /var/lib/wce2e/db}
+        - {name: state, mountPath: /var/lib/wce2e/state}
+        - {name: work, mountPath: /work}
+  volumes:
+    - name: stage
+      hostPath: {path: /var/tmp/wce2e, type: Directory}
+    - name: token
+      secret:
+        secretName: wce2e-model-token
+        defaultMode: 0440
+    - name: sessions
+      emptyDir: {}
+    - name: db
+      emptyDir: {}
+    - name: state
+      emptyDir: {}
+    - name: work
+      emptyDir: {}

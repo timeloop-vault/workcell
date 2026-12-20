@@ -165,20 +165,22 @@ Bad:
 ### Not tested / known gaps
 
 - A request with a real subscription token through agentgateway to the real API. Only fake
-  credentials and a stub were used.
-- The run under srt in a pod with this mode.
+  credentials and a stub were used. Answered: see "Live run 2026-12-20".
+- The run under srt in a pod with this mode. Answered: see "Live run 2026-12-20".
 - A real Claude Code client in subscription mode through agentgateway. The requests were
-  hand-made with curl.
+  hand-made with curl. Answered: see "Live run 2026-12-20".
 - Non-default agentgateway log levels. At the default level no token value appeared in the log.
 - arm64.
 - Whether the sandbox can reach the stats and readiness ports (15020 and 15021). They are not on
   the srt allow-list, so it is not expected to. This was not measured. It is a named check for the
-  planned live end-to-end run.
+  planned live end-to-end run. Answered: see "Live run 2026-12-20".
 - opencode with `auth: subscription` is untested. Only Claude-Code-style requests were measured.
+  Still untested after the live run.
 - Without `SESSION_KEY` in its environment, agentgateway generates a session key and writes
   `config.session.key` into its working directory. Supplying `SESSION_KEY` and a read-only config
   directory is an ADR-0009 baseline item for whatever starts agentgateway (the control plane), not
-  for the generated file. It is not done yet.
+  for the generated file. It is not done yet. The live run did both by script, not by the control
+  plane: see "Live run 2026-12-20".
 - Everything ADR-0009 lists that is still not generated: header allowlist, egress port pin,
   `SESSION_KEY`, MCP stdio wrapper.
 
@@ -221,6 +223,51 @@ env secret; subscription with a token file that ends in a newline; subscription 
 | The two variants with no `upstream` | Start-only checks. The config loads, including subscription mode with no `params` key. No request was sent, because it would have gone to the real API |
 | agentgateway's log | No fake credential string appeared |
 | `model_proxy.url` on port 15020 | The generator refuses it. The message names both reserved ports and does not quote the URL |
+
+## Live run 2026-12-20
+
+Added after acceptance. The decision above is unchanged. The bed, the script and the full result
+table are in [`scripts/live-e2e/README.md`](../../scripts/live-e2e/README.md).
+
+Test bed: a local colima VM (Ubuntu 24.04, kernel 6.8.0-117-generic, containerd, k3s
+v1.35.0+k3s1) and one strict ADR-0012 pod. Image from `spikes/sandbox-in-pod` with srt 0.0.83,
+Claude Code 2.1.353, claude-agent-acp 0.118.1 and Node v22.24.0. agentgateway 1.8.1 and the
+`workcell` binary built from this branch. `workcell serve` ran in the pod from the `workcell
+generate` output. The script started agentgateway, not `serve`. The token was a real subscription
+token, supplied as a file reference through a Kubernetes Secret mounted read-only. This run
+measured the generated config with `auth: subscription`.
+
+| Point | Result |
+| --- | --- |
+| Subscription injection | A request through the model proxy with only the placeholder credential got HTTP 200 from the real Anthropic API (model claude-haiku-4-5-20251001, a five-token reply). The same request sent straight to the API with the placeholder got 401. The outgoing header was not observed in this run. That it is `Authorization: Bearer` comes from the generated config; the live evidence is HTTP 200 through the proxy against 401 direct |
+| Real Claude Code in subscription mode | A one-step `hello` workflow through `POST /v1/runs` completed in about 3 s. Claude Code under srt wrote `/work/hello.txt` |
+| Sandbox reach to 15020 and 15021 | Inside srt, direct connects to 127.0.0.1:15020, 15021 and 8080 were refused or timed out. Through srt's proxy they got HTTP 403 "Connection blocked by network allowlist". Outside the sandbox they connect. Only the model port got through |
+| Token in the sandbox | The secret file could not be read inside srt. No token-shaped value was found in the environment, readable `/proc` entries, the process list or readable files in the places searched. A control outside the sandbox found it. The search was by pattern, not by value |
+| `SESSION_KEY` | A fresh random key was generated when the script started agentgateway and passed only in that process's environment by the start script. The key value was not found in any file under the state dir. No `config.session.key` file was written in this run. That agentgateway writes one when `SESSION_KEY` is absent is taken from the earlier text of this ADR and was not re-tested here |
+| Read-only config dir | The config dir was a read-only mount. A write attempt failed |
+
+Notes:
+
+- `SESSION_KEY` is visible in agentgateway's `/proc/<pid>/environ` to other processes of the same
+  uid outside the sandbox. The sandbox cannot see that process. Whatever starts agentgateway in
+  the product (`serve`, roadmap "Next") must own both the key and the read-only config dir.
+- Inside the pod, agentgateway, `serve` and the harness share uid 1000. The token file is kept
+  from the harness by srt's `deny_read` and namespaces, not by file ownership.
+- Pod egress was not restricted. agentgateway reached the API directly. Edge egress is not built.
+- One pod, one run of each check, one machine, amd64 only. The in-sandbox probe's environment
+  approximates the engine's. It is not the harness process itself.
+- opencode with `auth: subscription` was not run. The test image holds opencode 1.19.6, not 2.x.
+  It stays untested.
+- Still not generated: header allowlist, egress port pin, MCP stdio wrapper.
+- One `run.sh all` cycle, started on a freshly booted VM, failed check 1: the request through the
+  model proxy got HTTP 503 "connection timed out", and the direct control timed out too. The
+  `hello` run of check 4 took 89 s instead of about 3 s. On the next boot, TLS connects from the
+  pod to the API host timed out at 3, 28, 53 and 78 s after `up`, connected at 102 s, and from
+  about 240 s on connected in under 0.04 s. The VM itself connected in 0.03 s at 118 s. So the
+  cause was the pod's outbound route in the test bed after a VM boot, not Workcell. The exact
+  recovery time was not measured. `up` now waits for pod egress before the checks. The recorded
+  results were reproduced on 2026-12-20 with the final version of the script, including one cycle
+  from a cold VM start with the egress wait (113 s).
 
 ## Non-goals
 

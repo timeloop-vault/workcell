@@ -392,7 +392,7 @@ These are recorded decisions and known gaps.
 - opencode 2.x under srt is untested, and no opencode model settings are emitted until it is.
 - opencode 1.x is unsupported.
 - A real model round trip and the agentgateway side are untested. agentgateway is not built or
-  configured here.
+  configured here. Since run on 2026-12-20: see "Live run through `serve`, 2026-12-20".
 - Failed runs keep their session directory. Removing abandoned ones is a later control-plane job.
 - Sessions can read each other's directories, because srt allows reads outside `deny_read`.
 - There is no start-up time limit for ACP `initialize`. A later slice adds it.
@@ -466,6 +466,29 @@ opencode 1.19.6, the only opencode in the test image. It is unsupported by decis
 
 Not tested: opencode 2.x under srt (nothing here confirms or refutes the rule-list form under srt),
 a real model round trip, the agentgateway model proxy and egress, and arm64.
+
+## Live run through `serve`, 2026-12-20
+
+Added after acceptance. The decision above is unchanged. This run covers the model round trip and
+the agentgateway side that the live run above left untested. The script, the bed and the full
+result table are in [`scripts/live-e2e/README.md`](../../scripts/live-e2e/README.md).
+
+- Bed: a colima VM (Ubuntu 24.04, kernel 6.8.0-117-generic, k3s v1.35.0+k3s1) and one strict
+  ADR-0012 pod. srt 0.0.83, Claude Code 2.1.353, claude-agent-acp 0.118.1, agentgateway 1.8.1,
+  the `workcell` binary from this branch. `workcell serve` ran in the pod on 127.0.0.1:8080.
+  agentgateway was started by the script.
+- A one-step `hello` workflow was submitted with `POST /v1/runs`. It completed in about 3 s. A real
+  Claude Code session under srt, with a real subscription token held by agentgateway, wrote
+  `/work/hello.txt`. The event log held, in order: run_started, step_started, session_started,
+  prompt_sent, permission_decided, turn_ended, step_completed, run_completed. The agent
+  permissions (edit allowed, execute denied) needed no change.
+- The engine removes the session directory when a run ends. The script copied `srt-settings.json`
+  during the run and confirmed it equals what it reproduces from `engine.json`.
+- Inside srt, with that settings file, the secret file could not be read and no token-shaped value
+  was found in the places searched. The details are in
+  [ADR-0020](0020-agentgateway-management-baseline-and-subscription-auth.md).
+- Still untested: opencode 2.x under srt, arm64, SELinux hosts, a Docker-only host. One pod, one
+  run, amd64.
 
 ## Non-goals
 

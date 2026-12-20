@@ -1,0 +1,12 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: hello
+  version: 0.1.0
+do:
+  - greet:
+      call: agent-session:1.0.0@default
+      with:
+        agent: coder
+        prompt: "Create a file named hello.txt in the current directory with the single line: hello from workcell. Then reply with one word: done."
+        cwd: /work

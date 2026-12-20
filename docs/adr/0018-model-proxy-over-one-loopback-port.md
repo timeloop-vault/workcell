@@ -234,8 +234,8 @@ Bad:
 
 ### Not tested / known gaps
 
-- A real upstream. Only a stub was used.
-- Subscription (OAuth bearer) injection through agentgateway.
+- A real upstream. Only a stub was used. Answered: see "Live run 2026-12-20".
+- Subscription (OAuth bearer) injection through agentgateway. Answered: see "Live run 2026-12-20".
 - opencode. It gets no model settings, as in ADR-0017.
 - arm64.
 - agentgateway started without a `SESSION_KEY` variable. Both runs set a dummy one.
@@ -308,6 +308,27 @@ Notes:
 
 The second run closed three items of the first probe's "not measured" list: the engine driving the
 harness over ACP on this path, a secret with an `env` source, and `denyRead` on a single file.
+
+### Live run 2026-12-20
+
+Added after acceptance. The decision is unchanged. This run used the real Anthropic API and a real
+subscription token, in the pod bed described in
+[ADR-0020](0020-agentgateway-management-baseline-and-subscription-auth.md) and
+[`scripts/live-e2e/README.md`](../../scripts/live-e2e/README.md). It confirms the loopback model
+path under srt in a pod with a real upstream:
+
+- Inside srt, direct TCP connects to 127.0.0.1:15020, 15021, 8080, 4000, a closed port and
+  `model-proxy.workcell.internal` were all refused or timed out.
+- Through the proxy that srt sets, only 127.0.0.1:4000 and `model-proxy.workcell.internal:4000`
+  got through (agentgateway answered). 15020, 15021, 8080 and the closed port got HTTP 403
+  "Connection blocked by network allowlist".
+- A real Claude Code step through `workcell serve` completed over this path with a real upstream.
+- The two earlier "not measured" items, a real upstream and subscription injection, are answered
+  in ADR-0020: HTTP 200 through the proxy against 401 direct with the same placeholder request.
+  The outgoing header was not observed. `SESSION_KEY` was set by the script from a fresh random
+  value and passed only in agentgateway's environment. The key value was not found in any file
+  under the state dir. Starting without the variable is still not tested.
+- One pod, one run, amd64.
 
 ## Non-goals
 

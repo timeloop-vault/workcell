@@ -159,4 +159,24 @@ Harder, and risks:
   memory. Also untested: any real MCP client or harness (only curl handshakes were used; the
   header allowlist drops every unlisted header, including `mcp-protocol-version`, so it must be
   re-tested with each real harness), MCP SSE upstreams, and non-Anthropic providers. The real-API
-  check needs a real key, supplied outside the repo.
+  check needs a real key, supplied outside the repo. Answered in part 2026-12-20: TLS to the
+  real API and behaviour under srt in a pod, with a subscription token and not an API key. See
+  "Live run 2026-12-20" below.
+
+## Live run 2026-12-20
+
+Added after acceptance. The decision is unchanged. A live run answered part of the "Not tested"
+list above. The facts, the test bed and the result table are in the "Live run 2026-12-20" section
+of [ADR-0020](0020-agentgateway-management-baseline-and-subscription-auth.md#live-run-2026-12-20)
+and in [`scripts/live-e2e/README.md`](../../scripts/live-e2e/README.md).
+
+Answered, for agentgateway 1.8.1 on amd64, run from the generated config in a strict pod next to
+a harness under srt:
+
+- TLS to the real Anthropic API. A request with only the placeholder credential got HTTP 200
+  through the model proxy. The same request sent direct got 401.
+- Behaviour under srt and inside a pod. A real Claude Code step ran through the model proxy.
+- A real-credential check, with a real subscription token supplied from a mounted Secret file.
+
+Still untested: a run with `auth: api-key` against the real API, the MCP proxy and edge egress
+roles, arm64, and every other item in the "Not tested" list above that ADR-0020 does not cover.
