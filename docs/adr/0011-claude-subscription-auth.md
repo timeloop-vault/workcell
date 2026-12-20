@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-18
-- Amended: 2026-12-20 (ADR-0020, Proposed, generates the proxy-held token mode and measures it
+- Amended: 2026-12-20 (ADR-0020, Accepted, generates the proxy-held token mode and measures it
   against agentgateway with a stub)
 
 ## Context

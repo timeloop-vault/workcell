@@ -134,7 +134,7 @@ a normal supported mode ([ADR-0011](adr/0011-claude-subscription-auth.md)). The 
 covers both forms: an API key sent as `x-api-key` (the default), or, with
 `model_proxy.gateway.auth: subscription`, the same named secret sent as `Authorization: Bearer`,
 with the OAuth beta header ensured exactly once
-([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Proposed). The
+([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md)). The
 generated file also binds agentgateway's stats and readiness endpoints to loopback on fixed ports
 (15020 and 15021) and turns the admin interface off. A credential inside
 the sandbox would need its own ADR amending ADR-0003. srt's proxy refuses a target that resolves to
@@ -181,7 +181,7 @@ file path or variable name, never a value; `model_proxy.gateway.auth` picks `api
 `subscription`), adds the literal `127.0.0.1:<port>` to Claude Code's allowed domains, and adds a
 file-source secret path to `deny_read`
 ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted;
-[ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Proposed). The MCP
+[ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Accepted). The MCP
 and egress proxy config is not generated yet, so the rest of ADR-0009's hardening baseline (header
 allowlist, egress port pin, `SESSION_KEY`, MCP stdio wrapper) is not generated either. The
 `workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand runs it.
@@ -728,7 +728,7 @@ config directory belongs to whatever starts agentgateway (the control plane) and
 
 Renders: "Model proxy" and Figure 6, edge 5
 ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted;
-[ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Proposed).
+[ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Accepted).
 Non-normative: the text is authoritative.
 
 ## Figure 8: one run, end to end
@@ -881,7 +881,7 @@ policy (ADR-0013).
   proxy learns the rules for each agent and each step is open.
 - **agentgateway bearer injection.** The generator now emits it (`model_proxy.gateway.auth:
   subscription`), and it was measured against agentgateway with a stub and fake credentials
-  ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Proposed).
+  ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md)).
   The generated files were also run as written, including a token file with a trailing newline.
   Still open: confirm it against the real upstream with a real subscription token and a real
   Claude Code client, and the OAuth client-credentials path once a stable agentgateway release
@@ -893,7 +893,7 @@ policy (ADR-0013).
   allow-listed loopback port, with agentgateway's model listener bound to `127.0.0.1`; ADR-0001
   stands. Measured with a stub upstream and a fake key, including the engine and the generated
   config. Still open: a real upstream, opencode and arm64. The generated file now binds stats and
-  readiness to loopback and turns admin off (ADR-0020, Proposed). The rest of ADR-0009's baseline
+  readiness to loopback and turns admin off (ADR-0020). The rest of ADR-0009's baseline
   is not generated yet.
 - **srt in the loop.** ADR-0012 tested srt start-up. The live run happened: real Claude Code under
   real srt asked the engine before a tool call, with the engine-placed settings (ADR-0017, "Live

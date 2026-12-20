@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-19
-- Amended: 2026-12-20 (ADR-0020, Proposed, closes the stats and readiness gap and adds
+- Amended: 2026-12-20 (ADR-0020, Accepted, closes the stats and readiness gap and adds
   subscription token injection to the generated file)
 
 ## Context

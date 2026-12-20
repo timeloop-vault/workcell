@@ -7,8 +7,7 @@ the design is in [`architecture.md`](architecture.md).
 
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
-- ADR-0001 to ADR-0020 (see the [index](adr/README.md)). All are Accepted except ADR-0020, which
-  is still Proposed.
+- ADR-0001 to ADR-0020 (see the [index](adr/README.md)). All are Accepted.
 - Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -42,7 +41,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Measured with a stub
   upstream, including one engine-driven Claude Code step. A real upstream is not tested.
 - Generated agentgateway config for both injection forms and the management endpoints
-  ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Proposed):
+  ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md)):
   an API key as `x-api-key`, or a subscription token as `Authorization: Bearer` with the OAuth
   beta header ensured. Stats and readiness are bound to loopback and admin is off. Measured with
   a stub and fake credentials. The rest of ADR-0009's baseline (header allowlist, egress port

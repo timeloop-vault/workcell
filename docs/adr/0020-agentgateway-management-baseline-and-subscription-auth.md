@@ -1,6 +1,6 @@
 # 0020. Generated agentgateway config: management endpoints on loopback, and subscription token injection
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 
 Relates to [ADR-0003](0003-no-secrets-in-the-sandbox.md),
