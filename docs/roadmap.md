@@ -7,7 +7,7 @@ the design is in [`architecture.md`](architecture.md).
 
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
-- ADR-0001 to ADR-0020 (see the [index](adr/README.md)). All are Accepted.
+- ADR-0001 to ADR-0021 (see the [index](adr/README.md)). All are Accepted.
 - Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -70,7 +70,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   The MCP proxy and the egress are not.
 - Secret injection on the way out, so the sandbox never sees a secret.
 - An OpenAI-compatible model provider
-  ([ADR-0021](adr/0021-openai-compatible-model-provider.md), Proposed): generated agentgateway
+  ([ADR-0021](adr/0021-openai-compatible-model-provider.md)): generated agentgateway
   config for a self-hosted server with a Bearer key, and opencode model settings through the
   model proxy. The generator support is implemented, covered by tests, and confirmed by the live
   run of 2026-12-20 (one step, one llama.cpp server over http; what it left out is listed in the

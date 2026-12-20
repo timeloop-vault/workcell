@@ -144,7 +144,7 @@ generated file also binds agentgateway's stats and readiness endpoints to loopba
 speaks the OpenAI chat completions API: with `model_proxy.gateway.provider: openai-compatible`
 the key is sent as `Authorization: Bearer` (the `api-key` auth only), `upstream` is required
 (plain `http://` allowed) and `model` names the model the server serves
-([ADR-0021](adr/0021-openai-compatible-model-provider.md), Proposed). A credential inside
+([ADR-0021](adr/0021-openai-compatible-model-provider.md)). A credential inside
 the sandbox would need its own ADR amending ADR-0003. srt's proxy refuses a target that resolves to
 loopback or to the container's own addresses. The proposed answer is to bind the model listener to
 `127.0.0.1` and allow-list exactly one loopback address and port in srt, so that every other
@@ -351,7 +351,7 @@ harness files in the tree are reference copies.*
     `openai-compatible`: provider `workcell` (opencode's OpenAI-compatible package), `baseURL` =
     the model proxy URL plus `/v1`, a fixed placeholder key, one model `default` whose `modelID`
     is `model_proxy.gateway.model`, and `model: workcell/default`
-    ([ADR-0021](adr/0021-openai-compatible-model-provider.md), Proposed). A live run on
+    ([ADR-0021](adr/0021-openai-compatible-model-provider.md)). A live run on
     2026-12-20 confirmed these settings with opencode 2.6.6. With opencode and provider
     `anthropic` it emits only the ask-everything config, until those settings are tested with
     opencode 2.x. Claude Code with `openai-compatible` is refused.

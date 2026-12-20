@@ -1,6 +1,6 @@
 # 0021. The model proxy supports an OpenAI-compatible provider
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 
 <!-- Status: Proposed, Accepted, Superseded by ADR-NNNN, or Rejected. -->
