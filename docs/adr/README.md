@@ -38,6 +38,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0019 | [Control plane REST API: start, status and list of runs](0019-control-plane-rest-api.md) | Accepted | 2026-12-19 |
 | 0020 | [Generated agentgateway config: management endpoints on loopback, and subscription token injection](0020-agentgateway-management-baseline-and-subscription-auth.md) | Accepted | 2026-12-20 |
 | 0021 | [The model proxy supports an OpenAI-compatible provider](0021-openai-compatible-model-provider.md) | Accepted | 2026-12-20 |
+| 0022 | [Separate uids for the gateway, the control plane and the harness](0022-separate-uids-for-gateway-serve-and-harness.md) | Proposed | 2026-12-20 |
 
 ## Status vocabulary
 

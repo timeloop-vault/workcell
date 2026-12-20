@@ -285,6 +285,12 @@ We will run srt as the sandbox that wraps each harness, inside the one container
    Update 2026-12-19 (seccomp narrowing): "eight extra syscalls" is out of date. The profile now
    allows five extras on top of the resolved default. See
    [Seccomp narrowing](#seccomp-narrowing-measured-2026-12-19).
+
+   Update 2026-12-20 (uid split): [ADR-0022](0022-separate-uids-for-gateway-serve-and-harness.md)
+   (Proposed) amends this rule. If accepted, the container starts as root in the pod's user
+   namespace with SETUID and SETGID added, and every long-running process is non-root. The
+   "non-root uid" and "no added capabilities" statements and the AppArmor `capability` rule
+   (which gains `setuid setgid`) change as that ADR says.
 2. **Two node-level profiles ship with Workcell and are installed on the nodes.** A Localhost
    seccomp profile: the runtime default plus unshare, clone, clone3, setns, mount, umount2,
    pivot_root and sethostname. And, on AppArmor hosts, a Localhost AppArmor profile is required:

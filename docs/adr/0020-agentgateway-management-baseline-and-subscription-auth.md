@@ -253,6 +253,8 @@ Notes:
   the product (`serve`, roadmap "Next") must own both the key and the read-only config dir.
 - Inside the pod, agentgateway, `serve` and the harness share uid 1000. The token file is kept
   from the harness by srt's `deny_read` and namespaces, not by file ownership.
+  Update 2026-12-20 (uid split): [ADR-0022](0022-separate-uids-for-gateway-serve-and-harness.md)
+  (Proposed) closes this gap for the pod with three uids.
 - Pod egress was not restricted. agentgateway reached the API directly. Edge egress is not built.
 - One pod, one run of each check, one machine, amd64 only. The in-sandbox probe's environment
   approximates the engine's. It is not the harness process itself.

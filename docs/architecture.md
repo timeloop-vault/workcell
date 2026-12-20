@@ -123,6 +123,23 @@ file for each session, and the file names only that session's writable paths. Th
 environment, with its home and scratch directories inside the session directory
 ([ADR-0017](adr/0017-harness-environment-contract.md), Accepted).
 
+**Start step and uids.** The container runs three uids
+([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md), Proposed): a gateway uid for
+agentgateway, a control-plane uid for `workcell serve` (the control plane and the engine) and a
+harness uid for each harness and its srt sandbox. The live-bed numbers are 1001, 1002 and 1000;
+they are deployment settings. Before this, all three shared uid 1000, and only srt (`deny_read` and
+namespaces) kept the token file, agentgateway's config and its `SESSION_KEY` from the harness. The
+container now starts as uid 0 inside the pod's user namespace (`hostUsers: false`, so root in the
+pod is an unprivileged uid on the node), with capabilities drop ALL, add SETUID and SETGID, and
+`allowPrivilegeEscalation: false`. A start step uses util-linux `setpriv`. It drops agentgateway
+to the gateway uid for good, with no capabilities. It runs `serve` as the non-root control-plane
+uid, with the harness group as a supplementary group, keeping only SETUID and SETGID. For each
+harness, `serve` drops to the harness uid (groups cleared, all capabilities cleared) and only then
+starts srt. The engine reads the harness uid and gid from the optional `harness_user` setting.
+Without it, everything runs as one uid, as before. The token file and agentgateway's config are
+readable by the gateway uid and gid only; srt's `deny_read` stays as a second layer. Figure 9 and
+the [explainer](explainers/separate-uids.html) show it.
+
 **MCP proxy.** The harness reaches MCP servers only through this proxy. It receives secret
 references, adds the real credentials on the way out, and forwards the call. It is agentgateway
 as a separate process in the same container (not a sidecar container), run under a mandatory
@@ -167,8 +184,10 @@ container image is glibc-based) and whether the musl binary behaves the same the
 **Generator.** Turns the generic config into the files a specific harness needs, plus the engine
 config ([ADR-0004](adr/0004-generic-config-and-generator.md)). The config is a directory with a
 small root `workcell.yaml`: harness-neutral agents (the permission ceiling for now), a `harnesses`
-section with each harness's settings side by side, the selected `harness` and named secrets. Three
-optional sections cover the harness environment: `sessions_root`, `sandbox` (`kind` of `srt` or
+section with each harness's settings side by side, the selected `harness` and named secrets. Four
+optional sections cover the harness environment: `sessions_root`, `harness_user` (`uid` and `gid`,
+each 1 to 65535, both required; carried to `engine.json`; the engine drops each harness to this
+uid and gid, ADR-0022), `sandbox` (`kind` of `srt` or
 `none`, `command`, `weaker_nested`, `allowed_domains`, `deny_read`) and `model_proxy` (`url`, and an
 optional `gateway` with `provider`, `secret`, `upstream`, `auth` and `model`). Instruction files
 and skills will sit beside it later. One harness is selected per config, in the file or with
@@ -669,6 +688,18 @@ completes. Edge 5 reaches the in-container model proxy through one allow-listed 
    and nothing is deleted. A failed run keeps its directory so a retry can reattach. Removing
    abandoned ones is a later control-plane job.
 
+With separate uids (Figure 9, ADR-0022) the session directories stay owned by the control-plane
+uid, and the harness gets in through its group: run and agent directories are 0750, `home` and
+`tmp` are 2770, and the srt settings file is 0640 in a directory the harness cannot write. A forced
+stop of a harness and the clean-up of files it created go through the same drop to the harness uid,
+because `serve` cannot signal or delete across uids. The group and mode changes run on a handle
+opened without following symlinks, after a check through the handle that the entry has the
+expected type and the engine's uid as owner. A harness can write to its `home`, so it could
+otherwise swap an entry there for a symlink between the two changes. A symlink, a wrong type or a
+foreign owner is refused with a typed error and is not followed. After the forced kill the engine
+waits a bounded time; a harness that is still alive fails the step (`HarnessStuck`) and is left
+running.
+
 Never inside the sandbox: secret values, credentials files such as `.credentials.json`, and any
 user or global harness config. The credential-name list can miss a name, so the sandbox and the
 proxies remain the boundary ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). A harness can
@@ -719,7 +750,8 @@ listen on loopback only and its admin interface is off; they are not on the allo
    key-injecting port is not offered to the pod network.
 3. agentgateway reads the key from a mounted file named in its generated config. The file sits
    under `deny_read`, so the sandbox cannot read it. The config holds the path (or a variable
-   name), never the value.
+   name), never the value. With separate uids the file is also readable by the gateway uid and gid
+   only, so the harness uid cannot open it even without srt (Figure 9, ADR-0022).
 4. agentgateway drops the placeholder and adds the real credential, then forwards the call to the
    model API. With `model_proxy.gateway.auth: api-key` (the default) it is an `x-api-key` header.
    With `auth: subscription` it is `Authorization: Bearer <token>`, and a request transformation
@@ -749,7 +781,9 @@ through agentgateway, and the sandbox's lack of reach to ports 15020 and 15021. 
 non-default log levels, opencode with provider `anthropic`, a container with its own user namespace (userns-remap or
 rootless Docker), and arm64. Known gap: without `SESSION_KEY` in its environment, agentgateway
 writes `config.session.key` into its working directory. Setting `SESSION_KEY` and a read-only
-config directory belongs to whatever starts agentgateway (the control plane) and is not done.
+config directory belongs to whatever starts agentgateway and is not done in the product. The live
+bed does it by script. With separate uids, agentgateway's config is also readable by the gateway
+uid only (ADR-0022).
 
 Renders: "Model proxy" and Figure 6, edge 5
 ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted;
@@ -819,6 +853,66 @@ Renders: "Control plane" and "Workflow engine" in this document, and
 `crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md)).
 Non-normative: the text is authoritative.
 
+## Figure 9: three uids and the start step
+
+```mermaid
+flowchart LR
+    subgraph POD["One container, inside the pod user namespace"]
+        START["Start step: setpriv, uid 0, only SETUID and SETGID"]
+        subgraph GWU["Gateway uid, no capabilities"]
+            AGW["agentgateway"]
+            TOK["Token file and gateway config: gateway uid and gid only"]
+        end
+        subgraph CPU["Control-plane uid, keeps SETUID and SETGID"]
+            SERVE["workcell serve: control plane and engine"]
+            SESS["Session directories: owned by this uid, harness group may enter"]
+        end
+        subgraph HU["Harness uid, groups cleared, no capabilities"]
+            subgraph SBX["srt sandbox"]
+                HARN["Harness"]
+            end
+        end
+    end
+    START -->|"1. drop for good"| AGW
+    START -->|"2. run as non-root, harness group added"| SERVE
+    AGW -->|"3. reads"| TOK
+    SERVE -->|"4. per run: setpriv to the harness uid, then srt"| HARN
+    HARN -->|"5. works inside, group access"| SESS
+    HARN -.->|"6. cannot read, cannot switch uid"| TOK
+    SERVE -->|"7. forced stop and clean-up: same drop"| HARN
+```
+
+*Figure 9: the start step splits the container into three uids. agentgateway keeps the token
+behind the gateway uid, `serve` runs the harness through a drop to the harness uid, and the
+harness can neither read the token file nor switch uid.*
+
+1. The container starts as uid 0 inside the pod user namespace, with only SETUID and SETGID. The
+   start step uses `setpriv` to drop agentgateway to the gateway uid for good, with no
+   capabilities.
+2. It then runs `workcell serve` as the non-root control-plane uid, with the harness group as a
+   supplementary group. `serve` keeps SETUID and SETGID.
+3. agentgateway reads the token file and its config. Both are readable by the gateway uid and gid
+   only.
+4. For each harness, `serve` drops to the harness uid (groups cleared, all capabilities cleared)
+   and only then starts srt and the harness.
+5. The session directories stay owned by the control-plane uid. The harness enters through its
+   group (Figure 6).
+6. The harness uid cannot read the token file or the gateway config. srt's `deny_read` stays as a
+   second layer. With no capabilities, the harness cannot switch uid.
+7. A forced stop of a harness, and the removal of files it created, go through the same drop,
+   because `serve` cannot signal or delete across uids.
+
+Residual risk: `serve` holds SETUID and SETGID for its whole life, so a compromised `serve` could
+become the gateway uid. The harness cannot. In a plain Docker container with no user namespace,
+the start step is real host root with those two capabilities until it drops. A container run
+with its own user namespace is deferred. The AppArmor profile `workcell-srt` gains `setuid setgid`
+in its capability rule, and the pod needs the Pod Security `baseline` level instead of
+`restricted`.
+
+Renders: "Start step and uids" and "Security model in brief" in this document
+([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md), Proposed). Explainer:
+[separate-uids.html](explainers/separate-uids.html). Non-normative: the text is authoritative.
+
 ## Security model in brief
 
 - "Sandbox" means one srt (sandbox-runtime) instance and everything inside it: the harness, the
@@ -850,6 +944,19 @@ Non-normative: the text is authoritative.
   and generated config are readable and must never hold a secret. This is a recorded limit: one
   agent can read another agent's history. Writes are limited to the step's working directory and
   the session's own home and scratch directory.
+- The container runs three uids: gateway, control plane and harness
+  ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md), Proposed; Figure 9). The
+  token file and agentgateway's config are readable by the gateway uid and gid only, so srt is no
+  longer the only thing between the harness and the token. srt's `deny_read` is the second layer.
+  The harness uid has no capabilities and cannot switch uid. The split also protects `serve`'s
+  files (database, event log, state), its process (signals, ptrace, memory) and its environment
+  from a harness outside srt. It does not protect the REST API, which listens on loopback without
+  authentication (see below); inside srt the port is blocked. Residual: `serve` holds SETUID and
+  SETGID for its whole life, so a compromised `serve` could become the gateway uid. In a plain
+  Docker container with no user namespace the start step is real host root with those two
+  capabilities until it drops. The pod needs Pod Security `baseline`, not `restricted`, and the
+  `workcell-srt` AppArmor profile gains `setuid setgid`. Without `harness_user`, everything runs
+  as one uid.
 - Egress is an allowlist, enforced twice: by the sandbox runtime inside the sandbox, and by
   agentgateway at the container edge (ADR-0009). The harness's own HTTPS traffic leaves the pod
   only through the controlled egress to listed hosts.
@@ -931,6 +1038,16 @@ policy (ADR-0013).
   (unshare, clone, mount, umount2, pivot_root) to every process in the container. The profile is
   checked in under `spikes/sandbox-in-pod/seccomp/`. See "Seccomp narrowing" in
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md#seccomp-narrowing-measured-2026-12-19).
+- **Uid split gaps** ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md)).
+  `serve` keeps SETUID and SETGID for its whole life, so a compromised `serve` could become the
+  gateway uid. A container with its own user namespace (userns-remap or rootless Docker) is
+  deferred; in a plain Docker container the start step is real host root until it drops. One
+  harness uid and gid serve every run, so a harness process of one run, outside srt, can read and
+  write another run's `home` and `tmp`; a uid per run is a possible later step, not decided. A
+  harness can make its own next step fail by replacing an engine-placed entry in its `home` with
+  one it owns; the engine refuses it (`ForeignOwner`) and does not repair it. A harness that
+  cannot be stopped is reported (`HarnessStuck`) and left running. A harness-uid process outside
+  srt can call the unauthenticated REST API.
 - **Who holds the session key.** agentgateway needs a session key for MCP sessions. Which
   component generates and holds it, and where it is stored.
 - **Engine data flow.** The first engine slice stores expressions as opaque strings and rejects

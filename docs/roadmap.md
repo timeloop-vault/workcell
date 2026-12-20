@@ -5,6 +5,14 @@ the design is in [`architecture.md`](architecture.md).
 
 ## Done
 
+- ADR-0022, separate uids for agentgateway, `workcell serve` and the harness, written 2026-12-20
+  (Proposed). Built and verified live in the pod on 2026-12-20: agentgateway 1001, `workcell serve`
+  1002, the harness 1000. After a round of review fixes the bed was run again: one cycle in
+  claude mode and one in opencode mode, both with check 7 (items A to H) passing (one pod, one
+  machine, amd64). See the [live-e2e README](../scripts/live-e2e/README.md). The plain container
+  mode with the split was run twice the same day (check 7 failed on item E in the first run because
+  of a rule since corrected; the second run passed every check that runs in that mode); see
+  "Next".
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
 - ADR-0001 to ADR-0021 (see the [index](adr/README.md)). All are Accepted.
@@ -89,7 +97,23 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     `serve` must also own a fresh `SESSION_KEY` in agentgateway's environment only, and a
     read-only config dir. The live run did both by script.
   - Keep the agentgateway process and its token file out of the harness's reach by more than
-    srt: in the live run agentgateway, `serve` and the harness shared uid 1000.
+    srt. Built and verified in the pod: three uids in the one container (gateway, control plane,
+    harness), a `setpriv` start step, the AppArmor `setuid setgid` change and live check 7
+    ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md), Proposed). Opencode mode
+    with the split is done: run in the pod on 2026-12-20, seven checks pass. The plain container
+    mode with the split was run twice on 2026-12-20: the first run failed check 7 item E because of
+    an acceptance rule that has since been corrected, and the second run passes all checks that
+    run in that mode. Remaining: a container run with its own user namespace (deferred, below).
+    Also missing, not decided: a live observation of the `0 1000 1` acceptance of the corrected
+    rule. It is covered only by the rule's decision table, not seen in any live run.
+    Residual: `serve` keeps SETUID and SETGID for its whole life. Open: whether `serve` removes
+    the session directory of a run killed by stopping it (see the clean-up item below).
+    The split does not protect the REST API from a harness-uid process outside srt, because the
+    API has no authentication (see the first item of this list).
+  - A harness uid per run, so one run's harness cannot touch another run's `home` and `tmp`
+    (ADR-0022). Not decided.
+  - Repair or remove harness-owned entries that block a later step (the engine now refuses them
+    with `ForeignOwner` and does not repair them; ADR-0022). Not decided.
   - Restrict the pod's egress. In the live run agentgateway reached the API directly.
 - Open items from the engine slices:
   - Cancel API and `session/cancel`
@@ -103,7 +127,8 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     ([ADR-0015](adr/0015-acp-step-executor.md)).
   - A time limit for ACP `initialize` ([ADR-0017](adr/0017-harness-environment-contract.md)).
   - Clean-up of failed sessions' directories
-    ([ADR-0017](adr/0017-harness-environment-contract.md)).
+    ([ADR-0017](adr/0017-harness-environment-contract.md)). The uid split adds a case: a run
+    killed by stopping `serve` leaves its directory behind, and nothing was checked on restart.
   - opencode with `auth: subscription` is untested. opencode with provider `anthropic` also
     gets no model settings yet ([ADR-0021](adr/0021-openai-compatible-model-provider.md)).
   - Data flow between steps and the expression language
@@ -113,7 +138,9 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   and a Docker-only host in the plain-container run of the same day.)
 - Run the live checks with the container in its own user namespace (userns-remap or rootless
   Docker). The plain-container run of 2026-12-20 had none: uid 1000 in the container was uid 1000
-  on the host. Also untested there: a uid that maps to no host account.
+  on the host. Also untested there: a uid that maps to no host account. With the uid split
+  (ADR-0022) this matters more: without a user namespace the start step is real host root with
+  SETUID and SETGID until it drops. The pod, with `hostUsers: false`, does not have this problem.
 - Tighten the seccomp profile further: argument filters for the `clone` and `unshare` flags, or a
   traced allowlist. Do it once a harness does real tool use in the sandbox, because start-up
   tests alone cannot show what a harness needs. See
