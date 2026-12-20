@@ -7,6 +7,9 @@
   bind)
 - Amended: 2026-12-20 (ADR-0020, Accepted, generates the management block: admin off, stats and
   readiness on loopback; the rest of the baseline is still not generated)
+- Amended: 2026-12-20 (ADR-0023, Accepted: `serve` owns `SESSION_KEY`, the header allowlist is
+  generated, the egress port pin is generated but off by default; the MCP stdio wrapper is still
+  open)
 
 ## Context
 

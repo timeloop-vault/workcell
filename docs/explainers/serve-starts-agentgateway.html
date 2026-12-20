@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>serve starts and supervises agentgateway</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfaf7;
+    --fg: #1f2328;
+    --muted: #57606a;
+    --accent: #0b5fc4;
+    --accent-2: #b35900;
+    --surface: #ffffff;
+    --border: #c9ced6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c;
+      --fg: #e6e8eb;
+      --muted: #a3acb8;
+      --accent: #6cb0ff;
+      --accent-2: #ffb454;
+      --surface: #1d2229;
+      --border: #3a424d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 2rem 1rem 4rem;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 1.125rem;
+    line-height: 1.6;
+    text-align: left;
+  }
+  main { max-width: 64rem; margin: 0 auto; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; }
+  h2 { font-size: 1.4rem; margin: 2.5rem 0 1rem; }
+  .lede { color: var(--muted); margin: 0 0 1rem; }
+  .scene {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+    align-items: start;
+  }
+  @media (min-width: 52rem) {
+    .scene { grid-template-columns: 3fr 2fr; }
+  }
+  figure {
+    margin: 0;
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+  }
+  figure svg { width: 100%; height: auto; display: block; color: var(--fg); }
+  figcaption { margin-top: .75rem; font-weight: 600; }
+  .source { margin: .5rem 0 0; font-size: .9rem; color: var(--muted); }
+  .risk { border-left: 4px solid var(--accent-2); padding-left: 1rem; }
+  ol.steps { margin: 0; padding-left: 1.5rem; }
+  ol.steps li { margin-bottom: .9rem; padding-left: .25rem; }
+  ol.steps li::marker { color: var(--accent); font-weight: 700; }
+
+  /* Box, badge and arrow styling: variables and currentColor only. */
+  .box { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
+  .stop { fill: var(--surface); stroke: var(--accent-2); stroke-width: 2.5; }
+  .badge { fill: var(--accent); }
+  .badge-n { fill: var(--bg); font: 700 16px system-ui, sans-serif; text-anchor: middle; }
+  .label { fill: currentColor; font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+  .small { fill: currentColor; font: 400 13px system-ui, sans-serif; text-anchor: middle; }
+  .arrow { stroke: var(--accent); color: var(--accent); stroke-width: 3; fill: none; }
+  .arrow-x { stroke: var(--accent-2); color: var(--accent-2); stroke-width: 3; fill: none; }
+
+  /* Optional animation. The static state is the complete picture. */
+  @media (prefers-reduced-motion: no-preference) {
+    .arrow, .arrow-x { animation: fade-in .8s ease-out both; }
+    .a2 { animation-delay: .4s; }
+    .a3 { animation-delay: .8s; }
+  }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>serve starts and supervises agentgateway</h1>
+  <p class="lede">The control plane starts the model proxy before it takes any work, and it stops
+  when the proxy dies. It never leaves a run talking to a proxy that is gone.</p>
+
+  <h2>How it starts</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 560 435" role="img" aria-label="serve installs signal handlers, checks the proxy hostname, refuses to start if the readiness port already answers, launches agentgateway with a uid drop and a fresh session key, waits for readiness, and only then accepts runs; a bad hostname, a busy readiness port or a gateway that is not ready stops the start.">
+          <defs>
+            <marker id="head1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <rect class="box" x="30" y="20" width="300" height="60" rx="12"/>
+          <text class="label" x="180" y="46">Check the proxy hostname</text>
+          <text class="small" x="180" y="65">every address must be 127.0.0.1, 10 s</text>
+          <rect class="box" x="30" y="105" width="300" height="60" rx="12"/>
+          <text class="label" x="180" y="131">Is the readiness port in use?</text>
+          <text class="small" x="180" y="150">127.0.0.1:15021 must not answer yet</text>
+          <rect class="box" x="30" y="190" width="300" height="60" rx="12"/>
+          <text class="label" x="180" y="216">Launch agentgateway</text>
+          <text class="small" x="180" y="235">drop to the gateway uid, only SESSION_KEY</text>
+          <rect class="box" x="30" y="275" width="300" height="60" rx="12"/>
+          <text class="label" x="180" y="301">Wait for readiness</text>
+          <text class="small" x="180" y="320">127.0.0.1:15021, up to 30 s</text>
+          <rect class="box" x="30" y="360" width="300" height="60" rx="12"/>
+          <text class="label" x="180" y="386">Listen</text>
+          <text class="small" x="180" y="405">resume runs, bind the API, accept runs</text>
+          <rect class="stop" x="370" y="20" width="170" height="60" rx="12"/>
+          <text class="label" x="455" y="46">Refuse to start</text>
+          <text class="small" x="455" y="65">fail closed</text>
+          <rect class="stop" x="370" y="105" width="170" height="60" rx="12"/>
+          <text class="label" x="455" y="131">Refuse to start</text>
+          <text class="small" x="455" y="150">something already listens</text>
+          <rect class="stop" x="370" y="275" width="170" height="60" rx="12"/>
+          <text class="label" x="455" y="301">Stop the gateway</text>
+          <text class="small" x="455" y="320">exit with an error</text>
+          <line class="arrow a1" x1="180" y1="82" x2="180" y2="102" marker-end="url(#head1)"/>
+          <line class="arrow a2" x1="180" y1="167" x2="180" y2="187" marker-end="url(#head1)"/>
+          <line class="arrow a3" x1="180" y1="252" x2="180" y2="272" marker-end="url(#head1)"/>
+          <line class="arrow a1" x1="180" y1="337" x2="180" y2="357" marker-end="url(#head1)"/>
+          <line class="arrow-x" x1="332" y1="50" x2="366" y2="50" marker-end="url(#head1)"/>
+          <line class="arrow-x" x1="332" y1="135" x2="366" y2="135" marker-end="url(#head1)"/>
+          <line class="arrow-x" x1="332" y1="305" x2="366" y2="305" marker-end="url(#head1)"/>
+          <circle class="badge" cx="30" cy="20" r="15"/><text class="badge-n" x="30" y="26">1</text>
+          <circle class="badge" cx="30" cy="105" r="15"/><text class="badge-n" x="30" y="111">2</text>
+          <circle class="badge" cx="30" cy="190" r="15"/><text class="badge-n" x="30" y="196">3</text>
+          <circle class="badge" cx="30" cy="275" r="15"/><text class="badge-n" x="30" y="281">4</text>
+          <circle class="badge" cx="30" cy="360" r="15"/><text class="badge-n" x="30" y="366">5</text>
+        </svg>
+        <figcaption>Figure 1: five steps in a fixed order. Signal handlers are installed before step 1. Nothing listens until the gateway is ready.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0023, Decision points 1 to 4. Non-normative: the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li><code>serve</code> installs its signal handlers first. A SIGINT or SIGTERM during steps 1
+      to 4 stops the gateway, if it is started, and exits 0. Then it resolves the proxy hostname,
+      with a 10 s limit. If any address is not IPv4 127.0.0.1, it refuses to start. A wrong mapping
+      would send the harness's proxy traffic off the box.</li>
+      <li>It refuses to start if <code>127.0.0.1:15021</code> already answers. Something, usually a
+      leftover gateway, already listens there, and it must not be taken for the new one.</li>
+      <li>It launches agentgateway behind one <code>setpriv</code> drop to the gateway uid, with
+      groups and capabilities cleared, in its own process group. Its environment is cleared and
+      holds one variable: a fresh <code>SESSION_KEY</code> of 32 random bytes. The key is never in
+      serve's environment, on disk or in a log. The deployment has already staged the config
+      read-only; <code>serve</code> passes only its path.</li>
+      <li>It waits up to 30 s for the readiness endpoint. A gateway that exits, or is not ready in
+      time, stops the start.</li>
+      <li>Only now does it resume interrupted runs, bind the REST API and accept runs.</li>
+    </ol>
+  </section>
+
+  <h2>If the gateway dies</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 560 330" role="img" aria-label="When agentgateway exits while serve runs, serve logs it, shuts down gracefully and exits 1; the interrupted runs resume at the next start.">
+          <defs>
+            <marker id="head2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <rect class="stop" x="30" y="20" width="500" height="55" rx="12"/>
+          <text class="label" x="280" y="44">agentgateway exits while serve is running</text>
+          <text class="small" x="280" y="63">a crash, or a kill from outside</text>
+
+          <rect class="box" x="30" y="100" width="500" height="55" rx="12"/>
+          <text class="label" x="280" y="124">serve logs it and shuts down gracefully</text>
+          <text class="small" x="280" y="143">no restart of the gateway</text>
+
+          <rect class="box" x="30" y="180" width="500" height="55" rx="12"/>
+          <text class="label" x="280" y="204">serve exits with status 1</text>
+          <text class="small" x="280" y="223">running steps lose their model proxy, runs show as interrupted</text>
+
+          <rect class="box" x="30" y="260" width="500" height="55" rx="12"/>
+          <text class="label" x="280" y="284">At the next start, interrupted runs resume</text>
+          <text class="small" x="280" y="303">after the gateway is ready again</text>
+
+          <line class="arrow a1" x1="280" y1="77" x2="280" y2="97" marker-end="url(#head2)"/>
+          <line class="arrow a2" x1="280" y1="157" x2="280" y2="177" marker-end="url(#head2)"/>
+          <line class="arrow a3" x1="280" y1="237" x2="280" y2="257" marker-end="url(#head2)"/>
+          <circle class="badge" cx="30" cy="20" r="15"/><text class="badge-n" x="30" y="26">1</text>
+          <circle class="badge" cx="30" cy="100" r="15"/><text class="badge-n" x="30" y="106">2</text>
+          <circle class="badge" cx="30" cy="180" r="15"/><text class="badge-n" x="30" y="186">3</text>
+          <circle class="badge" cx="30" cy="260" r="15"/><text class="badge-n" x="30" y="266">4</text>
+        </svg>
+        <figcaption>Figure 2: fail fast. A dead gateway ends serve, and the next start picks the runs up.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0023, Decision point 6. Non-normative: the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li><code>serve</code> watches the gateway process while it serves. If the gateway exits, that
+      is a failure of the whole unit.</li>
+      <li><code>serve</code> logs it and shuts down gracefully, the same way as for a signal. It
+      does not restart the gateway.</li>
+      <li>It exits with status 1. Every running step has already lost its model proxy, so every
+      running run is recorded as interrupted.</li>
+      <li>At the next start the normal order of Figure 1 applies, and the interrupted runs are
+      resumed after the gateway is ready.</li>
+    </ol>
+  </section>
+
+  <h2>How it stops</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 560 290" role="img" aria-label="On SIGTERM serve stops the API, then the harnesses, and only then the gateway, which gets TERM and then KILL after five seconds.">
+          <defs>
+            <marker id="head3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <rect class="box" x="30" y="20" width="500" height="55" rx="12"/>
+          <text class="label" x="280" y="44">SIGTERM: the REST API stops</text>
+          <text class="small" x="280" y="63">no new runs are accepted</text>
+
+          <rect class="box" x="30" y="105" width="500" height="55" rx="12"/>
+          <text class="label" x="280" y="129">The harnesses are stopped</text>
+          <text class="small" x="280" y="148">steps end while the model proxy is still there</text>
+
+          <rect class="stop" x="30" y="190" width="500" height="75" rx="12"/>
+          <text class="label" x="280" y="214">Last: the gateway gets TERM</text>
+          <text class="small" x="280" y="233">through the drop to its uid; after 5 s, KILL</text>
+          <text class="small" x="280" y="251">idle, it exited in 6 to 27 ms when measured</text>
+
+          <line class="arrow a1" x1="280" y1="77" x2="280" y2="102" marker-end="url(#head3)"/>
+          <line class="arrow a2" x1="280" y1="162" x2="280" y2="187" marker-end="url(#head3)"/>
+          <circle class="badge" cx="30" cy="20" r="15"/><text class="badge-n" x="30" y="26">1</text>
+          <circle class="badge" cx="30" cy="105" r="15"/><text class="badge-n" x="30" y="111">2</text>
+          <circle class="badge" cx="30" cy="190" r="15"/><text class="badge-n" x="30" y="196">3</text>
+        </svg>
+        <figcaption>Figure 3: the gateway is the last thing to stop.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0023, Decision point 7. Non-normative: the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li>On SIGTERM the REST API stops first, so no new run starts.</li>
+      <li>The harnesses are stopped next. The model proxy is still up, so a step is never cut off
+      from it while it shuts down.</li>
+      <li>Last, the gateway gets TERM, sent through the drop to its uid, because <code>serve</code>
+      is a different uid. If it is still alive after 5 s, it gets KILL.</li>
+    </ol>
+  </section>
+
+  <h2>What this does not cover</h2>
+  <p class="risk">Because <code>serve</code> holds the gateway as a child, a SIGKILL of
+  <code>serve</code> leaves the gateway running. This was measured in the pod: the parent-death
+  signal is lost across the uid change, with the signal set on the drop and with a second
+  <code>setpriv</code> after it. The gateway keeps ports 4000 and 15021, so the next start refuses
+  at step 2 until it is stopped. The project owner accepted this. In a deployment
+  <code>serve</code> should be the container's main process, so its death ends the container. A
+  gateway crash takes every running run down to interrupted, and there is one gateway per
+  <code>serve</code>. The generated header allowlist can break a client that needs a header off
+  the list. The egress listener is generated only when asked for, because agentgateway 1.8.1
+  cannot bind it to loopback. ADR-0023 is Accepted.</p>
+  <p class="source">Source. Renders ADR-0023, Decision points 8, 9 and 10, and Consequences. Non-normative: the text is authoritative.</p>
+</main>
+</body>
+</html>

@@ -5,6 +5,9 @@ the design is in [`architecture.md`](architecture.md).
 
 ## Done
 
+- ADR-0023, `serve` starts and supervises agentgateway and the generator emits the hardening
+  baseline, accepted 2026-12-21. Built and verified live in pod mode, both harness modes; see
+  "Now" and "Next".
 - ADR-0022, separate uids for agentgateway, `workcell serve` and the harness, accepted 2026-12-20.
   Built and verified live in the pod on 2026-12-20: agentgateway 1001, `workcell serve`
   1002, the harness 1000. After a round of review fixes the bed was run again: one cycle in
@@ -15,7 +18,7 @@ the design is in [`architecture.md`](architecture.md).
   "Next".
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
-- ADR-0001 to ADR-0022 (see the [index](adr/README.md)). All are Accepted.
+- ADR-0001 to ADR-0023 (see the [index](adr/README.md)). All are Accepted.
 - Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -76,8 +79,11 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   an API key as `x-api-key`, or a subscription token as `Authorization: Bearer` with the OAuth
   beta header ensured. Stats and readiness are bound to loopback and admin is off. Measured with
   a stub and fake credentials, then live with a real token on 2026-12-20. The rest of ADR-0009's
-  baseline (header allowlist, egress port pin, `SESSION_KEY`, MCP stdio wrapper) is not generated
-  yet. The live run set `SESSION_KEY` and a read-only config dir by script only.
+  baseline is built and verified live in pod mode, both harness modes
+  ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted): the header
+  allowlist is always generated, the egress port pin is generated but off by default (it needs the
+  edge-egress network policy first), and `serve` owns `SESSION_KEY`. The MCP stdio wrapper
+  (`clear_env`) is still not done.
 - agentgateway config generation, and a consumer for the named secrets in the generator
   ([ADR-0016](adr/0016-workcell-config-and-generator.md)). The model path is covered by ADR-0018.
   The MCP proxy and the egress are not.
@@ -93,9 +99,20 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
 
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - Authentication for the REST API, before it may listen beyond loopback.
-  - Start agentgateway from `serve`, and check that the proxy hostname resolves to `127.0.0.1`.
-    `serve` must also own a fresh `SESSION_KEY` in agentgateway's environment only, and a
-    read-only config dir. The live run did both by script.
+  - Built, verified live in pod mode, both harness modes: `serve` starts and supervises
+    agentgateway, checks that the proxy hostname resolves only to `127.0.0.1`, refuses to start
+    if the readiness port already answers, owns a fresh `SESSION_KEY` in the gateway's
+    environment only, and fails fast if the gateway dies
+    ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). The deployment
+    stages the config read-only.
+  - Accepted and recorded, not open: a SIGKILL of `serve` leaves the gateway running, because
+    the parent-death signal is lost across the uid change (measured live, ADR-0023 point 10).
+    The next start refuses because the readiness port answers. In a deployment `serve` should be
+    the container's main process.
+  - The MCP stdio wrapper (`clear_env`) from ADR-0009's baseline is still open.
+  - The OpenAI-compatible header allowlist variant is covered by the real-binary header test
+    (it passed on Linux against agentgateway 1.8.1) but not by a live run with a real
+    OpenAI-compatible client.
   - Keep the agentgateway process and its token file out of the harness's reach by more than
     srt. Built and verified in the pod: three uids in the one container (gateway, control plane,
     harness), a `setpriv` start step, the AppArmor `setuid setgid` change and live check 7
@@ -114,7 +131,9 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     (ADR-0022). Not decided.
   - Repair or remove harness-owned entries that block a later step (the engine now refuses them
     with `ForeignOwner` and does not repair them; ADR-0022). Not decided.
-  - Restrict the pod's egress. In the live run agentgateway reached the API directly.
+  - Restrict the pod's egress (edge-egress). In the live run agentgateway reached the API
+    directly. This work also enables the generated egress listener (ADR-0023), together with a
+    network policy, because the listener cannot bind to loopback in agentgateway 1.8.1.
 - Open items from the engine slices:
   - Cancel API and `session/cancel`
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
@@ -161,9 +180,10 @@ One path through the whole design. It must show:
 
 Built so far: the REST start, the SQLite step state, the engine, the executor, srt launch and the
 model proxy path. The live run of 2026-12-20 showed the whole path once, with a real harness and
-a real model upstream, and agentgateway started by a script beside `serve`. Still missing for the
-prototype: `serve` starting agentgateway itself, the pod's egress restricted, and a way to
-approve or cancel a step.
+a real model upstream, and agentgateway started by a script beside `serve`. `serve` now starts
+agentgateway itself (built, verified live in the pod; ADR-0023). Still missing for the prototype: the
+pod's egress restricted (edge-egress enables the generated egress listener with a network policy),
+and a way to approve or cancel a step.
 
 ## Later, unscheduled
 

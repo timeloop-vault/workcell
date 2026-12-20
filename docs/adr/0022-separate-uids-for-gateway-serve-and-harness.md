@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-20
+- Amended: 2026-12-21 (ADR-0023, Accepted: `serve` launches agentgateway through the
+  `setpriv` drop, replacing the start step's own launch of it)
 
 ## Context
 

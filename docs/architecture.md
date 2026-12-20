@@ -131,14 +131,35 @@ they are deployment settings. Before this, all three shared uid 1000, and only s
 namespaces) kept the token file, agentgateway's config and its `SESSION_KEY` from the harness. The
 container now starts as uid 0 inside the pod's user namespace (`hostUsers: false`, so root in the
 pod is an unprivileged uid on the node), with capabilities drop ALL, add SETUID and SETGID, and
-`allowPrivilegeEscalation: false`. A start step uses util-linux `setpriv`. It drops agentgateway
-to the gateway uid for good, with no capabilities. It runs `serve` as the non-root control-plane
-uid, with the harness group as a supplementary group, keeping only SETUID and SETGID. For each
-harness, `serve` drops to the harness uid (groups cleared, all capabilities cleared) and only then
-starts srt. The engine reads the harness uid and gid from the optional `harness_user` setting.
+`allowPrivilegeEscalation: false`. A start step uses util-linux `setpriv`. It runs `serve` as the
+non-root control-plane uid, with the harness group as a supplementary group, keeping only SETUID
+and SETGID. `serve` starts agentgateway through a drop to the gateway uid, with no capabilities
+(see "Gateway start and supervision" below). For each harness, `serve` drops to the harness uid
+(groups cleared, all capabilities cleared) and only then starts srt. The engine reads the harness
+uid and gid from the optional `harness_user` setting.
 Without it, everything runs as one uid, as before. The token file and agentgateway's config are
 readable by the gateway uid and gid only; srt's `deny_read` stays as a second layer. Figure 9 and
 the [explainer](explainers/separate-uids.html) show it.
+
+**Gateway start and supervision.** When `engine.json` has a `gateway` block (generated from
+`model_proxy.gateway.launch`: `command`, `config`, `user`), `workcell serve` starts and watches
+agentgateway ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). Without
+the block, `serve` is unchanged. The order is fixed. `serve` installs its signal handlers first,
+before anything else. Then it resolves the proxy hostname (10 s limit) and refuses to start unless
+every address is IPv4 127.0.0.1 (fail closed). Then it refuses to start if `127.0.0.1:15021` already
+answers, so a leftover gateway is never taken for the new one. Then it launches the gateway behind a
+`setpriv` drop to the gateway uid, with a cleared environment that holds only a fresh `SESSION_KEY`
+(32 random bytes as 64 hex characters, never on disk or in a log), and waits up to 30 s for
+`127.0.0.1:15021/healthz/ready`. Only then does it resume interrupted runs, bind the REST API and
+accept runs. The deployment stages the generated config read-only, owned by the gateway uid; `serve`
+passes only its path and never reads it. If the gateway exits while `serve` runs, `serve` logs it,
+shuts down gracefully and exits 1 (fail fast); a gateway death during a signal-initiated shutdown
+leaves the exit at 0. Interrupted runs resume at the next start. A signal during the start (host
+check, readiness wait, resume) stops the gateway and exits 0. On SIGTERM the API stops, the
+harnesses are stopped, and only then the gateway gets TERM, then KILL after 5 s. The generator also
+always emits a header allowlist on the model route, and, only when `model_proxy.gateway.egress` is
+set, a CONNECT egress listener pinned to port 443. Figure 10 and the
+[explainer](explainers/serve-starts-agentgateway.html) show the lifecycle.
 
 **MCP proxy.** The harness reaches MCP servers only through this proxy. It receives secret
 references, adds the real credentials on the way out, and forwards the call. It is agentgateway
@@ -211,9 +232,12 @@ file path or variable name, never a value; `model_proxy.gateway.auth` picks `api
 `subscription`), adds the literal `127.0.0.1:<port>` to Claude Code's allowed domains, and adds a
 file-source secret path to `deny_read`
 ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted;
-[ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Accepted). The MCP
-and egress proxy config is not generated yet, so the rest of ADR-0009's hardening baseline (header
-allowlist, egress port pin, `SESSION_KEY`, MCP stdio wrapper) is not generated either. The
+[ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Accepted). The
+same file always carries the header allowlist on the model route. With
+`model_proxy.gateway.egress` (`port`, `hosts`) it also carries a CONNECT egress listener pinned to
+port 443. A `launch` block (`command`, `config`, `user`) goes to `engine.json` for `serve`
+([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). The MCP proxy config
+and the MCP stdio wrapper are not generated yet, so ADR-0009's baseline is still not complete. The
 `workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand runs it.
 Crate: [`crates/workcell-config`](../crates/workcell-config), which
 depends on `workcell-engine` for the shared types.
@@ -249,6 +273,7 @@ flowchart LR
     MODP -->|"7. real credential injected: x-api-key or Authorization: Bearer"| UP
     HARN -->|"8. HTTPS via CONNECT, through srt's proxy"| EGR
     EGR -->|"9. allowlisted hosts, port 443"| UP
+    CP -.->|"10. starts and supervises, fail fast (ADR-0023)"| AGW
 ```
 
 *Figure 1: a request enters the control plane, the engine drives a sandboxed harness, and the
@@ -281,7 +306,12 @@ through the allowlisting egress.*
 9. The egress lets the connection through only if the host is on the allowlist, on port 443, and
    only as HTTPS CONNECT. It holds no secret. agentgateway runs under a hardening baseline
    ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). The upstreams
-   (model APIs, MCP servers) are outside the pod.
+   (model APIs, MCP servers) are outside the pod. The egress listener is generated only when
+   `model_proxy.gateway.egress` is set. It is off by default, because agentgateway 1.8.1 cannot
+   bind it to loopback (ADR-0023).
+10. The control plane (`workcell serve`) starts agentgateway before it accepts runs, watches it,
+    and shuts down if it dies (dashed: lifecycle, not a call path; Figure 10,
+    [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted).
 
 The harness's only routes out are the ACP link to the engine, the two proxies, and HTTPS through
 srt's proxy to the edge egress allowlist. No route carries a secret value.
@@ -301,7 +331,7 @@ flowchart LR
     CCS["claude-code/.claude/settings.json: reference copy"]
     OCJ["opencode/opencode.json: reference copy"]
     PXY["agentgateway/config.yaml: only with model_proxy gateway, key by reference"]
-    MPX["Other proxy config (MCP, egress): later, not built"]
+    MPX["MCP proxy config: later, not built. Egress listener: only with gateway egress set"]
     ENG["Workflow engine"]
     SESS["Session home: .claude/settings.json, written by the engine"]
     OC["opencode child process"]
@@ -349,7 +379,9 @@ harness files in the tree are reference copies.*
    key as a reference (a file path, or a variable name for an `env` source), never a value. This is
    the first consumer of the named secrets
    ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted).
-7. Config for the MCP proxy and the egress is a later slice and is not built.
+7. Config for the MCP proxy is a later slice and is not built. The egress listener is written
+   only when `model_proxy.gateway.egress` is set (off by default; ADR-0023). The model route
+   always carries the header allowlist.
 8. The engine can load `engine.json` as its agent table, and `workcell serve` does so
    ([ADR-0019](adr/0019-control-plane-rest-api.md)). At load, it refuses an opencode agent whose
    `OPENCODE_CONFIG_CONTENT` is missing or does not parse as a JSON object.
@@ -763,8 +795,13 @@ Management endpoints (the `MGMT` node, not on the call path): the generated file
 `adminAddr: "off"`, `readinessAddr: 127.0.0.1:15021` and `statsAddr: 127.0.0.1:15020`. The ports
 are fixed, and a `model_proxy.url` on 15020 or 15021 is refused at config load. Readiness answers
 at `/healthz/ready`. Without this block, admin listens on loopback and the other two on all
-interfaces. This covers only the management part of ADR-0009's baseline. The header allowlist,
-egress port pin, `SESSION_KEY` and MCP stdio wrapper are not generated yet.
+interfaces. ADR-0023 adds the header allowlist, always generated on the model route as
+`llm.policies.transformations.conditional`: enumerated entries that `replace` exactly the present
+headers and keep only `content-type`, `anthropic-version`, `accept`, `user-agent` and
+`anthropic-beta` (the OpenAI-compatible variant keeps `content-type`, `accept` and `user-agent`).
+`cookie`, the client's credentials and `x-stainless-*` are dropped; the injected credential still
+reaches the upstream. `serve` now owns `SESSION_KEY`. The egress port pin is generated only with
+`model_proxy.gateway.egress`. The MCP stdio wrapper is not generated yet.
 
 The sandbox boundary encloses only the harness. The AppArmor and seccomp profiles are unchanged
 ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md)). Measured with a stub upstream and a fake
@@ -779,11 +816,11 @@ subscription token and real Claude Code, once in a pod and once in a plain Docke
 [bed](../scripts/live-e2e/README.md)). They covered a real upstream, a real subscription token
 through agentgateway, and the sandbox's lack of reach to ports 15020 and 15021. Still untested:
 non-default log levels, opencode with provider `anthropic`, a container with its own user namespace (userns-remap or
-rootless Docker), and arm64. Known gap: without `SESSION_KEY` in its environment, agentgateway
-writes `config.session.key` into its working directory. Setting `SESSION_KEY` and a read-only
-config directory belongs to whatever starts agentgateway and is not done in the product. The live
-bed does it by script. With separate uids, agentgateway's config is also readable by the gateway
-uid only (ADR-0022).
+rootless Docker), and arm64. Without `SESSION_KEY` in its environment and with a writable config,
+agentgateway rewrites its config file to add `config.session.key`. `serve` now sets a fresh
+`SESSION_KEY` in the gateway's environment only, and the deployment stages the config read-only
+(ADR-0023). In the live bed `serve` now does both (verified live in pod mode, ADR-0023). With
+separate uids, agentgateway's config is also readable by the gateway uid only (ADR-0022).
 
 Renders: "Model proxy" and Figure 6, edge 5
 ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted;
@@ -807,6 +844,7 @@ flowchart LR
     end
     MODP["Model proxy: one loopback port"]
     PROV["Model provider"]
+    CPS -.->|"0. starts and watches, before accepting runs"| MODP
     CALL -->|"1. POST /v1/runs"| API
     API -->|"2. start run id"| REG
     REG -->|"3. spawn run"| ENG
@@ -837,8 +875,10 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
 7. The harness sends model calls through srt's proxy to the one allow-listed loopback port
    (Figure 7).
 8. The model proxy adds the real key and forwards the call to the provider
-   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). `serve` does not start
-   the model proxy yet. It must already be running, and nothing in `serve` checks it.
+   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). With a `gateway` block
+   in `engine.json`, `serve` started the model proxy before it accepted this run and stops it
+   last ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted; Figure 10).
+   Without the block, the proxy must already be running and `serve` does not check it.
 9. The caller sends `GET /v1/runs/{run_id}` (dashed: the read path). `GET /v1/runs` lists every
    known run the same way.
 10. The API asks the registry for the status.
@@ -873,8 +913,8 @@ flowchart LR
             end
         end
     end
-    START -->|"1. drop for good"| AGW
-    START -->|"2. run as non-root, harness group added"| SERVE
+    START -->|"1. run as non-root, harness group added"| SERVE
+    SERVE -->|"2. launch and stop through a drop to the gateway uid (ADR-0023)"| AGW
     AGW -->|"3. reads"| TOK
     SERVE -->|"4. per run: setpriv to the harness uid, then srt"| HARN
     HARN -->|"5. works inside, group access"| SESS
@@ -887,10 +927,12 @@ behind the gateway uid, `serve` runs the harness through a drop to the harness u
 harness can neither read the token file nor switch uid.*
 
 1. The container starts as uid 0 inside the pod user namespace, with only SETUID and SETGID. The
-   start step uses `setpriv` to drop agentgateway to the gateway uid for good, with no
-   capabilities.
-2. It then runs `workcell serve` as the non-root control-plane uid, with the harness group as a
-   supplementary group. `serve` keeps SETUID and SETGID.
+   start step uses `setpriv` to run `workcell serve` as the non-root control-plane uid, with the
+   harness group as a supplementary group. `serve` keeps SETUID and SETGID.
+2. `serve` starts agentgateway through a `setpriv` drop to the gateway uid, with no capabilities
+   and a cleared environment, and stops it through the same drop. Before ADR-0023 the start step
+   dropped agentgateway itself. This is ADR-0022's residual (`serve` can become the gateway uid),
+   now used on purpose.
 3. agentgateway reads the token file and its config. Both are readable by the gateway uid and gid
    only.
 4. For each harness, `serve` drops to the harness uid (groups cleared, all capabilities cleared)
@@ -912,6 +954,67 @@ in its capability rule, and the pod needs the Pod Security `baseline` level inst
 Renders: "Start step and uids" and "Security model in brief" in this document
 ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md)). Explainer:
 [separate-uids.html](explainers/separate-uids.html). Non-normative: the text is authoritative.
+
+## Figure 10: serve starts and supervises agentgateway
+
+```mermaid
+flowchart TD
+    A["serve starts: signal handlers first; engine.json has a gateway block"]
+    B["1. Resolve the proxy hostname, 10 s"]
+    X1["Refuse to start"]
+    P["2. Is 127.0.0.1:15021 already answering?"]
+    X3["Refuse to start: something already listens"]
+    C["3. Launch agentgateway: setpriv drop, SESSION_KEY only"]
+    D["4. Wait for 127.0.0.1:15021/healthz/ready, 30 s"]
+    X2["Stop the gateway, exit with an error"]
+    E["5. Resume interrupted runs, bind the REST API, accept runs"]
+    F["6. Gateway exits while serving"]
+    G["7. serve shuts down gracefully, exit 1"]
+    H["8. SIGTERM: stop API, stop harnesses, then TERM the gateway, KILL after 5 s"]
+    A --> B
+    B -->|"any address is not 127.0.0.1"| X1
+    B -->|"all addresses are 127.0.0.1"| P
+    P -->|"yes"| X3
+    P -->|"no"| C
+    C --> D
+    D -->|"not ready in time, or exited"| X2
+    D -->|"ready"| E
+    E -.-> F
+    F --> G
+    E -.-> H
+```
+
+*Figure 10: `serve` checks the hostname and the readiness port, starts the gateway, waits for
+readiness and only then accepts runs. If the gateway dies, `serve` exits; on SIGTERM the gateway is
+stopped last.*
+
+   Signal handlers are installed before step 1. A SIGINT or SIGTERM during steps 1 to 5 stops the
+   gateway (if started) and exits 0.
+
+1. `serve` resolves the proxy hostname (10 s limit) and refuses to start unless every address is
+   IPv4 127.0.0.1.
+2. It refuses to start if `127.0.0.1:15021` already answers. A leftover gateway holds that port.
+3. It launches agentgateway behind a single `setpriv` drop to the gateway uid, in its own process
+   group, with a cleared environment that holds only a fresh `SESSION_KEY`. Its output goes into
+   serve's log with the prefix `agentgateway: ` (lines capped at 64 KiB).
+4. It waits up to 30 s for the readiness endpoint. A gateway that exits or is not ready in time
+   stops the start.
+5. Only then does it resume interrupted runs, bind the REST API and accept runs.
+6. If the gateway exits while `serve` runs, `serve` logs it. There is no restart.
+7. `serve` shuts down gracefully and exits 1. Interrupted runs resume at the next start. If the
+   gateway dies during a shutdown that a signal started, the exit stays 0.
+8. On SIGTERM, `serve` stops the API, then the harnesses, then sends TERM to the gateway and KILL
+   after 5 s. The gateway goes last so steps never lose the model proxy while they shut down.
+
+Accepted residual (measured live, ADR-0023 point 10): a SIGKILL of `serve` leaves the gateway
+running, because the parent-death signal is lost across the uid change. It keeps ports 4000 and
+15021, so the next start refuses at step 2. In a deployment `serve` should be the container's main
+process, so its death ends the container.
+
+Renders: "Gateway start and supervision" in this document
+([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). Explainer:
+[serve-starts-agentgateway.html](explainers/serve-starts-agentgateway.html). Non-normative: the
+text is authoritative.
 
 ## Security model in brief
 
@@ -1027,8 +1130,9 @@ policy (ADR-0013).
   config. A live run on 2026-12-20 then used a real upstream (ADR-0018, "Live run 2026-12-20").
   opencode 2.6.6 ran through it with an OpenAI-compatible server on the same day. Still open:
   opencode with provider `anthropic`, and arm64. The generated file now binds stats and
-  readiness to loopback and turns admin off (ADR-0020). The rest of ADR-0009's baseline
-  is not generated yet.
+  readiness to loopback and turns admin off (ADR-0020). ADR-0023 (Accepted) adds the header
+  allowlist, `SESSION_KEY` owned by `serve` and an opt-in egress port pin; the MCP stdio wrapper
+  is not done.
 - **srt in the loop.** ADR-0012 tested srt start-up. The live run happened: real Claude Code under
   real srt asked the engine before a tool call, with the engine-placed settings (ADR-0017, "Live
   run"). A real model round trip against a real upstream was done on 2026-12-20 (ADR-0017, "Live
@@ -1048,8 +1152,9 @@ policy (ADR-0013).
   one it owns; the engine refuses it (`ForeignOwner`) and does not repair it. A harness that
   cannot be stopped is reported (`HarnessStuck`) and left running. A harness-uid process outside
   srt can call the unauthenticated REST API.
-- **Who holds the session key.** agentgateway needs a session key for MCP sessions. Which
-  component generates and holds it, and where it is stored.
+- **Who holds the session key.** Answered by
+  [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md) (Accepted): `serve` generates a
+  fresh key per gateway start and holds it only in the gateway's environment.
 - **Engine data flow.** The first engine slice stores expressions as opaque strings and rejects
   `input`, `output` and `export`. How data moves between steps, and the expression language, are
   open ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
@@ -1061,10 +1166,11 @@ policy (ADR-0013).
   limit for ACP `initialize`, and removing the session directories of failed runs that are never
   retried.
 - **Control plane gaps** ([ADR-0019](adr/0019-control-plane-rest-api.md)). Authentication for the
-  REST API; today it is loopback-only by default. Cancel of a run. Who starts agentgateway, and
-  whether `serve` checks that the proxy hostname resolves to `127.0.0.1`; `serve` does neither.
-  A2A and MCP on the control plane. A lock that keeps a second `serve` process off the same
-  database file; today it is an assumption and not enforced.
+  REST API; today it is loopback-only by default. Cancel of a run. `serve` now starts
+  agentgateway and checks that the proxy hostname resolves only to `127.0.0.1`
+  ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). A2A and MCP on
+  the control plane. A lock that keeps a second `serve` process off the same database file;
+  today it is an assumption and not enforced.
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
   and which do not (MCP config differs across harnesses)? Permissions and launch now have a
   generic form ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
