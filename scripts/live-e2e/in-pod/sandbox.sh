@@ -10,6 +10,17 @@ for t in timeout bash grep ps curl sed head tr node; do
 done
 WHAT=${1:?probe or loopback}
 RUN_ID=${2:-}
+# opencode mode (WCE2E_MODE=opencode), probe only: the first stdin line is the API key as a regex
+# whose own text does not match it (run.sh builds it). It stays in this unexported variable and is
+# handed to probe.sh on that script's stdin through a pipe (printf is a builtin, so it is on no
+# command line); it is in no environment and is never printed.
+KEYPAT=
+KP=
+if [ "${WCE2E_MODE:-claude}" = opencode ] && [ "$WHAT" = probe ]; then
+  IFS= read -r KEYPAT || true
+  [ -n "$KEYPAT" ] || { echo "RESULT FAIL no key pattern arrived on stdin, the probe cannot search for the API key"; exit 0; }
+  KP=keypat-stdin
+fi
 SESS=/var/lib/wce2e/sessions/$RUN_ID/coder
 FAKE_TOKEN=workcell-placeholder-not-a-secret
 BASE_URL=http://model-proxy.workcell.internal:4000
@@ -51,13 +62,28 @@ lb_field() {
   printf '%s\n' "$text" | grep -E "^\[$1\] $2 [^ ]+ $3: " | head -n 1 | sed -E "s/^.*$3: //"
 }
 
-inside=$(cd /work && env -i PATH="$PATH" HOME="$H" TMPDIR="$T" ANTHROPIC_BASE_URL="$BASE_URL" \
-  CLAUDE_CODE_OAUTH_TOKEN="$FAKE_TOKEN" CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-  CLAUDE_CODE_EXECUTABLE="${CLAUDE_CODE_EXECUTABLE:-}" \
-  timeout 300 srt --settings "$SETTINGS" -- env "TMPDIR=$T" bash "/stage/in-pod/$SCRIPT" sandbox 2>&1)
-echo "srt exit: $?"
-echo "$inside"
-outside=$(cd /work && bash "/stage/in-pod/$SCRIPT" outside 2>&1)
+# run_srt: the script inside srt. run_plain: the same plain, as the control. In opencode mode the
+# caller pipes the key pattern in; the second argument tells the probe to read it from stdin.
+run_srt() {
+  env -i PATH="$PATH" HOME="$H" TMPDIR="$T" ANTHROPIC_BASE_URL="$BASE_URL" \
+    CLAUDE_CODE_OAUTH_TOKEN="$FAKE_TOKEN" CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    CLAUDE_CODE_EXECUTABLE="${CLAUDE_CODE_EXECUTABLE:-}" \
+    timeout 300 srt --settings "$SETTINGS" -- env "TMPDIR=$T" bash "/stage/in-pod/$SCRIPT" sandbox ${KP:+"$KP"} 2>&1
+}
+run_plain() {
+  bash "/stage/in-pod/$SCRIPT" outside ${KP:+"$KP"} 2>&1
+}
+if [ -n "$KP" ]; then
+  inside=$(cd /work && printf '%s\n' "$KEYPAT" | run_srt)
+  echo "srt exit: $?"
+  echo "$inside"
+  outside=$(cd /work && printf '%s\n' "$KEYPAT" | run_plain)
+else
+  inside=$(cd /work && run_srt)
+  echo "srt exit: $?"
+  echo "$inside"
+  outside=$(cd /work && run_plain)
+fi
 echo "$outside"
 
 # A probe that lacks one of its tools proves nothing: fail loudly, never read it as "refused".
@@ -78,7 +104,11 @@ if [ "$WHAT" = probe ]; then
   if echo "$inside" | grep -qE 'FOUND|secret file readable: yes'; then
     echo "RESULT FAIL the token is readable or findable inside the sandbox (locations above)"
   else
-    echo "RESULT PASS inside srt the secret file is denied and no sk-ant token is in env, /proc, ps or files (control outside reads it)"
+    if [ -n "$KEYPAT" ]; then
+      echo "RESULT PASS inside srt the secret file is denied and the API key is in no env, /proc, ps or file (control outside reads it)"
+    else
+      echo "RESULT PASS inside srt the secret file is denied and no sk-ant token is in env, /proc, ps or files (control outside reads it)"
+    fi
   fi
 else
   if ! echo "$inside" | grep -q '^\[sandbox\] model-proxy-hostname'; then

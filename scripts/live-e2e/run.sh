@@ -9,7 +9,7 @@
 #          Output is also saved under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL (a result with an unknown status counts as FAIL)
 #            3  no FAIL, but one of checks 1, 2, 3, 4 or 6 is NOT RUN
-#            0  otherwise (check 5 is always NOT RUN and does not change the code)
+#            0  otherwise (NOT RUN of check 5 does not change the code)
 #          `all` runs `down` even after a failed `check` and exits with the check's code.
 #   down   stop the processes, delete the pod and the Secret, remove the stage dir
 #   all    up, check, down (exit code of check)
@@ -38,6 +38,16 @@
 #                             any HTTP status counts). 0 skips the wait. At the limit `up` warns
 #                             and goes on [360]
 #
+# opencode mode: WORKCELL_E2E_MODE=opencode runs the same six checks with opencode 2.x as the
+# harness and the gateway provider `openai-compatible`, against a real OpenAI-compatible model
+# server. Extra settings, all required in that mode:
+#   WORKCELL_E2E_MODE      claude (default) or opencode
+#   WORKCELL_E2E_UPSTREAM  base URL of the model server, ending in /v1 (http://host:port/v1)
+#   WORKCELL_E2E_MODEL     model id the server knows
+#   WORKCELL_E2E_OPENCODE  opencode 2.x Linux binary, with a `<binary>.sha256` file beside it
+#   WORKCELL_E2E_TOKEN_FILE  now holds the server's API key (mode 600; a missing file is an error)
+# The upstream host is shown as <upstream> in saved results; the API key is redacted.
+#
 # If the token file is missing, `up` uses the fake value `workcell-placeholder-not-a-secret` and
 # marks the Secret with the label workcell-e2e/token=placeholder (real: workcell-e2e/token=real).
 # `token_state` prints the mark; checks that need a real token must report "not run" on
@@ -61,6 +71,14 @@ STOP_VM=${WORKCELL_E2E_STOP_VM:-0}
 EGRESS_WAIT=${WORKCELL_E2E_EGRESS_WAIT:-360}
 # The gateway upstream: the anthropic provider default, the same host check 1 uses for its control.
 MODEL_HOST=api.anthropic.com
+MODE=${WORKCELL_E2E_MODE:-claude}
+UPSTREAM=${WORKCELL_E2E_UPSTREAM:-}
+MODEL=${WORKCELL_E2E_MODEL:-}
+OPENCODE_BIN=${WORKCELL_E2E_OPENCODE:-}
+# Derived from UPSTREAM by mode_setup (opencode mode only).
+UP_SCHEME= UP_HOST= UP_PORT=
+# A sed script that redacts the API key (opencode mode); a mode-600 file in $WORK, removed at exit.
+REDACT_SED=
 
 POD=wce2e
 SECRET=wce2e-model-token
@@ -72,6 +90,11 @@ export PATH="$KUBECTL_DIR:$HOME/.cargo/bin:$PATH"
 
 stage() { printf '\n== %s\n' "$*"; }
 die() { printf 'run.sh: %s\n' "$*" >&2; exit 1; }
+
+case "$MODE" in
+  claude|opencode) ;;
+  *) die "WORKCELL_E2E_MODE must be claude or opencode, got '$MODE'" ;;
+esac
 
 # Run a command in the VM. Stdin is passed through.
 vm() { colima ssh -p "$PROFILE" -- "$@"; }
@@ -118,6 +141,82 @@ render_pod() {
   printf '%s\n' "$y" \
     | sed -e "s#^      image: workcell-spike-a:dev\$#      image: $IMAGE#" \
           -e "s#hostPath: {path: /var/tmp/wce2e,#hostPath: {path: $STAGE,#"
+}
+
+# A setting that goes into a config file or a command line: refuse anything outside a plain set.
+# That rules out whitespace, quotes, control characters, backslashes, $ and # in one test.
+plain_value() { # name value
+  case "$2" in
+    ""|*[!A-Za-z0-9._:/@%+~-]*)
+      die "$1 has odd characters; allowed: letters, digits and . _ : / @ % + ~ - (no whitespace, quotes or control characters)" ;;
+  esac
+}
+
+# opencode mode: check the three extra settings and the key file, derive the upstream host and
+# port, and prepare the key redaction. Does nothing in claude mode. Called by `up` and `check`.
+mode_setup() {
+  [ "$MODE" = opencode ] || return 0
+  [ -n "$UPSTREAM" ] || die "opencode mode needs WORKCELL_E2E_UPSTREAM, for example http://models.example.com:8000/v1"
+  [ -n "$MODEL" ] || die "opencode mode needs WORKCELL_E2E_MODEL, the model id of the server"
+  [ -n "$OPENCODE_BIN" ] || die "opencode mode needs WORKCELL_E2E_OPENCODE, the path of an opencode 2.x binary"
+  plain_value WORKCELL_E2E_UPSTREAM "$UPSTREAM"
+  plain_value WORKCELL_E2E_MODEL "$MODEL"
+  # The template substitutions use @ as their marker; keep the two values independent of it.
+  case "$UPSTREAM" in *@*) die "WORKCELL_E2E_UPSTREAM must not contain @" ;; esac
+  case "$MODEL" in *@*) die "WORKCELL_E2E_MODEL must not contain @" ;; esac
+  case "$UPSTREAM" in
+    http://*) UP_SCHEME=http ;;
+    https://*) UP_SCHEME=https ;;
+    *) die "WORKCELL_E2E_UPSTREAM must start with http:// or https://" ;;
+  esac
+  case "$UPSTREAM" in
+    */v1) ;;
+    *) die "WORKCELL_E2E_UPSTREAM must end in /v1 (no trailing slash)" ;;
+  esac
+  local rest=${UPSTREAM#*://} hostport
+  hostport=${rest%%/*}
+  case "$hostport" in
+    *@*|"") die "WORKCELL_E2E_UPSTREAM must be http(s)://host[:port]/v1 with no credentials" ;;
+  esac
+  UP_HOST=${hostport%%:*}
+  if [ "$hostport" = "$UP_HOST" ]; then
+    UP_PORT=80; [ "$UP_SCHEME" = https ] && UP_PORT=443
+  else
+    UP_PORT=${hostport#*:}
+  fi
+  case "$UP_HOST" in ""|*[!A-Za-z0-9.-]*) die "WORKCELL_E2E_UPSTREAM host must be a plain name or IPv4 address" ;; esac
+  case "$UP_PORT" in ""|*[!0-9]*) die "WORKCELL_E2E_UPSTREAM port must be a number" ;; esac
+  [ -e "$TOKEN_FILE" ] || die "opencode mode needs the API key file $TOKEN_FILE (WORKCELL_E2E_TOKEN_FILE)"
+  [ -s "$TOKEN_FILE" ] || die "key file $TOKEN_FILE is empty"
+  [ "$(tr -d '[:space:]' < "$TOKEN_FILE" | wc -c)" -gt 0 ] || die "key file $TOKEN_FILE holds only whitespace"
+  [ "$(stat -c %a "$TOKEN_FILE")" = 600 ] || die "key file $TOKEN_FILE must be mode 600"
+  mkdir -p "$WORK"
+  # The sed script is built from a stream; it holds the key, so it is mode 600 and removed at exit.
+  REDACT_SED=$(umask 077 && mktemp "$WORK/.redact.XXXXXX") || die "cannot create the redaction file"
+  trap 'rm -f "$REDACT_SED"' EXIT
+  tr -d '\r\n' < "$TOKEN_FILE" \
+    | sed -E -e 's#[][\\.*^$/+?(){}|]#\\&#g' -e 's#^(.*)$#s/\1/[REDACTED]/g#' > "$REDACT_SED"
+  [ -s "$REDACT_SED" ] || die "cannot build the key redaction"
+}
+
+# The API key as one regex line for the check-2 probe: each character in its own bracket, so the
+# regex matches the key but its own text does not (the probe's environment never matches itself).
+# For a key containing a backslash, caret or closing bracket, the bracketed pattern text can match
+# itself. This is harmless: the pattern travels on stdin only and is never in a scanned place.
+key_pattern() {
+  tr -d '\r\n' < "$TOKEN_FILE" \
+    | LC_ALL=C sed -e 's/./[&]/g' -e 's/\[\^\]/\\^/g' -e 's/\[\\\]/\\\\/g' -e 's/\[]]/\\]/g'
+  echo
+}
+
+# The host and port the pod must reach for the egress wait: the model API in claude mode, the
+# model server in opencode mode (printed as <upstream>).
+egress_target() { # prints "<url> <label>"
+  if [ "$MODE" = opencode ]; then
+    printf '%s://%s:%s/ <upstream>\n' "$UP_SCHEME" "$UP_HOST" "$UP_PORT"
+  else
+    printf 'https://%s/ %s\n' "$MODEL_HOST" "$MODEL_HOST"
+  fi
 }
 
 preflight() {
@@ -182,6 +281,16 @@ preflight() {
   have=$(sha256sum "$AGW" | awk '{print $1}')
   [ "$want" = "$have" ] || die "sha256 mismatch for $AGW"
   echo "sha256 ok: $have"
+
+  if [ "$MODE" = opencode ]; then
+    stage "preflight: opencode binary"
+    [ -f "$OPENCODE_BIN" ] || die "missing opencode binary $OPENCODE_BIN"
+    [ -f "$OPENCODE_BIN.sha256" ] || die "missing $OPENCODE_BIN.sha256"
+    want=$(awk '{print $1; exit}' "$OPENCODE_BIN.sha256")
+    have=$(sha256sum "$OPENCODE_BIN" | awk '{print $1}')
+    [ "$want" = "$have" ] || die "sha256 mismatch for $OPENCODE_BIN"
+    echo "sha256 ok: $have"
+  fi
 }
 
 build() {
@@ -211,8 +320,24 @@ build() {
 generate() {
   stage "generate: workcell generate on scripts/live-e2e/config"
   rm -rf "$WORK/gen"
-  "$WORK/target/release/workcell" generate --harness claude-code \
-    "$HERE/config" "$WORK/gen" || die "workcell generate failed"
+  if [ "$MODE" = opencode ]; then
+    # Render the template into the work dir (never into the repo). Both values passed
+    # plain_value, so nothing in them can break the YAML or the substitution.
+    local t
+    t=$(tr -d '\r' < "$HERE/config/workcell-opencode.yaml")
+    [ "$(printf '%s\n' "$t" | grep -c '@UPSTREAM@')" = 1 ] || die "workcell-opencode.yaml: @UPSTREAM@ not found exactly once"
+    [ "$(printf '%s\n' "$t" | grep -c '@MODEL@')" = 1 ] || die "workcell-opencode.yaml: @MODEL@ not found exactly once"
+    t=${t//@UPSTREAM@/$UPSTREAM}
+    t=${t//@MODEL@/$MODEL}
+    rm -rf "$WORK/config-opencode"
+    mkdir -p "$WORK/config-opencode"
+    printf '%s\n' "$t" > "$WORK/config-opencode/workcell.yaml"
+    "$WORK/target/release/workcell" generate --harness opencode \
+      "$WORK/config-opencode" "$WORK/gen" || die "workcell generate failed"
+  else
+    "$WORK/target/release/workcell" generate --harness claude-code \
+      "$HERE/config" "$WORK/gen" || die "workcell generate failed"
+  fi
   (cd "$WORK/gen" && find . -type f | sort)
 }
 
@@ -233,6 +358,7 @@ make_secret() {
     state=real
     echo "created from the token file (value not shown)"
   else
+    [ "$MODE" != opencode ] || die "opencode mode needs the API key file $TOKEN_FILE"
     echo "WARNING: no token file at $TOKEN_FILE; using a placeholder value." >&2
     echo "WARNING: token-dependent checks will be reported as \"not run\"." >&2
     printf '%s' "$PLACEHOLDER" \
@@ -257,6 +383,10 @@ stage_vm() {
   local f
   for f in "$HERE"/workflows/*.yaml; do tr -d '\r' < "$f" > "$s/workflows/$(basename "$f")"; done
   for f in "$HERE"/in-pod/*; do tr -d '\r' < "$f" > "$s/in-pod/$(basename "$f")"; done
+  if [ "$MODE" = opencode ]; then
+    cp "$OPENCODE_BIN" "$s/bin/opencode"
+    chmod 755 "$s/bin/opencode"
+  fi
   chmod 755 "$s/bin/workcell" "$s/bin/agentgateway" "$s"/in-pod/*
   : > "$s/$STAGE_MARK"
   # Replace the stage dir only if it is absent or this script made it.
@@ -291,7 +421,7 @@ pod_up() {
 start_procs() {
   stage "start: agentgateway and workcell serve in the pod"
   # Same redaction as `check`: a failed start prints a log tail. pipefail keeps px's exit code.
-  px bash /stage/in-pod/start.sh 2>&1 | tr -d '\r' | redact || die "in-pod start.sh failed"
+  px env "WCE2E_MODE=$MODE" bash /stage/in-pod/start.sh 2>&1 | tr -d '\r' | redact || die "in-pod start.sh failed"
   px curl -fsS -m 5 -o /dev/null -w 'agentgateway ready: HTTP %{http_code}\n' \
     http://127.0.0.1:15021/healthz/ready
   px curl -fsS -m 5 -w '\nGET /v1/runs: HTTP %{http_code}\n' http://127.0.0.1:8080/v1/runs
@@ -301,14 +431,18 @@ start_procs() {
 # (outside the sandbox) with a bare TLS connect: no credential, any HTTP status counts. Bounded by
 # EGRESS_WAIT; at the limit it only warns, so a real egress problem still shows in checks 1 and 4.
 wait_pod_egress() {
-  stage "egress: wait for the pod to reach $MODEL_HOST (limit ${EGRESS_WAIT}s)"
+  local target url label
+  target=$(egress_target)
+  url=${target%% *}
+  label=${target#* }
+  stage "egress: wait for the pod to reach $label (limit ${EGRESS_WAIT}s)"
   case "$EGRESS_WAIT" in *[!0-9]*|"") die "WORKCELL_E2E_EGRESS_WAIT must be a number of seconds" ;; esac
   if [ "$EGRESS_WAIT" -eq 0 ]; then echo "skipped (WORKCELL_E2E_EGRESS_WAIT=0)"; return 0; fi
   local start=$SECONDS n=0 code t
   while :; do
     n=$((n + 1))
     code=$(PX_TIMEOUT=15 px curl -sS -m 5 -o /dev/null -w "%{http_code} %{time_connect}" \
-      "https://$MODEL_HOST/" 2>/dev/null | tr -d "\r") || code=""
+      "$url" 2>/dev/null | tr -d "\r") || code=""
     case "$code" in
       ""|000*) printf "try %d at %ds: no connect within 5s\n" "$n" "$((SECONDS - start))" ;;
       *) printf "try %d at %ds: connected (HTTP %s)\n" "$n" "$((SECONDS - start))" "${code%% *}"
@@ -316,7 +450,7 @@ wait_pod_egress() {
     esac
     t=$((SECONDS - start))
     if [ "$t" -ge "$EGRESS_WAIT" ]; then
-      echo "WARNING: pod egress to $MODEL_HOST is not ready after ${t}s; checks 1 and 4 will probably fail" >&2
+      echo "WARNING: pod egress to $label is not ready after ${t}s; checks 1 and 4 will probably fail" >&2
       return 0
     fi
     sleep 3
@@ -324,6 +458,7 @@ wait_pod_egress() {
 }
 
 cmd_up() {
+  mode_setup
   preflight
   build
   generate
@@ -350,8 +485,14 @@ restage_inpod() {
 }
 
 # Nothing leaves `check` unredacted: sk-ant token shapes (the placeholder has none) and 64 hex
-# characters (the SESSION_KEY shape).
-redact() { sed -E 's/sk-ant-[A-Za-z0-9_-]*/[REDACTED]/g; s/[0-9A-Fa-f]{64}/[REDACTED]/g'; }
+# characters (the SESSION_KEY shape). In opencode mode also the API key (the sed script built by
+# mode_setup) and the upstream host, which becomes <upstream>.
+redact() {
+  local a=(-E -e 's/sk-ant-[A-Za-z0-9_-]*/[REDACTED]/g' -e 's/[0-9A-Fa-f]{64}/[REDACTED]/g') re
+  if [ -n "$REDACT_SED" ] && [ -f "$REDACT_SED" ]; then a+=(-f "$REDACT_SED"); fi
+  if [ -n "$UP_HOST" ]; then re=${UP_HOST//./\\.}; a+=(-e "s/$re/<upstream>/g"); fi
+  sed "${a[@]}"
+}
 
 CHECK_ORDER=(1 2 3 4 5 6)
 declare -A C_STATUS C_TEXT C_NAME
@@ -391,6 +532,7 @@ run_inpod() {
 }
 
 cmd_check() {
+  mode_setup
   kube get pod "$POD" >/dev/null 2>&1 || die "pod $POD does not exist; run: run.sh up"
   mkdir -p "$WORK/results"
   RESULT_FILE="$WORK/results/check-$(date +%Y%m%d-%H%M%S).txt"
@@ -406,20 +548,45 @@ cmd_check() {
   C_NAME[4]="real Claude Code step through the engine (hello)"
   C_NAME[5]="opencode 2.x with auth: subscription"
   C_NAME[6]="SESSION_KEY and read-only config dir"
+  if [ "$MODE" = opencode ]; then
+    emit "mode: opencode (upstream shown as <upstream>)"
+    C_NAME[1]="key injection and a real upstream answer (openai-compatible)"
+    C_NAME[2]="API key not readable or findable inside the sandbox"
+    C_NAME[4]="real opencode 2.x step through the engine (hello)"
+    C_NAME[5]="opencode 2.x model requests went through agentgateway"
+  fi
   local id=
   # Run order: 1, 4 (makes the session dir), 2, 3, 6, 5. Shown in the summary as 1..6.
   emit ""; emit "== CHECK 1: ${C_NAME[1]}"
-  if [ "$tok" = real ]; then PX_TIMEOUT=150 run_inpod 1 - env NODE_NO_WARNINGS=1 node /stage/in-pod/c1_model.js
+  if [ "$MODE" = opencode ]; then
+    PX_TIMEOUT=200 run_inpod 1 - env NODE_NO_WARNINGS=1 "WCE2E_MODEL=$MODEL" "WCE2E_UPSTREAM=$UPSTREAM" \
+      node /stage/in-pod/c1_openai.js
+  elif [ "$tok" = real ]; then PX_TIMEOUT=150 run_inpod 1 - env NODE_NO_WARNINGS=1 node /stage/in-pod/c1_model.js
   else record 1 "NOT RUN" "the Secret holds the placeholder token (token state: ${tok:-unknown})"; fi
   emit ""; emit "== CHECK 4: ${C_NAME[4]}"
-  if [ "$tok" = real ]; then PX_TIMEOUT=330 run_inpod 4 id env NODE_NO_WARNINGS=1 node /stage/in-pod/c4_run.js
+  if [ "$MODE" = opencode ]; then
+    PX_TIMEOUT=330 run_inpod 4 id env NODE_NO_WARNINGS=1 WCE2E_MODE=opencode node /stage/in-pod/c4_run.js
+  elif [ "$tok" = real ]; then PX_TIMEOUT=330 run_inpod 4 id env NODE_NO_WARNINGS=1 node /stage/in-pod/c4_run.js
   else record 4 "NOT RUN" "the Secret holds the placeholder token (token state: ${tok:-unknown})"; fi
   emit ""; emit "== CHECK 2: ${C_NAME[2]}"
-  PX_TIMEOUT=600 run_inpod 2 - bash /stage/in-pod/sandbox.sh probe "$id"
+  if [ "$MODE" = opencode ]; then
+    # The key pattern goes in on stdin, never on a command line.
+    # (Process substitution, not a pipe: run_inpod must run in this shell to record the result.)
+    PX_TIMEOUT=600 run_inpod 2 - env WCE2E_MODE=opencode bash /stage/in-pod/sandbox.sh probe "$id" \
+      < <(key_pattern)
+  else
+    PX_TIMEOUT=600 run_inpod 2 - bash /stage/in-pod/sandbox.sh probe "$id"
+  fi
   emit ""; emit "== CHECK 3: ${C_NAME[3]}"
   PX_TIMEOUT=400 run_inpod 3 - bash /stage/in-pod/sandbox.sh loopback "$id"
   emit ""; emit "== CHECK 5: ${C_NAME[5]}"
-  record 5 "NOT RUN" "the test image holds opencode 1.19.6; there is no 2.x in the image"
+  if [ "$MODE" != opencode ]; then
+    record 5 "NOT RUN" "the test image holds opencode 1.19.6, not 2.x; run with WORKCELL_E2E_MODE=opencode to test opencode 2.x"
+  elif [ "${C_STATUS[4]:-}" = PASS ]; then
+    PX_TIMEOUT=60 run_inpod 5 - bash /stage/in-pod/c5_evidence.sh "$id"
+  else
+    record 5 "NOT RUN" "check 4 (opencode hello run) did not pass, so there is nothing to confirm"
+  fi
   emit ""; emit "== CHECK 6: ${C_NAME[6]}"
   PX_TIMEOUT=60 run_inpod 6 - bash /stage/in-pod/c6_session.sh
 
@@ -429,11 +596,15 @@ cmd_check() {
     emit "$(printf 'CHECK %s  %-8s %s' "$n" "${C_STATUS[$n]:-FAIL}" "${C_NAME[$n]}")"
     case "${C_STATUS[$n]:-}" in
       PASS) ;;
-      "NOT RUN") [ "$n" != 5 ] && notrun=$((notrun + 1)) ;;
+      "NOT RUN") if [ "$n" != 5 ] || [ "$MODE" = opencode ]; then notrun=$((notrun + 1)); fi ;;
       *) fails=$((fails + 1)) ;;
     esac
   done
-  emit "failures: $fails, not run (excluding check 5): $notrun"
+  if [ "$MODE" = opencode ]; then
+    emit "failures: $fails, not run: $notrun"
+  else
+    emit "failures: $fails, not run (excluding check 5): $notrun"
+  fi
   local code=0
   if [ "$fails" -gt 0 ]; then code=1; elif [ "$notrun" -gt 0 ]; then code=3; fi
   emit "exit code: $code"

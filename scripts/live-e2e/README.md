@@ -33,6 +33,7 @@ Decisions behind it: [ADR-0003](../../docs/adr/0003-no-secrets-in-the-sandbox.md
 | `container.sh` | Container mode driver: `up`, `probe`, `check`, `down`, `purge`, `all` |
 | `Dockerfile.container` | Image for container mode: the spike's recipe plus agentgateway and the `workcell` binary |
 | `config/workcell.yaml` | Input to `workcell generate`: subscription auth, token file reference |
+| `config/workcell-opencode.yaml` | Template for opencode mode; `run.sh` renders it into the work dir |
 | `workflows/hello.yaml` | The one-step `hello` workflow used by check 4 |
 | `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check |
 
@@ -94,6 +95,55 @@ plain path under `/var/tmp` (no `//`, `..`, `./` or trailing slash).
 | `WORKCELL_E2E_STOP_VM` | `0` | `1` stops the VM at the end of `down` |
 | `WORKCELL_E2E_EGRESS_WAIT` | `360` | seconds `up` waits at its end for the pod to reach the model API host (`api.anthropic.com`, the provider default). `0` skips the wait. At the limit `up` warns and goes on |
 
+## opencode mode, pod mode only
+
+`WORKCELL_E2E_MODE=opencode` runs the same six checks with opencode 2.x as the harness and the
+gateway provider `openai-compatible`, against a real OpenAI-compatible model server given at run
+time. Workcell supports only opencode 2.x; the pod image holds 1.x and is not used. The default
+is `claude`, which behaves as described everywhere else in this file. Container mode has no
+opencode mode. The runs are recorded in "Result of the opencode-mode pod run on 2026-12-20"
+below.
+
+| Variable | Meaning |
+| --- | --- |
+| `WORKCELL_E2E_MODE` | `claude` (default) or `opencode`. Anything else is refused |
+| `WORKCELL_E2E_UPSTREAM` | required: base URL of the model server, ending in `/v1`, for example `http://models.example.com:8000/v1`. Letters, digits and `. _ : / % + ~ -` only (no `@`); no credentials in the URL |
+| `WORKCELL_E2E_MODEL` | required: model id the server knows. Letters, digits and `. _ : / % + ~ -` only (no `@`) |
+| `WORKCELL_E2E_OPENCODE` | required: path of a Linux x64 opencode 2.x binary, with a `<binary>.sha256` file beside it. `up` checks the sha256 and stages it as `/stage/bin/opencode` |
+| `WORKCELL_E2E_TOKEN_FILE` | now holds the model server's API key, mode 600. A missing file is an error, not a placeholder |
+
+To get the binary, download the release asset `opencode-linux-x64.tar.gz` of the pinned version
+from the opencode GitHub releases, unpack it, and record the sha256 of the unpacked binary in
+`<binary>.sha256` yourself (`sha256sum opencode > opencode.sha256`). Check that
+`opencode --version` prints a 2.x version first.
+
+What the mode changes:
+
+- `config/workcell-opencode.yaml` is a template. `run.sh` renders it into the work dir (never into
+  the repo) from the two settings above and runs `workcell generate --harness opencode` on it.
+  The template sets `harnesses.opencode.command` to `/stage/bin/opencode`, so the engine launches
+  the staged binary, and passes `OPENCODE_DISABLE_AUTOUPDATE` and `OPENCODE_DISABLE_MODELS_FETCH`
+  through from the engine's environment, where `start.sh` sets them to 1.
+- The egress wait at the end of `up` probes the upstream's host and port, not the Anthropic API.
+- Check 1 (`in-pod/c1_openai.js`): one small non-streaming `POST /v1/chat/completions` through
+  the model proxy with only the placeholder bearer must get HTTP 200 and a `choices` array. The
+  same request sent straight to the upstream with no `Authorization` header, and with the
+  placeholder bearer, must both be refused with 401 or 403. A 200 to a control is a FAIL ("upstream
+  does not check the key"). Only status lines are printed.
+- Check 2: the probe searches for the API key, as a regex built from the key file in which each
+  character sits in its own bracket. It travels on stdin only: `run.sh` pipes it into the pod,
+  `sandbox.sh` reads it into an unexported variable and writes it to the probe's stdin through a
+  pipe (also through `srt`), and `probe.sh` reads it once into an unexported variable and hands it
+  to `grep -f` through a process-substitution pipe. It is on no command line, in no environment
+  and in no file.
+- Check 3 and 6: unchanged.
+- Check 4: the same `hello` workflow, run by opencode. The check also runs
+  `/stage/bin/opencode --version` and is a FAIL unless it reports 2.x.
+- Check 5: see the list of checks.
+- Redaction: the API key and the upstream host are removed from everything `check` prints and
+  saves; the host shows as `<upstream>`. For this, `run.sh` writes a sed script that contains the
+  key to a mode-600 file in the work dir and deletes it when it exits.
+
 ## Settings, container mode
 
 Environment variables, with the defaults in `container.sh`.
@@ -149,8 +199,9 @@ filter.
 - `run.sh check`: run the six checks in the running pod. Prints PASS, FAIL or NOT RUN for each,
   then a summary. Each call into the pod is bounded by a timeout. Exit codes:
   - 1: any check is FAIL. A result line with an unknown status counts as FAIL.
-  - 3: no FAIL, but check 1, 2, 3, 4 or 6 is NOT RUN (for example, the placeholder token).
-  - 0: otherwise. Check 5 is always NOT RUN and does not change the code.
+  - 3: no FAIL, but check 1, 2, 3, 4 or 6 is NOT RUN (for example, the placeholder token). In
+    opencode mode a NOT RUN of check 5 also gives 3, because check 5 is the point of that mode.
+  - 0: otherwise. In claude mode a NOT RUN of check 5 does not change the code.
 - `run.sh down`: stop the processes, delete the pod and the Secret, remove the stage dir (only if
   it carries this script's marker file).
 - `run.sh all`: `up`, `check`, `down`. `down` runs even after a failed `check` or a failed `up`;
@@ -236,8 +287,13 @@ Results are saved to `$WORKCELL_E2E_WORK/results/check-<timestamp>.txt`. The run
    and the event log holds `run_started`, `step_started`, `session_started`, `prompt_sent`,
    `permission_decided`, `turn_ended`, `step_completed`, `run_completed` in that order, other
    events allowed in between.
-5. opencode with `auth: subscription`. Always NOT RUN: the test image holds opencode 1.19.6, not
-   2.x.
+5. opencode 2.x. In the default (claude) mode it is always NOT RUN, because the test image holds
+   opencode 1.19.6, not 2.x; the result text points at `WORKCELL_E2E_MODE=opencode`. In opencode
+   mode: PASS when check 4 passed with `opencode --version` reporting 2.x (the first version
+   number's major is 2; `c4_run.js` records this as `oc2=yes|no` in the evidence file), and
+   agentgateway's log (captured by `start.sh`) shows chat-completions lines during the run, so the
+   model requests went through the proxy. NOT RUN if check 4 did not pass, or if the log shows no
+   such lines (the log level may not record requests); the result line says which.
 6. `SESSION_KEY` and the read-only config dir. `start.sh` generates a fresh random key and passes
    it only in agentgateway's environment. PASS needs all of: the recorded pid is the agentgateway
    process (`/proc/<pid>/comm`); `SESSION_KEY` is set in that process's environment (if it
@@ -262,7 +318,8 @@ These are the limits of pod mode. The limits of container mode are in its result
   run and confirms it equals what it reproduces from `engine.json`.
 - `SESSION_KEY` is visible in agentgateway's `/proc/<pid>/environ` to other processes of the same
   uid outside the sandbox. The sandbox cannot see that process.
-- Not checked: opencode, arm64. `shellcheck` was not available for the scripts.
+- Not checked: arm64. opencode was checked once, in opencode mode, in pod mode only (see its result
+  section). `shellcheck` was not available for the scripts.
 - Pod mode was run only on a k3s pod. Container mode was run only on a Docker host, once. Neither
   mode ran on SELinux hosts.
 
@@ -402,3 +459,68 @@ Not verified:
   unchanged.
 - The `sys_ptrace` denials were read from the host's kernel log by the probe. A cause beyond
   "the profile already expects them" was not investigated.
+
+## Result of the opencode-mode pod run on 2026-12-20
+
+Test bed: pod mode with `WORKCELL_E2E_MODE=opencode`, on the colima profile `workcell-apparmor`
+(k3s v1.35.0). There were two runs, each with `run.sh up`, `run.sh check` and `run.sh down`. All
+six checks passed in both. A review of the first run found that check 2's probe received the key
+search pattern on a command line and in the probe's environment, in a form from which the key
+could be recovered, so the first run's "not in the environment" result was not sound. The scripts
+were fixed so that the pattern travels only on stdin (see "opencode mode"). The bed was then
+brought up again, with a new pod, and all six checks were rerun the same day. The evidence below
+is from that second run, and only it counts. The pod, the image (srt 0.0.83, Node v22.24.0),
+agentgateway 1.8.1 and the `workcell` binary are as in the pod run above, except for the
+harness:
+
+- opencode v2.6.6, from the release asset `opencode-linux-x64.tar.gz`, staged as
+  `/stage/bin/opencode`. It is not in the image. The image's own opencode 1.x was not used. The
+  sha256 of the binary is
+  `5328c4344c275168580a3c44657079ecfa4edd5d63602cf98acd3aec76463134`.
+- The upstream was a self-hosted OpenAI-compatible server, reached over plain
+  http, serving one model. Its address, the model name and the key are run-time values and are not
+  recorded. Output shows the host as `<upstream>`.
+- Before the run, a probe showed that the server answered chat requests without a key. Its key
+  check was then switched on. A re-probe gave 401 with no key, 401 with a wrong key and 200 with
+  the key. The run was done after that.
+- Before `up`, the VM and a throwaway pod were both shown to reach the server. After the VM start
+  for the second run, pod egress took 112 s to come up, as "Pod egress after a VM start" says.
+- The generated opencode 2.x settings (provider `workcell`, `baseURL` = model proxy URL plus `/v1`,
+  placeholder key, `model: workcell/default`) and the srt allow-list were used exactly as
+  generated, with no hand edits.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| 1 Key injection, real upstream | PASS | Placeholder-only request through the model proxy: `HTTP 200`, `choices=1 finish_reason=length`. Direct to the upstream: `HTTP 401` with no Authorization header and `HTTP 401` with the placeholder bearer |
+| 2 Secrecy in the sandbox | PASS | `[sandbox] secret file readable: no (denied or absent)`, the key found nowhere searched, `agentgateway process visible: no`. Outside: `secret file readable: yes` and `FOUND in: /run/secrets/wce2e/..2026_12_20_17_06_05.3156499474/token`. The pattern was passed on stdin only |
+| 3 Loopback reach | PASS | Every direct connect inside srt `refused-or-unreachable`. Via srt's proxy 15020, 15021, 8080 and the closed port got `HTTP 403` "Connection blocked by network allowlist". Port 4000, by IP and by host name, got `HTTP 400` from agentgateway (no JSON body sent), so it got through. Outside srt 15020, 15021, 8080 and 4000 connect |
+| 4 Real hello run | PASS | `opencode v2.6.6`, `POST /v1/runs: HTTP 202`, `run state after 3 s: completed`, `/work/hello.txt exists: yes, 19 bytes`, content `hello from workcell`. Events: `run_started > step_started > session_started > prompt_sent > tool_call_unasked > permission_decided > turn_ended > step_completed > run_completed` |
+| 5 opencode 2.x through agentgateway | PASS | `agentgateway log lines mentioning chat/completions during the run: 3`, with check 4 passed on opencode 2.6.6 |
+| 6 `SESSION_KEY`, read-only config | PASS | `/stage mount flags: read-only`, `write attempt to /stage: failed (as required)`, SESSION_KEY in agentgateway's environment, no `config.session.key` file, key in no file under the state dir. The without-key behaviour was not re-tested |
+
+The summary line was `failures: 0, not run: 0`, and the exit code was 0.
+
+Verified live in this run:
+
+- agentgateway injected the key: a request that carried only the placeholder got a 200 chat reply
+  from the real server, and the same request sent straight to the server was refused with 401,
+  with no key and with the placeholder.
+- The key was not readable or findable in the sandbox, while the control outside it found it.
+- 15020, 15021, 8080 and a closed port were unreachable from the sandbox. Port 4000 answered
+  through srt's proxy.
+- The opencode 2.6.6 step completed through `workcell serve`, with the expected events in order
+  in the event log.
+- Model requests were seen in agentgateway's log (3 chat-completions lines during the run).
+
+Not verified:
+
+- Check 5's evidence is a count of log lines, not a per-request match to opencode's requests.
+- Streaming was not asserted separately.
+- Only one short step and one edit permission decision were run.
+- The environment-variable form of the secret (only the file form was used).
+- An https upstream (the upstream was plain http).
+- opencode with provider `anthropic`.
+- Container mode with opencode (there is no such mode).
+- Whether `OPENCODE_DISABLE_AUTOUPDATE` and `OPENCODE_DISABLE_MODELS_FETCH` had an effect.
+- Other OpenAI-compatible servers than the one llama.cpp server.
+- arm64.

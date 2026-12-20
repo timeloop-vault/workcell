@@ -1,0 +1,41 @@
+# Template for opencode mode (WORKCELL_E2E_MODE=opencode). run.sh renders it into the work dir,
+# never into the repo: it replaces the two placeholders below with the values of WORKCELL_E2E_UPSTREAM
+# and WORKCELL_E2E_MODEL, which it first checks for odd characters. The API key is not here:
+# `secrets` names it and says which file holds it. The pod manifest mounts a Kubernetes Secret
+# built from WORKCELL_E2E_TOKEN_FILE at that path (ADR-0003).
+version: 1
+harness: opencode
+harnesses:
+  opencode:
+    # Workcell supports only opencode 2.x. The pod image holds 1.x, so run.sh stages its own
+    # binary under /stage/bin and the engine launches that one.
+    command: /stage/bin/opencode
+    args: [acp]
+    # Names only; start.sh sets the values in the engine's environment.
+    env: [OPENCODE_DISABLE_AUTOUPDATE, OPENCODE_DISABLE_MODELS_FETCH]
+agents:
+  coder:
+    permissions:
+      read: allow
+      search: allow
+      think: allow
+      edit: allow
+      delete: deny
+      move: deny
+      execute: deny
+      fetch: deny
+sessions_root: /var/lib/wce2e/sessions
+secrets:
+  wce2e-model-token:
+    file: /run/secrets/wce2e/token
+sandbox:
+  kind: srt
+  # No allowed_domains: the generator adds the model proxy entries (ADR-0018).
+  deny_read: [/run/secrets/wce2e/token]
+model_proxy:
+  url: http://model-proxy.workcell.internal:4000
+  gateway:
+    provider: openai-compatible
+    secret: wce2e-model-token
+    upstream: "@UPSTREAM@"
+    model: "@MODEL@"

@@ -69,6 +69,12 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   ([ADR-0016](adr/0016-workcell-config-and-generator.md)). The model path is covered by ADR-0018.
   The MCP proxy and the egress are not.
 - Secret injection on the way out, so the sandbox never sees a secret.
+- An OpenAI-compatible model provider
+  ([ADR-0021](adr/0021-openai-compatible-model-provider.md), Proposed): generated agentgateway
+  config for a self-hosted server with a Bearer key, and opencode model settings through the
+  model proxy. The generator support is implemented, covered by tests, and confirmed by the live
+  run of 2026-12-20 (one step, one llama.cpp server over http; what it left out is listed in the
+  [live-e2e README](../scripts/live-e2e/README.md)).
 
 ## Next
 
@@ -93,8 +99,10 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - A time limit for ACP `initialize` ([ADR-0017](adr/0017-harness-environment-contract.md)).
   - Clean-up of failed sessions' directories
     ([ADR-0017](adr/0017-harness-environment-contract.md)).
-  - opencode 2.x under srt ([ADR-0017](adr/0017-harness-environment-contract.md)), and opencode
-    with `auth: subscription` (untested: the live run's image holds opencode 1.19.6).
+  - opencode 2.x in the pod image. The opencode live run of 2026-12-20 staged a pinned 2.x
+    release binary next to agentgateway; the image still holds opencode 1.19.6, unused.
+  - opencode with `auth: subscription` is untested. opencode with provider `anthropic` also
+    gets no model settings yet ([ADR-0021](adr/0021-openai-compatible-model-provider.md)).
   - Data flow between steps and the expression language
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
 - Test what ADR-0012 leaves untested: arm64, SELinux hosts, and a comparison against containerd's

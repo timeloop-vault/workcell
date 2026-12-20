@@ -10,10 +10,44 @@ const OUT = '/work/hello.txt';
 const CAPTURE_DIR = '/var/lib/wce2e/state';
 const WAIT_MS = Number(process.env.WCE2E_RUN_WAIT_S || 240) * 1000;
 const runId = `e2e-${Date.now().toString(36)}`;
+// opencode mode (WCE2E_MODE=opencode): the same run, executed by /stage/bin/opencode, which must
+// be 2.x. The agentgateway log is counted around the run; check 5 reads the evidence file.
+const OPENCODE = process.env.WCE2E_MODE === 'opencode';
+const OC_BIN = '/stage/bin/opencode';
+const AGW_LOG = `${CAPTURE_DIR}/agentgateway.log`;
+const EVIDENCE = `${CAPTURE_DIR}/c5-evidence-${runId}.txt`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Count log lines that mention a chat-completions request. Only the count leaves this function.
+function chatLines() {
+  try {
+    return fs.readFileSync(AGW_LOG, 'utf8').split('\n').filter((l) => /chat\/completions/.test(l)).length;
+  } catch { return -1; }
+}
+
+function opencodeVersion() {
+  const home = `${CAPTURE_DIR}/oc-version-home`;
+  try {
+    fs.mkdirSync(home, { recursive: true });
+    const out = require('node:child_process').execFileSync(OC_BIN, ['--version'], {
+      encoding: 'utf8',
+      timeout: 30000,
+      env: { PATH: process.env.PATH, HOME: home, OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_MODELS_FETCH: '1' },
+    });
+    return out.trim().split('\n').pop().slice(0, 60);
+  } catch (e) {
+    return `unknown (${e.name})`;
+  }
+}
+
 (async () => {
+  let version = '';
+  if (OPENCODE) {
+    version = opencodeVersion();
+    console.log(`${OC_BIN} --version: ${version}`);
+  }
+  const before = OPENCODE ? chatLines() : 0;
   try { fs.rmSync(OUT, { force: true }); } catch { /* none */ }
   console.log(`RUNID ${runId}`);
   const post = await fetch(`${API}/v1/runs`, {
@@ -78,8 +112,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const bytes = fileOk ? fs.statSync(OUT).size : 0;
   console.log(`${OUT} exists: ${fileOk ? 'yes' : 'no'}, ${bytes} bytes`);
   if (fileOk) console.log(`${OUT} content: ${JSON.stringify(fs.readFileSync(OUT, 'utf8').slice(0, 80))}`);
-  if (state === 'completed' && orderOk && fileOk && bytes > 0) {
-    console.log('RESULT PASS Claude Code wrote a non-empty hello.txt through the engine; run completed and the eight expected events appear in order');
+  const oc2 = !OPENCODE || /^\D*2\.\d+/.test(version);
+  if (OPENCODE) {
+    const after = chatLines();
+    const delta = before >= 0 && after >= 0 ? after - before : -1;
+    console.log(`agentgateway log lines mentioning chat/completions during the run: ${delta < 0 ? 'log not readable' : delta}`);
+    try {
+      fs.writeFileSync(EVIDENCE, `version=${version}\noc2=${oc2 ? 'yes' : 'no'}\nstate=${state}\nchat_lines=${delta}\n`);
+    } catch { /* check 5 then has no evidence */ }
+  }
+  if (!oc2) {
+    console.log(`RESULT FAIL ${OC_BIN} reports "${version}", which is not 2.x; Workcell supports only opencode 2.x`);
+  } else if (state === 'completed' && orderOk && fileOk && bytes > 0) {
+    const who = OPENCODE ? `opencode ${version}` : 'Claude Code';
+    console.log(`RESULT PASS ${who} wrote a non-empty hello.txt through the engine; run completed and the eight expected events appear in order`);
   } else {
     console.log(`RESULT FAIL run state=${state}, events in order=${orderOk}${orderOk ? '' : ` (missing or out of order: ${missing.join(', ')})`}, hello.txt exists=${fileOk}, bytes=${bytes}`);
   }

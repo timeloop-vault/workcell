@@ -1,7 +1,7 @@
 #!/bin/bash
 # In the pod: start agentgateway, then `workcell serve`. Layout: see scripts/live-e2e/pod.yaml.
-# Stage (read-only): /stage/bin/{workcell,agentgateway}, /stage/gen (workcell generate output),
-# /stage/workflows. Writable: /var/lib/wce2e/{state,db,sessions}, /work.
+# Stage (read-only): /stage/bin/{workcell,agentgateway} (and opencode in opencode mode),
+# /stage/gen (workcell generate output), /stage/workflows. Writable: /var/lib/wce2e/{state,db,sessions}, /work.
 set -u
 set +x
 STATE=/var/lib/wce2e/state
@@ -10,6 +10,9 @@ AG_LOG=$STATE/agentgateway.log
 WC_LOG=$STATE/workcell.log
 AG_PID=$STATE/agentgateway.pid
 WC_PID=$STATE/workcell.pid
+# WCE2E_MODE (claude by default, or opencode) comes from run.sh on the call line.
+MODE=${WCE2E_MODE:-claude}
+case "$MODE" in claude|opencode) ;; *) echo "start.sh: bad WCE2E_MODE '$MODE'" >&2; exit 1 ;; esac
 
 fail() {
   echo "start.sh: $1" >&2
@@ -29,6 +32,9 @@ for f in /stage/bin/agentgateway /stage/bin/workcell /stage/gen/agentgateway/con
   [ -f "$f" ] || fail "missing $f"
 done
 [ -r /run/secrets/wce2e/token ] || fail "cannot read /run/secrets/wce2e/token"
+if [ "$MODE" = opencode ]; then
+  [ -x /stage/bin/opencode ] || fail "missing or not executable /stage/bin/opencode"
+fi
 
 mkdir -p "$STATE/bin" || fail "cannot create $STATE/bin"
 cp /stage/bin/agentgateway /stage/bin/workcell "$STATE/bin/" || fail "cannot copy binaries"
@@ -54,8 +60,14 @@ for _ in $(seq 1 30); do
 done
 [ -n "$ready" ] || fail "agentgateway not ready on 127.0.0.1:15021 after 30 s" "$AG_LOG"
 
-CLAUDE_CODE_EXECUTABLE=$(command -v claude) || fail "claude not found on PATH"
-export CLAUDE_CODE_EXECUTABLE
+if [ "$MODE" = opencode ]; then
+  # The engine launches /stage/bin/opencode (harnesses.opencode.command in the config). These two
+  # names are passed through to it (harnesses.opencode.env); no update or model-list fetch.
+  export OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
+else
+  CLAUDE_CODE_EXECUTABLE=$(command -v claude) || fail "claude not found on PATH"
+  export CLAUDE_CODE_EXECUTABLE
+fi
 (cd /work && exec setsid nohup "$STATE/bin/workcell" serve --config /stage/gen/engine.json \
   --workflows /stage/workflows --db "$DB" --listen 127.0.0.1:8080 \
   > "$WC_LOG" 2>&1 < /dev/null) &
