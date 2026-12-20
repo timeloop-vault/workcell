@@ -1,0 +1,28 @@
+config:
+  adminAddr: "off"
+  readinessAddr: 127.0.0.1:15021
+  statsAddr: 127.0.0.1:15020
+gateways:
+  models:
+    port: 4000
+    bindAddress: "127.0.0.1"
+llm:
+  gateways: models
+  policies:
+    transformations:
+      request:
+        set:
+          anthropic-beta: "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      baseUrl: https://api.example.com/v1
+    auth:
+      key:
+        value:
+          file: /run/secrets/example-subscription-token
+        location:
+          header:
+            name: Authorization
+            prefix: "Bearer "

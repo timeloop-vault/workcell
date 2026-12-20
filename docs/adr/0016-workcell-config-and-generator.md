@@ -4,6 +4,8 @@
 - Date: 2026-12-19
 - Amended: 2026-12-19 (ADR-0018, Accepted, lets a secret reference, a path or a variable name,
   never a value, appear in the generated agentgateway file)
+- Amended: 2026-12-20 (ADR-0020, Proposed, adds `model_proxy.gateway.auth` and a fixed management
+  block to the generated agentgateway file)
 
 ## Context
 

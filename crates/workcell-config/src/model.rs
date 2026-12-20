@@ -88,14 +88,30 @@ pub enum GatewayProvider {
     Anthropic,
 }
 
+/// How the gateway presents the secret to the provider.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum GatewayAuth {
+    /// An API key, sent as the `x-api-key` header. The default.
+    #[default]
+    #[serde(rename = "api-key")]
+    ApiKey,
+    /// A subscription OAuth token, sent as `Authorization: Bearer <token>` (the proxy-held token
+    /// mode of ADR-0011).
+    #[serde(rename = "subscription")]
+    Subscription,
+}
+
 /// The `model_proxy.gateway` section.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gateway {
     /// The upstream provider.
     pub provider: GatewayProvider,
-    /// Name of the entry in `secrets` that holds the provider key.
+    /// Name of the entry in `secrets` that holds the provider key or token.
     pub secret: String,
+    /// How the secret is sent: `api-key` (default) or `subscription`.
+    #[serde(default)]
+    pub auth: GatewayAuth,
     /// Base URL of the upstream model API. Optional; the provider default when absent.
     #[serde(default)]
     pub upstream: Option<String>,

@@ -5,6 +5,8 @@
 - Amended: 2026-12-19 (Spike C findings)
 - Amended: 2026-12-19 (ADR-0018, Accepted, adds the model path chaining and a tested loopback
   bind)
+- Amended: 2026-12-20 (ADR-0020, Proposed, generates the management block: admin off, stats and
+  readiness on loopback; the rest of the baseline is still not generated)
 
 ## Context
 

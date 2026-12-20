@@ -1,0 +1,21 @@
+version: 1
+harness: claude-code
+agents:
+  coder:
+    permissions:
+      read: allow
+      edit: ask
+secrets:
+  example-subscription-token:
+    file: /run/secrets/example-subscription-token
+sandbox:
+  kind: srt
+  allowed_domains: [registry.example.com]
+  deny_read: [/run/secrets/other]
+model_proxy:
+  url: http://model-proxy.workcell.internal:4000
+  gateway:
+    provider: anthropic
+    secret: example-subscription-token
+    auth: subscription
+    upstream: https://api.example.com/v1

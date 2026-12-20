@@ -7,7 +7,8 @@ the design is in [`architecture.md`](architecture.md).
 
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
-- ADR-0001 to ADR-0019 (see the [index](adr/README.md)). All are Accepted.
+- ADR-0001 to ADR-0020 (see the [index](adr/README.md)). All are Accepted except ADR-0020, which
+  is still Proposed.
 - Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -40,6 +41,12 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   listener bound to `127.0.0.1`
   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Measured with a stub
   upstream, including one engine-driven Claude Code step. A real upstream is not tested.
+- Generated agentgateway config for both injection forms and the management endpoints
+  ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Proposed):
+  an API key as `x-api-key`, or a subscription token as `Authorization: Bearer` with the OAuth
+  beta header ensured. Stats and readiness are bound to loopback and admin is off. Measured with
+  a stub and fake credentials. The rest of ADR-0009's baseline (header allowlist, egress port
+  pin, `SESSION_KEY`, MCP stdio wrapper) is not generated yet.
 - agentgateway config generation, and a consumer for the named secrets in the generator
   ([ADR-0016](adr/0016-workcell-config-and-generator.md)). The model path is covered by ADR-0018.
   The MCP proxy and the egress are not.
@@ -97,9 +104,11 @@ beside it, and a way to approve or cancel a step.
 - A2A and MCP on the control plane, beyond the REST start, status and list calls.
 - Generator follow-ups (see ADR-0016):
   - Instruction files and skills, MCP servers and model choice in the config.
-- Subscription (OAuth bearer) injection through agentgateway. ADR-0011's proxy-held token mode
-  is not covered by the generated agentgateway config and has not been run through agentgateway.
-  ADR-0018 covers API-key (`x-api-key`) injection only.
+- A live check of subscription (OAuth bearer) injection: a real subscription token through
+  agentgateway to the real API, with a real Claude Code client, and the run under srt in a pod.
+  The generated config and a stub-level measurement of the generated files are done (see "Now").
+  Two named checks for that run: a sandboxed harness cannot reach the gateway's stats and
+  readiness ports (127.0.0.1:15020 and 127.0.0.1:15021); and opencode with `auth: subscription`.
 - A visual editor as a view over the workflow YAML.
 - An outer orchestrator that starts Workcells.
 - Dockerfile and Kubernetes manifests, shaped by the spike results.

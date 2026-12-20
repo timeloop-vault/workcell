@@ -849,6 +849,59 @@ mod tests {
         }
     }
 
+    const SUB_FILE: &str = "/run/secrets/example-subscription-token";
+
+    /// `gateway_yaml` with `auth: subscription` and a token file at `SUB_FILE`.
+    fn subscription_yaml(sandbox: &str) -> String {
+        gateway_yaml(sandbox)
+            .replace(KEY_FILE, SUB_FILE)
+            .replace("secret: k\n", "secret: k\n    auth: subscription\n")
+    }
+
+    #[test]
+    fn a_subscription_file_secret_joins_deny_read_and_stays_in_one_file() {
+        for harness in [CLAUDE, OPENCODE] {
+            let files = files_for(&subscription_yaml(""), harness);
+            assert_eq!(srt_lists(&files).1, [SUB_FILE]);
+            let yaml = subscription_yaml("sandbox:\n  kind: srt\n  deny_read: [/run/other]\n");
+            assert_eq!(
+                srt_lists(&files_for(&yaml, harness)).1,
+                ["/run/other", SUB_FILE]
+            );
+            for f in &files {
+                if f.path == AGENTGATEWAY_CONFIG_PATH {
+                    assert!(f.contents.contains(SUB_FILE));
+                } else if f.path != ENGINE_JSON_PATH {
+                    assert!(!f.contents.contains(SUB_FILE), "{}", f.path);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_subscription_tree_holds_no_token_value() {
+        for harness in [CLAUDE, OPENCODE] {
+            let files = files_for(&subscription_yaml(""), harness);
+            for f in &files {
+                let mut rest = f.contents.replace(PLACEHOLDER_CREDENTIAL, "");
+                if f.path == AGENTGATEWAY_CONFIG_PATH {
+                    // The one legitimate `Bearer` is the header prefix the gateway adds. Any
+                    // other occurrence, or a token after it, would still trip the check.
+                    assert_eq!(rest.matches("prefix: \"Bearer \"").count(), 1, "{rest}");
+                    rest = rest.replace("prefix: \"Bearer \"", "");
+                }
+                assert!(
+                    !rest.contains("sk-") && !rest.contains("Bearer"),
+                    "{}",
+                    f.path
+                );
+                if f.path != AGENTGATEWAY_CONFIG_PATH {
+                    assert!(!f.contents.contains("oauth-2025-04-20"), "{}", f.path);
+                }
+            }
+        }
+    }
+
     #[test]
     fn claude_env_is_unchanged_by_a_gateway() {
         let engine = engine(&files_for(&gateway_yaml(""), CLAUDE));

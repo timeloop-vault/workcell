@@ -133,6 +133,13 @@ fn golden_gateway_opencode() {
 }
 
 #[test]
+fn golden_gateway_subscription() {
+    let yaml = fs::read_to_string(fixtures().join("gateway-subscription/workcell.yaml")).unwrap();
+    let files = generate_for(&load(&yaml).unwrap(), HarnessKind::ClaudeCode).unwrap();
+    check_golden("gateway-subscription/expected", &files);
+}
+
+#[test]
 fn the_gateway_tree_has_the_agentgateway_file_for_both_harnesses() {
     for harness in [HarnessKind::ClaudeCode, HarnessKind::Opencode] {
         let files = gateway_files(harness);

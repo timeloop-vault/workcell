@@ -150,6 +150,12 @@ pub enum GatewayError {
     /// `model_proxy.url` has a port outside 1-65535.
     #[error("model_proxy.url port must be between 1 and 65535")]
     UrlPortRange,
+    /// `model_proxy.url` uses a port the gateway keeps for its own stats or readiness listener.
+    #[error(
+        "model_proxy.url port must not be 15020 or 15021; the gateway keeps them for stats and \
+         readiness"
+    )]
+    UrlPortReserved,
     /// `model_proxy.url` has a path.
     #[error("model_proxy.url must have no path when a gateway is configured")]
     UrlHasPath,

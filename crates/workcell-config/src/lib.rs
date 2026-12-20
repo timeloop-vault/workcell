@@ -12,7 +12,8 @@
 //! [`workcell_engine::EngineConfig`]) and the permissions file of the selected harness only,
 //! plus the agentgateway config when `model_proxy.gateway` is set. [`write_tree`] puts that tree
 //! on disk. Secret values are never read; only the agentgateway config and the srt `deny_read`
-//! list carry a secret's reference (file path or variable name), and only for the gateway key.
+//! list carry a secret's reference (file path or variable name), and only for the gateway key
+//! or the subscription token.
 //!
 //! See docs/adr/0004-generic-config-and-generator.md for the generic config and generator,
 //! docs/adr/0013-harness-permission-policy.md for the permission ceiling and the ask-everything
@@ -31,7 +32,7 @@ pub use generate::{
     GeneratedFile, OPENCODE_ASK_ALL_JSON, OPENCODE_CONFIG_PATH, generate, generate_for, write_tree,
 };
 pub use model::{
-    Agent, Gateway, GatewayProvider, HarnessKey, HarnessSettings, ModelProxy, SandboxKind,
-    SandboxSettings, SecretSource, WorkcellConfig, harness_name, parse_harness,
+    Agent, Gateway, GatewayAuth, GatewayProvider, HarnessKey, HarnessSettings, ModelProxy,
+    SandboxKind, SandboxSettings, SecretSource, WorkcellConfig, harness_name, parse_harness,
 };
 pub use validate::{CONFIG_VERSION, load};

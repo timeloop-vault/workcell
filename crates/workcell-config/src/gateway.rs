@@ -5,9 +5,23 @@
 //! never the key itself.
 
 use crate::error::{GatewayError, GenerateError};
-use crate::model::{GatewayProvider, SecretSource, WorkcellConfig};
+use crate::model::{GatewayAuth, GatewayProvider, SecretSource, WorkcellConfig};
 use crate::validate::{host_of_url, is_absolute};
 use serde::Serialize;
+
+/// A CEL expression for the `anthropic-beta` request header in subscription mode. Anthropic
+/// accepts an OAuth bearer token only when the header lists `oauth-2025-04-20`. The expression
+/// keeps whatever the client already sent and leaves `oauth-2025-04-20` in the header exactly
+/// once: it appends the flag when the header is present without it, sets the header to the flag
+/// alone when the header is absent, and changes nothing when the flag is already there.
+pub(crate) const OAUTH_BETA_CEL: &str = r#""anthropic-beta" in request.headers ? (request.headers["anthropic-beta"].contains("oauth-2025-04-20") ? request.headers["anthropic-beta"] : request.headers["anthropic-beta"] + ",oauth-2025-04-20") : "oauth-2025-04-20""#;
+
+/// agentgateway's default readiness port. The generated config pins it to loopback, so
+/// `model_proxy.url` may not use it.
+pub(crate) const READINESS_PORT: u16 = 15021;
+/// agentgateway's default stats port. The generated config pins it to loopback, so
+/// `model_proxy.url` may not use it.
+pub(crate) const STATS_PORT: u16 = 15020;
 
 /// Everything the generator needs from a valid gateway section.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +29,7 @@ pub(crate) struct GatewayPlan {
     /// The port the gateway listens on, from `model_proxy.url`.
     pub port: u16,
     provider: GatewayProvider,
+    auth: GatewayAuth,
     upstream: Option<String>,
     secret: SecretSource,
 }
@@ -38,11 +53,57 @@ impl GatewayPlan {
         let provider = match self.provider {
             GatewayProvider::Anthropic => "anthropic",
         };
-        let api_key = match &self.secret {
-            SecretSource::File(path) => ApiKey::File { file: path },
-            SecretSource::Env(var) => ApiKey::Env(format!("${var}")),
+        let secret = match &self.secret {
+            SecretSource::File(path) => SecretRef::File { file: path },
+            SecretSource::Env(var) => SecretRef::Env(format!("${var}")),
         };
+        let base_url = self.upstream.as_deref();
+        let (policies, params, auth) = match self.auth {
+            GatewayAuth::ApiKey => (
+                None,
+                Some(Params {
+                    base_url,
+                    api_key: Some(secret),
+                }),
+                None,
+            ),
+            GatewayAuth::Subscription => (
+                Some(Policies {
+                    transformations: Transformations {
+                        request: RequestTransform {
+                            set: SetHeaders {
+                                anthropic_beta: OAUTH_BETA_CEL,
+                            },
+                        },
+                    },
+                }),
+                // No upstream means no `params` at all.
+                base_url.map(|base_url| Params {
+                    base_url: Some(base_url),
+                    api_key: None,
+                }),
+                Some(Auth {
+                    key: AuthKey {
+                        value: secret,
+                        location: Location {
+                            header: HeaderLocation {
+                                name: "Authorization",
+                                prefix: "Bearer ",
+                            },
+                        },
+                    },
+                }),
+            ),
+        };
+        let readiness_addr = format!("127.0.0.1:{READINESS_PORT}");
+        let stats_addr = format!("127.0.0.1:{STATS_PORT}");
         let file = File {
+            config: Management {
+                // A quoted string: a bare `off` is a YAML boolean.
+                admin_addr: "off",
+                readiness_addr: &readiness_addr,
+                stats_addr: &stats_addr,
+            },
             gateways: Gateways {
                 models: Listener {
                     port: self.port,
@@ -51,13 +112,12 @@ impl GatewayPlan {
             },
             llm: Llm {
                 gateways: "models",
+                policies,
                 models: [Model {
                     name: "*",
                     provider,
-                    params: Params {
-                        base_url: self.upstream.as_deref(),
-                        api_key,
-                    },
+                    params,
+                    auth,
                 }],
             },
         };
@@ -69,8 +129,19 @@ impl GatewayPlan {
 
 #[derive(Serialize)]
 struct File<'a> {
+    config: Management<'a>,
     gateways: Gateways<'a>,
     llm: Llm<'a>,
+}
+
+/// The management endpoints (ADR-0009 hardening): no admin interface, loopback-only stats and
+/// readiness listeners.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Management<'a> {
+    admin_addr: &'a str,
+    readiness_addr: &'a str,
+    stats_addr: &'a str,
 }
 
 #[derive(Serialize)]
@@ -88,14 +159,40 @@ struct Listener<'a> {
 #[derive(Serialize)]
 struct Llm<'a> {
     gateways: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policies: Option<Policies<'a>>,
     models: [Model<'a>; 1],
+}
+
+#[derive(Serialize)]
+struct Policies<'a> {
+    transformations: Transformations<'a>,
+}
+
+#[derive(Serialize)]
+struct Transformations<'a> {
+    request: RequestTransform<'a>,
+}
+
+#[derive(Serialize)]
+struct RequestTransform<'a> {
+    set: SetHeaders<'a>,
+}
+
+#[derive(Serialize)]
+struct SetHeaders<'a> {
+    #[serde(rename = "anthropic-beta")]
+    anthropic_beta: &'a str,
 }
 
 #[derive(Serialize)]
 struct Model<'a> {
     name: &'a str,
     provider: &'a str,
-    params: Params<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<Params<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<Auth<'a>>,
 }
 
 #[derive(Serialize)]
@@ -103,14 +200,38 @@ struct Model<'a> {
 struct Params<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     base_url: Option<&'a str>,
-    api_key: ApiKey<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_key: Option<SecretRef<'a>>,
+}
+
+/// A reference to the secret: a file path or a variable name, never the value.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SecretRef<'a> {
+    File { file: &'a str },
+    Env(String),
 }
 
 #[derive(Serialize)]
-#[serde(untagged)]
-enum ApiKey<'a> {
-    File { file: &'a str },
-    Env(String),
+struct Auth<'a> {
+    key: AuthKey<'a>,
+}
+
+#[derive(Serialize)]
+struct AuthKey<'a> {
+    value: SecretRef<'a>,
+    location: Location<'a>,
+}
+
+#[derive(Serialize)]
+struct Location<'a> {
+    header: HeaderLocation<'a>,
+}
+
+#[derive(Serialize)]
+struct HeaderLocation<'a> {
+    name: &'a str,
+    prefix: &'a str,
 }
 
 /// The gateway plan for `config`: `None` without a gateway section, an error when the section
@@ -157,6 +278,7 @@ pub(crate) fn plan(config: &WorkcellConfig) -> Result<Option<GatewayPlan>, Gatew
     Ok(Some(GatewayPlan {
         port,
         provider: gateway.provider,
+        auth: gateway.auth,
         upstream: gateway.upstream.clone(),
         secret,
     }))
@@ -176,6 +298,7 @@ fn listen_port(url: &str) -> Result<u16, GatewayError> {
         .ok_or(GatewayError::UrlPortMissing)?;
     // Digits only was checked by `host_of_url`; a huge value fails the parse.
     match port.parse::<u16>() {
+        Ok(p) if p == READINESS_PORT || p == STATS_PORT => Err(GatewayError::UrlPortReserved),
         Ok(p) if p != 0 => Ok(p),
         _ => Err(GatewayError::UrlPortRange),
     }
@@ -415,6 +538,11 @@ mod tests {
         assert_eq!(
             value,
             json!({
+                "config": {
+                    "adminAddr": "off",
+                    "readinessAddr": "127.0.0.1:15021",
+                    "statsAddr": "127.0.0.1:15020"
+                },
                 "gateways": {"models": {"port": 4000, "bindAddress": "127.0.0.1"}},
                 "llm": {
                     "gateways": "models",
@@ -429,6 +557,222 @@ mod tests {
                 }
             })
         );
+    }
+
+    const SUB: &str =
+        "    provider: anthropic\n    secret: example-model-key\n    auth: subscription\n";
+    const SUB_ENV: &str =
+        "    provider: anthropic\n    secret: example-git-token\n    auth: subscription\n";
+
+    #[test]
+    fn auth_defaults_to_api_key() {
+        let implicit = rendered(&yaml(URL, GW));
+        let explicit = rendered(&yaml(URL, &format!("{GW}    auth: api-key\n")));
+        assert_eq!(implicit, explicit);
+        let value = parsed(&yaml(URL, GW));
+        let model = &value["llm"]["models"][0];
+        assert!(model.get("auth").is_none());
+        assert!(value["llm"].get("policies").is_none());
+        assert!(model["params"].get("apiKey").is_some());
+    }
+
+    #[test]
+    fn an_unknown_auth_value_is_refused() {
+        for bad in ["bearer", "oauth", "API-KEY", "\"\"", "1"] {
+            let lines = format!("{GW}    auth: {bad}\n");
+            assert!(
+                matches!(
+                    load(&yaml(URL, &lines)).unwrap_err(),
+                    ConfigError::Yaml { .. }
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_subscription_file_secret_round_trips_exactly() {
+        let lines = format!("{SUB}    upstream: https://api.example.com/v1\n");
+        let value = parsed(&yaml(URL, &lines));
+        assert_eq!(
+            value,
+            json!({
+                "config": {
+                    "adminAddr": "off",
+                    "readinessAddr": "127.0.0.1:15021",
+                    "statsAddr": "127.0.0.1:15020"
+                },
+                "gateways": {"models": {"port": 4000, "bindAddress": "127.0.0.1"}},
+                "llm": {
+                    "gateways": "models",
+                    "policies": {"transformations": {"request": {"set": {
+                        "anthropic-beta": OAUTH_BETA_CEL
+                    }}}},
+                    "models": [{
+                        "name": "*",
+                        "provider": "anthropic",
+                        "params": {"baseUrl": "https://api.example.com/v1"},
+                        "auth": {"key": {
+                            "value": {"file": "/run/secrets/example-model-key"},
+                            "location": {"header": {
+                                "name": "Authorization",
+                                "prefix": "Bearer "
+                            }}
+                        }}
+                    }]
+                }
+            })
+        );
+        assert_eq!(
+            value["llm"]["policies"]["transformations"]["request"]["set"]["anthropic-beta"],
+            json!(
+                "\"anthropic-beta\" in request.headers ? (request.headers[\"anthropic-beta\"].contains(\"oauth-2025-04-20\") ? request.headers[\"anthropic-beta\"] : request.headers[\"anthropic-beta\"] + \",oauth-2025-04-20\") : \"oauth-2025-04-20\""
+            )
+        );
+    }
+
+    #[test]
+    fn a_subscription_without_an_upstream_has_no_params() {
+        let value = parsed(&yaml(URL, SUB));
+        let model = &value["llm"]["models"][0];
+        assert!(model.get("params").is_none(), "{model}");
+        assert_eq!(
+            model["auth"]["key"]["value"],
+            json!({"file": "/run/secrets/example-model-key"})
+        );
+    }
+
+    #[test]
+    fn a_subscription_env_secret_is_a_plain_reference() {
+        let text = rendered(&yaml(URL, SUB_ENV));
+        assert!(text.contains("value: $EXAMPLE_GIT_TOKEN\n"), "{text}");
+        assert!(!text.contains("file:"), "{text}");
+        let value = parsed(&yaml(URL, SUB_ENV));
+        assert_eq!(
+            value["llm"]["models"][0]["auth"]["key"]["value"],
+            json!("$EXAMPLE_GIT_TOKEN")
+        );
+    }
+
+    #[test]
+    fn subscription_mode_has_no_api_key_and_api_key_mode_has_no_auth_or_policies() {
+        let sub = rendered(&yaml(URL, SUB));
+        assert!(!sub.contains("apiKey"), "{sub}");
+        let key = rendered(&yaml(URL, GW));
+        for needle in ["auth:", "policies", "Authorization", "anthropic-beta"] {
+            assert!(!key.contains(needle), "{needle} in {key}");
+        }
+    }
+
+    #[test]
+    fn the_checks_apply_to_subscription_mode_too() {
+        let relative = yaml(URL, SUB).replace(
+            "file: /run/secrets/example-model-key",
+            "file: run/secrets/example-model-key",
+        );
+        assert_eq!(
+            gateway_err(&relative),
+            GatewayError::RelativeSecretFile {
+                secret: "example-model-key".into()
+            }
+        );
+        assert_eq!(
+            gateway_err(&yaml(
+                URL,
+                "    provider: anthropic\n    secret: gone\n    auth: subscription\n"
+            )),
+            GatewayError::UnknownSecret {
+                secret: "gone".into()
+            }
+        );
+        let lines = format!("{SUB}    upstream: ftp://api.example.com\n");
+        assert_eq!(
+            gateway_err(&yaml(URL, &lines)),
+            GatewayError::Upstream(ModelProxyUrlError::Scheme)
+        );
+    }
+
+    /// Every string in the document, at any depth.
+    fn strings(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
+            Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn every_generated_file_carries_the_management_baseline() {
+        use crate::generate::generate_for;
+        use workcell_engine::HarnessKind;
+        let secrets = ["example-model-key", "example-git-token"];
+        for harness in [HarnessKind::ClaudeCode, HarnessKind::Opencode] {
+            for secret in secrets {
+                for upstream in [false, true] {
+                    for auth in ["api-key", "subscription"] {
+                        let mut lines = format!(
+                            "    provider: anthropic\n    secret: {secret}\n    auth: {auth}\n"
+                        );
+                        if upstream {
+                            lines.push_str("    upstream: https://api.example.com/v1\n");
+                        }
+                        let config = load(&yaml(URL, &lines)).unwrap();
+                        let files = generate_for(&config, harness).unwrap();
+                        let file = files
+                            .iter()
+                            .find(|f| f.path == AGENTGATEWAY_CONFIG_PATH)
+                            .unwrap();
+                        let value: Value = serde_saphyr::from_str(&file.contents).unwrap();
+                        let label = format!("{harness:?} {secret} {upstream} {auth}");
+                        assert_eq!(value["config"]["adminAddr"], json!("off"), "{label}");
+                        for key in ["readinessAddr", "statsAddr"] {
+                            let addr = value["config"][key].as_str().unwrap();
+                            assert!(addr.starts_with("127.0.0.1:"), "{label} {key} {addr}");
+                        }
+                        assert_eq!(
+                            value["config"]["readinessAddr"],
+                            json!(format!("127.0.0.1:{READINESS_PORT}")),
+                            "{label}"
+                        );
+                        assert_eq!(
+                            value["config"]["statsAddr"],
+                            json!(format!("127.0.0.1:{STATS_PORT}")),
+                            "{label}"
+                        );
+                        assert_eq!(
+                            value["gateways"]["models"]["bindAddress"],
+                            json!("127.0.0.1"),
+                            "{label}"
+                        );
+                        let mut all = Vec::new();
+                        strings(&value, &mut all);
+                        for s in all {
+                            for bad in ["0.0.0.0", "[::]", "*:"] {
+                                assert!(!s.starts_with(bad), "{label}: {s}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_reserved_management_ports_are_refused() {
+        for port in [READINESS_PORT, STATS_PORT] {
+            let url = format!("http://model-proxy.workcell.internal:{port}");
+            let e = gateway_err(&yaml(&url, GW));
+            assert_eq!(e, GatewayError::UrlPortReserved, "{port}");
+            let shown = e.to_string();
+            assert!(shown.contains("15020") && shown.contains("15021"));
+            assert!(!shown.contains("model-proxy.workcell.internal") && !shown.contains("://"));
+        }
+        // The neighbours are fine.
+        for port in [15019, 15022] {
+            let url = format!("http://model-proxy.workcell.internal:{port}");
+            assert!(load(&yaml(&url, GW)).is_ok(), "{port}");
+        }
     }
 
     #[test]
