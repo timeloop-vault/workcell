@@ -28,7 +28,8 @@ Decisions by the owner (2026-12-21):
 Files in this spike:
 
 - `README.md`: this note.
-- [ADR-proposal.md](ADR-proposal.md): the proposed ADR that records what the spike found.
+- [ADR-0029](../../docs/adr/0029-visual-workflow-editor.md): the proposed ADR that records
+  what the spike found. It is now ADR-0029 in the log.
 - [constructs-to-boxes.html](constructs-to-boxes.html): an illustration of how constructs become
   boxes, containers and wires. Open it in a browser.
 - [check-core/](check-core/RESULTS.md): the experiment on running parse and static checks outside
@@ -511,7 +512,7 @@ Question: does a visual editor fit the current ADRs? Answer: yes. A visual edito
 current ADRs with no ADR superseded, provided its source of truth is the workflow YAML and its
 wiring is constrained by the workflow format. Box placement is free and lives in a sidecar.
 Node-RED or Blueprints style wiring does not fit, for the reasons in section 3. The proposed ADR
-is in [ADR-proposal.md](ADR-proposal.md).
+is [ADR-0029](../../docs/adr/0029-visual-workflow-editor.md).
 
 | ADR | Fit | What the editor asks of it |
 |-----|-----|----------------------------|
@@ -530,7 +531,7 @@ Stresses, from the measurements:
 - `fork` and `listen` parse but are refused at run start.
 - GPUI is pre-1.0.
 
-Recommended changes. These are this spike's judgment, and ADR-proposal.md carries them.
+Recommended changes. These are this spike's judgment, and ADR-0029 carries them.
 
 1. A `workcell-workflow` crate holding model, parse, expr and static validation. The engine
    depends on it and re-exports it.

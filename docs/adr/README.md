@@ -45,6 +45,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0026 | [The forge token lives only in agentgateway behind per-repository git routes](0026-forge-token-only-in-agentgateway.md) | Accepted | 2026-12-21 |
 | 0027 | [Conditional control flow: `if`, `switch`, `set` and forward `then`](0027-conditional-control-flow.md) | Accepted | 2026-12-21 |
 | 0028 | [Loops, error handling and waits: `for`, `try`/`catch`/`retry`, `wait`, container data flow](0028-loops-error-handling-and-waits.md) | Accepted | 2026-12-21 |
+| 0029 | [Visual workflow editor: a visual canvas over the workflow YAML](0029-visual-workflow-editor.md) | Proposed | 2026-12-21 |
 
 ## Status vocabulary
 

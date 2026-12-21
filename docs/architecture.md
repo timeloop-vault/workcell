@@ -271,8 +271,18 @@ and the MCP stdio wrapper are not generated yet, so ADR-0009's baseline is still
 Crate: [`crates/workcell-config`](../crates/workcell-config), which
 depends on `workcell-engine` for the shared types.
 
-Everything above except the external clients and upstreams lives in one container
-([ADR-0001](adr/0001-one-container.md)). The implementation language is Rust
+**Workflow editor (proposed, not built).** A desktop authoring tool that runs outside the
+container. It is a visual canvas over the workflow YAML, which stays the source of truth, with no
+format change. Box positions and view state go in a sidecar file that the engine never reads. It
+shares parsing and static checks with the engine through a planned `workcell-workflow` crate,
+split out of `workcell-engine`. It saves by splicing edits into the original text. It is its own
+binary crate, on GPUI. See [ADR-0029](adr/0029-visual-workflow-editor.md) (Proposed) and the
+diagram in the spike README,
+[Proposed architecture](../spikes/visual-editor/README.md#proposed-architecture). Figure 1 does
+not show the editor, because it is not part of the running cell.
+
+Everything above except the external clients, upstreams and the workflow editor lives in one
+container ([ADR-0001](adr/0001-one-container.md)). The implementation language is Rust
 ([ADR-0006](adr/0006-implementation-language-rust.md)).
 
 ## Figure 1: runtime data flow
@@ -1398,7 +1408,7 @@ authoritative.
 
 ## Spikes
 
-Six spikes are done. Each is throwaway code in its own directory under `spikes/` and ended with
+Seven spikes are done. Each is throwaway code in its own directory under `spikes/` and ended with
 an ADR.
 
 - **Spike A, sandbox in a pod** (`spikes/sandbox-in-pod/`): sandbox-runtime runs in a pod. See
@@ -1416,6 +1426,9 @@ an ADR.
 - **Spike F, git route** (`spikes/git-route/`): git clone, fetch and push through agentgateway
   with the forge credential injected there, one strict route per endpoint. See
   [ADR-0026](adr/0026-forge-token-only-in-agentgateway.md).
+- **Spike G, visual editor** (`spikes/visual-editor/`): a visual canvas editor over the workflow
+  YAML fits the accepted ADRs, with layout in a sidecar file. See
+  [ADR-0029](adr/0029-visual-workflow-editor.md) (Proposed).
 
 ## Open questions
 

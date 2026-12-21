@@ -22,7 +22,7 @@ the design is in [`architecture.md`](architecture.md).
 - Run input, structured step results and runtime expressions (jq through jaq), recorded in
   [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (roadmap N4). Implemented in
   the engine.
-- Six spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
+- Seven spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
     profile narrowed to the resolved default plus five syscalls.
@@ -37,6 +37,8 @@ the design is in [`architecture.md`](architecture.md).
   - F, `spikes/git-route/`: git clone, fetch and push through agentgateway with the forge
     credential injected there. Result: an accepted ADR
     ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)).
+  - G, `spikes/visual-editor/`: a visual canvas editor over the workflow YAML. Result:
+    [ADR-0029](adr/0029-visual-workflow-editor.md), Proposed.
 - First implementation slices:
   - Engine skeleton: [ADR-0014](adr/0014-workflow-engine-skeleton.md).
   - ACP step executor: [ADR-0015](adr/0015-acp-step-executor.md).
@@ -217,6 +219,22 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - **Durable waits** (N11). A `wait` or a `Waiting` run must survive a restart of `serve`. Open.
     Until then, a `wait` and a retry delay start again in full after a restart, unless the next
     attempt already has events ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
+- Visual workflow editor ([ADR-0029](adr/0029-visual-workflow-editor.md), Proposed). Nothing is
+  built. The staged plan is in
+  [section 7 of the spike README](../spikes/visual-editor/README.md#7-conclusion-and-staged-plan).
+  - Stage 0, the first step: split out the `workcell-workflow` crate, with no behaviour change.
+    Depends on nothing.
+  - Stage 1: diagnostics with source spans and task addresses, and lossless span splicing as a
+    library. Depends on stage 0.
+  - Stage 2: a GPUI canvas prototype, one `for` container with an agent box and a multi-line
+    prompt field, with pan, zoom and free placement. Depends on nothing.
+  - Stage 3: a read-only viewer with automatic layout, live checks, reload and the sidecar.
+    Depends on stages 1 and 2.
+  - Stage 4: property edits (prompt, agent, durations, expressions). Depends on stage 3.
+  - Stage 5: structural edits (insert, move, remove, wrap, `then` and switch wires, a new
+    workflow), keeping sidecar entries in step. Depends on stage 4.
+  - Stage 6, later and optional: run status on the diagram. Depends on the control plane's REST
+    API.
 - Test what ADR-0012 leaves untested: arm64, SELinux hosts, and a comparison against containerd's
   own default profile. (A model round trip in a harness was done in the live run of 2026-12-20,
   and a Docker-only host in the plain-container run of the same day.)
@@ -259,6 +277,5 @@ and a way to approve or cancel a step (ADR-0024, Accepted, decides approval over
 - Live runs beyond the first one: another host, arm64, and opencode with `auth: subscription`.
   The first live check of subscription (OAuth bearer) injection is done (see "Done"), including
   the sandbox's lack of reach to ports 15020 and 15021.
-- A visual editor as a view over the workflow YAML.
 - An outer orchestrator that starts Workcells.
 - Dockerfile and Kubernetes manifests, shaped by the spike results.

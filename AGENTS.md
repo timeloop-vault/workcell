@@ -38,7 +38,7 @@ docs/roadmap.md
 docs/adr/README.md        index + how to add an ADR
 docs/adr/template.md
 docs/adr/NNNN-title.md
-spikes/<name>/            throwaway; each ends with a proposed ADR (six done, see Spikes)
+spikes/<name>/            throwaway; each ends with a proposed ADR (seven done, see Spikes)
 scripts/live-e2e/         live end-to-end bed: a colima/k3s pod (run.sh) or a plain Docker
                           container (container.sh), six live checks, README
 ```
@@ -172,6 +172,8 @@ Completed spikes:
   [ADR-0013](docs/adr/0013-harness-permission-policy.md).
 - `spikes/git-route/`: git smart HTTP through agentgateway with injected forge auth.
   [ADR-0026](docs/adr/0026-forge-token-only-in-agentgateway.md).
+- `spikes/visual-editor/`: a visual canvas editor over the workflow YAML.
+  [ADR-0029](docs/adr/0029-visual-workflow-editor.md) (Proposed).
 
 ## Docs and diagrams
 
