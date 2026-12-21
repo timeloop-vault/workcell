@@ -1,6 +1,6 @@
 # 0029. Visual workflow editor: a visual canvas over the workflow YAML
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 
 ## Context
@@ -175,4 +175,4 @@ Follow-ups:
 
 - A later ADR for the crate split. The toolkit is decided here, so it needs no separate ADR.
 - [docs/architecture.md](../architecture.md) and [docs/roadmap.md](../roadmap.md) both describe
-  the editor as proposed, and are updated as stages land.
+  the editor as not built yet, and are updated as stages land.

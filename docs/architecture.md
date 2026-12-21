@@ -271,12 +271,12 @@ and the MCP stdio wrapper are not generated yet, so ADR-0009's baseline is still
 Crate: [`crates/workcell-config`](../crates/workcell-config), which
 depends on `workcell-engine` for the shared types.
 
-**Workflow editor (proposed, not built).** A desktop authoring tool that runs outside the
+**Workflow editor (accepted, not built).** A desktop authoring tool that runs outside the
 container. It is a visual canvas over the workflow YAML, which stays the source of truth, with no
 format change. Box positions and view state go in a sidecar file that the engine never reads. It
 shares parsing and static checks with the engine through a planned `workcell-workflow` crate,
 split out of `workcell-engine`. It saves by splicing edits into the original text. It is its own
-binary crate, on GPUI. See [ADR-0029](adr/0029-visual-workflow-editor.md) (Proposed) and the
+binary crate, on GPUI. See [ADR-0029](adr/0029-visual-workflow-editor.md) (Accepted) and the
 diagram in the spike README,
 [Proposed architecture](../spikes/visual-editor/README.md#proposed-architecture). Figure 1 does
 not show the editor, because it is not part of the running cell.
@@ -1428,7 +1428,7 @@ an ADR.
   [ADR-0026](adr/0026-forge-token-only-in-agentgateway.md).
 - **Spike G, visual editor** (`spikes/visual-editor/`): a visual canvas editor over the workflow
   YAML fits the accepted ADRs, with layout in a sidecar file. See
-  [ADR-0029](adr/0029-visual-workflow-editor.md) (Proposed).
+  [ADR-0029](adr/0029-visual-workflow-editor.md) (Accepted).
 
 ## Open questions
 

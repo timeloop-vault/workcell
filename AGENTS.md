@@ -173,7 +173,7 @@ Completed spikes:
 - `spikes/git-route/`: git smart HTTP through agentgateway with injected forge auth.
   [ADR-0026](docs/adr/0026-forge-token-only-in-agentgateway.md).
 - `spikes/visual-editor/`: a visual canvas editor over the workflow YAML.
-  [ADR-0029](docs/adr/0029-visual-workflow-editor.md) (Proposed).
+  [ADR-0029](docs/adr/0029-visual-workflow-editor.md).
 
 ## Docs and diagrams
 

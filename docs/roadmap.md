@@ -38,7 +38,7 @@ the design is in [`architecture.md`](architecture.md).
     credential injected there. Result: an accepted ADR
     ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)).
   - G, `spikes/visual-editor/`: a visual canvas editor over the workflow YAML. Result:
-    [ADR-0029](adr/0029-visual-workflow-editor.md), Proposed.
+    [ADR-0029](adr/0029-visual-workflow-editor.md), Accepted.
 - First implementation slices:
   - Engine skeleton: [ADR-0014](adr/0014-workflow-engine-skeleton.md).
   - ACP step executor: [ADR-0015](adr/0015-acp-step-executor.md).
@@ -219,7 +219,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - **Durable waits** (N11). A `wait` or a `Waiting` run must survive a restart of `serve`. Open.
     Until then, a `wait` and a retry delay start again in full after a restart, unless the next
     attempt already has events ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
-- Visual workflow editor ([ADR-0029](adr/0029-visual-workflow-editor.md), Proposed). Nothing is
+- Visual workflow editor ([ADR-0029](adr/0029-visual-workflow-editor.md), Accepted). Nothing is
   built. The staged plan is in
   [section 7 of the spike README](../spikes/visual-editor/README.md#7-conclusion-and-staged-plan).
   - Stage 0, the first step: split out the `workcell-workflow` crate, with no behaviour change.

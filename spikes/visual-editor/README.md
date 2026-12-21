@@ -28,7 +28,7 @@ Decisions by the owner (2026-12-21):
 Files in this spike:
 
 - `README.md`: this note.
-- [ADR-0029](../../docs/adr/0029-visual-workflow-editor.md): the proposed ADR that records
+- [ADR-0029](../../docs/adr/0029-visual-workflow-editor.md): the accepted ADR that records
   what the spike found. It is now ADR-0029 in the log.
 - [constructs-to-boxes.html](constructs-to-boxes.html): an illustration of how constructs become
   boxes, containers and wires. Open it in a browser.
@@ -511,7 +511,7 @@ authoritative, and nothing in it is built.
 Question: does a visual editor fit the current ADRs? Answer: yes. A visual editor fits the
 current ADRs with no ADR superseded, provided its source of truth is the workflow YAML and its
 wiring is constrained by the workflow format. Box placement is free and lives in a sidecar.
-Node-RED or Blueprints style wiring does not fit, for the reasons in section 3. The proposed ADR
+Node-RED or Blueprints style wiring does not fit, for the reasons in section 3. The accepted ADR
 is [ADR-0029](../../docs/adr/0029-visual-workflow-editor.md).
 
 | ADR | Fit | What the editor asks of it |
