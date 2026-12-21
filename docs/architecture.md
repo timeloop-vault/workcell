@@ -25,8 +25,8 @@ directory), then serves `POST /v1/runs` (start, answers 202), `GET /v1/runs/{run
 authentication, and refuses a non-loopback address unless `--allow-non-loopback` is given. A2A and
 MCP, cancel, the approval API and authentication are not built. Figure 8 shows one run.
 
-Proposed, not built: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Proposed) says that one
-Workcell, a "cell", runs one task, started and removed by a generic launcher (for example an IDE
+Accepted, not built: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) decides that
+one Workcell, a "cell", runs one task, started and removed by a generic launcher (for example an IDE
 or a scheduler) that talks to it over REST, A2A and an event stream. Figure 11 shows it and
 [reference-workflow.md](reference-workflow.md) walks one workflow through it.
 
@@ -1023,7 +1023,7 @@ text is authoritative.
 
 ## Figure 11: one cell, one task (target)
 
-Target, not built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Proposed.
+Target, not built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Accepted.
 
 ```mermaid
 flowchart LR
@@ -1128,7 +1128,7 @@ agentgateway can pass smart HTTP, including large pushes, with injected Basic au
 and needs a spike. The fallback is weaker (the engine holds the token and hands it to git through
 a credential helper outside the sandbox) and would need its own ADR.
 
-Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Proposed) and
+Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) and
 [reference-workflow.md](reference-workflow.md). Non-normative: the text is authoritative.
 
 ## Security model in brief
@@ -1202,9 +1202,9 @@ Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Proposed) and
   layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
   human a say. It must never be relied on to contain a compromised or misbehaving harness, to limit
   paths or hosts, to protect secrets, or to limit what an allowed shell command does.
-- Proposed, not built ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed; Figure 11):
-  forge credentials would stay in the proxy layer, in agentgateway only. Deterministic workspace
-  steps (commit, test) would run in their own srt sandboxes with no secrets, and no sandbox could
+- Accepted, not built ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted; Figure 11):
+  forge credentials stay in the proxy layer, in agentgateway only. Deterministic workspace
+  steps (commit, test) run in their own srt sandboxes with no secrets, and no sandbox could
   reach the forge API route. That closes the confused deputy for sandboxed steps only. The forge
   routes are unauthenticated loopback listeners, so a process that runs outside srt could reach
   them. The git hardening settings answer only some git vectors; the rest depends on `.git/config`
@@ -1274,8 +1274,8 @@ policy (ADR-0013).
   harness can make its own next step fail by replacing an engine-placed entry in its `home` with
   one it owns; the engine refuses it (`ForeignOwner`) and does not repair it. A harness that
   cannot be stopped is reported (`HarnessStuck`) and left running. A harness-uid process outside
-  srt can call the unauthenticated REST API. ADR-0024 (Proposed) would make "harness uid per run"
-  moot inside a one-task cell.
+  srt can call the unauthenticated REST API. Inside a one-task cell, "harness uid per run" is
+  moot (ADR-0024, Accepted, not built).
 - **Who holds the session key.** Answered by
   [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md) (Accepted): `serve` generates a
   fresh key per gateway start and holds it only in the gateway's environment.
@@ -1294,14 +1294,16 @@ policy (ADR-0013).
   agentgateway and checks that the proxy hostname resolves only to `127.0.0.1`
   ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). A2A and MCP on
   the control plane. A lock that keeps a second `serve` process off the same database file;
-  today it is an assumption and not enforced. ADR-0024 (Proposed) adds A2A on the control plane as
-  the human-in-the-loop channel ([ADR-0024](adr/0024-a-workcell-runs-one-task.md); Figure 11).
-- **Where the director lives.** A director is an agent that triages tasks and decides which can
-  run in parallel. Three options: it stays in the launcher; it is a director cell with a narrow
-  `launch_cell` tool through the MCP proxy; or it is a director cell that returns a plan the
-  launcher carries out. The second gives a sandboxed agent a tool that starts containers, which
-  widens the sandbox boundary and would need its own ADR. The project owner deferred this
-  ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed).
+  today it is an assumption and not enforced.
+  [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) decides A2A on the control plane as
+  the human-in-the-loop channel; not built (Figure 11).
+- **Agents that coordinate several cells.** Some uses need an agent above single tasks: it splits
+  a goal into tasks, decides which run in parallel, and follows their results. Where does it run,
+  how does it ask for a cell, and what may it decide alone? Options: it runs in the launcher; it
+  runs in a cell with a narrow tool through the MCP proxy that starts cells; or it runs in a cell
+  and only returns a plan. The second gives a sandboxed agent a tool that starts containers,
+  which widens the sandbox boundary and needs its own ADR. Not decided
+  ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).
 - **Live session attach.** A2A covers answering an input request. It does not cover watching or
   steering the live harness session. That would need an ACP session relay or an A2A extension.
 - **Git smart HTTP through agentgateway.** Not measured. A spike must show a clone and a push of
@@ -1309,13 +1311,13 @@ policy (ADR-0013).
   [reference-workflow.md](reference-workflow.md)).
 - **Forge route exposure and per-profile allow-lists.** The forge routes are unauthenticated
   loopback listeners, and the refusal of every other loopback port was measured only for the
-  model listener ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed). The per-profile
+  model listener ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The per-profile
   allow-lists need the same measurement.
 - **A2A payload convention.** A2A has no way to mark a message as an approval request rather than
   a free question, so the payload needs a convention (a structured data part). The task state
   after a reply is presumed `working`; the spec text is not verified.
 - **One run per cell.** Whether the engine enforces it or it stays a deployment rule
-  ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed).
+  ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
   and which do not (MCP config differs across harnesses)? Permissions and launch now have a
   generic form ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;

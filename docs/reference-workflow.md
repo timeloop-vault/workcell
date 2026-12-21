@@ -2,7 +2,7 @@
 
 > **Status: target, not built.** Nothing in this file runs today. The engine refuses the sketch
 > below. The design behind it is
-> [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Proposed) and
+> [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) and
 > [Figure 11 in architecture.md](architecture.md#figure-11-one-cell-one-task-target).
 
 ## What this is

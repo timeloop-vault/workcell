@@ -1,6 +1,6 @@
 # 0024. A Workcell runs one task
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 
 Nothing in this ADR is built. It is a target design.
@@ -94,7 +94,7 @@ Git and GitHub:
 
 ## Decision
 
-We will treat a Workcell as a cell that runs one task. The decisions below are all Proposed.
+We will treat a Workcell as a cell that runs one task. None of it is built yet.
 
 ### 1. One cell, one task
 
@@ -147,9 +147,8 @@ Relation to [ADR-0008](0008-workflow-format-serverless-workflow-subset.md) (Acce
 Decision lists a subset (`do`, `fork`, `for`, `switch`, `listen`, `wait`, `try` / `catch`) in
 which `run` appears only as one open form of an agent step, and its non-goals leave "HTTP, gRPC,
 OpenAPI and AsyncAPI call types" out. So `run` for shell commands and HTTP calls are outside the
-subset. This ADR proposes to extend the subset with
-`run: shell` and `call: http`. ADR-0008 is not rewritten. The extension takes effect only if this
-ADR is accepted.
+subset. This ADR extends the subset with `run: shell` and `call: http`. ADR-0008 is not
+rewritten; the extension is decided here.
 
 ### 4. Workspace steps run sandboxed, with no secrets
 
@@ -286,7 +285,7 @@ Harder or costly:
   network profiles" (N5); "Spike: git smart HTTP through agentgateway with injected auth" (N6);
   "A2A server on the control plane" (N7); "Event stream on the control plane" (N8); "One run per
   cell" (N9); "Workspace provisioning and git hardening" (N10); "Durable waits" (N11).
-- The subset of ADR-0008 grows by `run: shell` and `call: http`, if this ADR is accepted.
+- The subset of ADR-0008 grows by `run: shell` and `call: http`.
 - The git route is unproven. If the git-route spike (N6) fails, we fall back to a weaker design.
 - Review happens only after push. A bad change leaves the cell before a human sees it.
 - A cell that watches CI holds a container for as long as it watches.
@@ -309,12 +308,18 @@ Harder or costly:
 
 ## Open questions
 
-- **Where the director lives.** The director is the agent that triages and decides which tasks can
-  run in parallel. Options: (a) it stays in the launcher; (b) it is a director cell with a narrow
-  `launch_cell` tool through the MCP proxy; (c) it is a director cell that returns a plan the
-  launcher carries out. The concern with (b): it gives a sandboxed agent a tool that starts
-  containers. That widens the sandbox boundary and needs its own ADR. The project owner deferred
-  this question.
+- **Agents that coordinate several cells.** Some uses need an agent that works above single
+  tasks. It splits a larger goal into tasks, decides which can run in parallel and which must wait
+  for another, and follows their results. One cell runs one task, so this ADR does not cover this
+  agent. Questions: where does it run? How does it ask for a new cell? How does it learn a cell's
+  result? What may it decide alone, and what needs a human? Options: (a) it runs outside
+  Workcell, in the launcher, and uses the same interfaces as any launcher; (b) it runs in a cell
+  of its own and gets a narrow tool, for example a `launch_cell` tool, through the MCP proxy that
+  asks the launcher to start a cell; (c) it runs in a cell of its own and only returns a plan,
+  which the launcher or a human carries out. The concern with (b): a sandboxed agent would hold a
+  tool whose effect is to start containers. That widens the sandbox boundary, so it needs its own
+  ADR, with limits such as how many cells, which repositories and which workflows. (c) keeps the
+  boundary as it is, at the cost of a second step outside the cell. Not decided.
 - **Live session attach.** A2A covers answering an input request. It does not cover watching or
   steering the live harness session. That would need an ACP session relay or an A2A extension.
 - The A2A payload convention for approvals, and the task state after a reply (verify in the spec).

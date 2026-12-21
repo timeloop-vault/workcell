@@ -128,7 +128,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     The split does not protect the REST API from a harness-uid process outside srt, because the
     API has no authentication (see the first item of this list).
   - A harness uid per run, so one run's harness cannot touch another run's `home` and `tmp`
-    (ADR-0022). Not decided. Moot inside a one-task cell if ADR-0024 is accepted.
+    (ADR-0022). Not decided. Moot inside a one-task cell (ADR-0024).
   - Repair or remove harness-owned entries that block a later step (the engine now refuses them
     with `ForeignOwner` and does not repair them; ADR-0022). Not decided.
   - Restrict the pod's egress (edge-egress). In the live run agentgateway reached the API
@@ -152,7 +152,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     gets no model settings yet ([ADR-0021](adr/0021-openai-compatible-model-provider.md)).
   - Data flow between steps and the expression language
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
-- One cell, one task ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed). The gap
+- One cell, one task ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The gap
   analysis, step by step, is in [`reference-workflow.md`](reference-workflow.md). None of it is
   built.
   - **Command step (`run: shell`) in a secret-free sandbox** (N1). A deterministic step that runs a
@@ -211,12 +211,12 @@ model proxy path. The live run of 2026-12-20 showed the whole path once, with a 
 a real model upstream, and agentgateway started by a script beside `serve`. `serve` now starts
 agentgateway itself (built, verified live in the pod; ADR-0023). Still missing for the prototype: the
 pod's egress restricted (edge-egress enables the generated egress listener with a network policy),
-and a way to approve or cancel a step (ADR-0024, Proposed, would carry approval over A2A).
+and a way to approve or cancel a step (ADR-0024, Accepted, decides approval over A2A; not built).
 
 ## Later, unscheduled
 
 - A2A and MCP on the control plane, beyond the REST start, status and list calls. For A2A see
-  "One cell, one task" in "Next" ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed).
+  "One cell, one task" in "Next" ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).
 - Generator follow-ups (see ADR-0016):
   - Instruction files and skills, MCP servers and model choice in the config.
 - Live runs beyond the first one: another host, arm64, and opencode with `auth: subscription`.
