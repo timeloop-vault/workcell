@@ -72,6 +72,16 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 - Never bypass them (`--no-verify` or similar). Fix the problem instead.
 - Hooks do not replace `just check`. Tests are not in the hook.
 
+## Languages
+
+- Rust for everything: the product, tests, tools, stub and fake servers, and spike code.
+- Shell only as thin glue that calls CLIs (such as kubectl, docker or git), with no logic of its
+  own. `justfile` recipes count as glue.
+- Any other language only when a library the work needs exists only in that language. State the
+  reason in the README or the commit message.
+- Existing code in other languages in completed spikes stays as history. The rule applies to new
+  work.
+
 ## Rust conventions
 
 - Edition 2024, stable toolchain.
