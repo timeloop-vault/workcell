@@ -1,0 +1,20 @@
+#!/bin/sh
+# Pre-commit hook. Runs, in order: a gitleaks scan of staged changes, `cargo fmt --check`,
+# and `cargo clippy` with warnings denied. Enabled by `just hooks`.
+# Never bypass it with --no-verify.
+set -eu
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+    echo "pre-commit: gitleaks is required but was not found on PATH." >&2
+    echo "Install it: https://github.com/gitleaks/gitleaks#installing" >&2
+    exit 1
+fi
+
+echo "pre-commit: gitleaks (staged changes)"
+gitleaks git --pre-commit --staged --config .gitleaks.toml --redact --no-banner .
+
+echo "pre-commit: cargo fmt --check"
+cargo fmt --check
+
+echo "pre-commit: cargo clippy"
+cargo clippy --workspace --all-targets -- -D warnings

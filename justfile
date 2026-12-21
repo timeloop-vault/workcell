@@ -23,5 +23,9 @@ clippy:
 leaks:
     gitleaks git --log-opts=--all --config .gitleaks.toml --redact --no-banner .
 
+# Use the tracked git hooks in .githooks (run once per clone).
+hooks:
+    git config core.hooksPath .githooks
+
 # Run all four verification commands in order.
 check: build test fmt-check clippy

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Pre-push hook. Runs a gitleaks scan of the full git history, the same as `just leaks`.
+# Enabled by `just hooks`. Never bypass it with --no-verify.
+set -eu
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+    echo "pre-push: gitleaks is required but was not found on PATH." >&2
+    echo "Install it: https://github.com/gitleaks/gitleaks#installing" >&2
+    exit 1
+fi
+
+echo "pre-push: gitleaks (full history)"
+gitleaks git --log-opts=--all --config .gitleaks.toml --redact --no-banner .
