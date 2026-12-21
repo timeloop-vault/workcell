@@ -13,7 +13,8 @@ One cell runs one task. This file describes the reference task: take a short ask
 the plan approved, implement it, test it, review it, and open a pull request that a human
 merges. The launcher that starts the cell is generic (an IDE, a scheduler, a script). The
 workflow file holds all the forge knowledge, so the engine stays generic. The file also lists
-what the engine lacks today, step by step.
+what the engine lacks today, step by step. A second reference workflow, the scheduled monitor, is
+in [reference-workflow-monitor.md](reference-workflow-monitor.md).
 
 ## The pipeline
 

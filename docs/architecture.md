@@ -28,7 +28,9 @@ MCP, cancel, the approval API and authentication are not built. Figure 8 shows o
 Accepted, not built: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) decides that
 one Workcell, a "cell", runs one task, started and removed by a generic launcher (for example an IDE
 or a scheduler) that talks to it over REST, A2A and an event stream. Figure 11 shows it and
-[reference-workflow.md](reference-workflow.md) walks one workflow through it.
+[reference-workflow.md](reference-workflow.md) walks one workflow through it, and
+[reference-workflow-monitor.md](reference-workflow-monitor.md) walks a scheduled monitor that a
+timer starts.
 
 **Workflow engine.** A small in-process engine. It keeps step states in an SQLite event log, runs
 steps in dependency order, expands parallel and foreach steps at runtime, waits for approvals,

@@ -171,6 +171,9 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
 - One cell, one task ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The gap
   analysis, step by step, is in [`reference-workflow.md`](reference-workflow.md). None of it is
   built.
+  - A second reference workflow, [`reference-workflow-monitor.md`](reference-workflow-monitor.md),
+    tests the design against a timer-started, mostly-quiet scheduled monitor. Its gap analysis adds
+    items for a launcher, run-to-run state and overlapping runs.
   - **Command step (`run: shell`) in a secret-free sandbox** (N1). A deterministic step that runs a
     command, such as git or the test suite, in its own srt sandbox with no harness and no secrets.
     Today the parser rejects `run`.
