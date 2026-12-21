@@ -15,13 +15,17 @@ are not built yet.
 - Architecture: [docs/architecture.md](docs/architecture.md)
 - Decisions: [docs/adr/README.md](docs/adr/README.md)
 - Roadmap: [docs/roadmap.md](docs/roadmap.md)
+- How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md). Vulnerabilities:
+  [SECURITY.md](SECURITY.md).
 
 ## Repo layout
 
 ```
 AGENTS.md                 canonical agent/contributor guidelines
 CLAUDE.md                 short; points to AGENTS.md
-README.md
+README.md  CONTRIBUTING.md  SECURITY.md
+.github/workflows/ci.yml  CI: the `just check` steps and gitleaks, on Linux
+.githooks/                pre-commit and pre-push hooks, enabled by `just hooks`
 Cargo.toml                workspace root (edition 2024, resolver 3)
 rustfmt.toml  justfile  .gitignore  .gitleaks.toml
 crates/workcell/          binary crate `workcell` (`generate`; `serve`, the REST control plane)
@@ -51,8 +55,22 @@ cargo clippy --workspace --all-targets -- -D warnings
 `just check` runs all four. All four must pass before you call any change done.
 
 `just leaks` runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git history. It is
-not part of `just check`, and gitleaks must be installed separately. Run it before publishing a
-branch.
+not part of `just check`, and gitleaks must be installed separately. Run `just leaks` before you
+land on `main` or push anything. Run `just hooks` once per clone to enable the git hooks.
+
+## Git hooks
+
+`just hooks` sets `core.hooksPath` to `.githooks` for the clone.
+
+- pre-commit runs a gitleaks scan of the staged changes, `cargo fmt --check` and clippy with
+  warnings denied (which compiles the workspace).
+- pre-push runs the full-history gitleaks scan, the same as `just leaks`.
+
+gitleaks is required. The hooks fail with an install hint if it is missing.
+
+- Enable the hooks in every clone you commit from.
+- Never bypass them (`--no-verify` or similar). Fix the problem instead.
+- Hooks do not replace `just check`. Tests are not in the hook.
 
 ## Rust conventions
 
@@ -78,6 +96,27 @@ branch.
   why.
 - One logical change per commit.
 - Do not commit generated files or `target/`.
+
+## Branches, remotes and landing
+
+- The GitHub repository `timeloop-vault/workcell` is canonical.
+- Work on a branch, never directly on `main`.
+- `main` is linear. Changes land by fast-forward only, never a merge commit. Rebase your branch
+  on the latest `main` first, then fast-forward.
+- Landing pushes `main` to the GitHub remote only. Any other remote is a mirror the maintainer
+  updates separately. Never push to it.
+- In a clone where GitHub is not called `origin`, push to the remote that points at GitHub.
+- Outside contributors open a pull request against `main` on GitHub. The maintainer lands it by
+  rebase and fast-forward, keeping history linear.
+- Before landing: `just check`, `just leaks`, and CI green.
+- Never force-push `main`.
+
+## CI
+
+GitHub Actions runs on every push to `main` and every pull request: build, test, fmt check,
+clippy, and gitleaks over the full history, on Linux. The workflow is
+`.github/workflows/ci.yml`. Actions are pinned by commit SHA and the workflow has read-only
+permissions. Keep it that way. Pin a new action by its full SHA, with the tag in a comment.
 
 ## Decisions and ADRs
 
@@ -127,6 +166,12 @@ Completed spikes:
 - Secrets are passed by reference (a name the proxies resolve), never by value. See
   [ADR-0003](docs/adr/0003-no-secrets-in-the-sandbox.md).
 - No private hostnames or internal URLs.
+- No details of the maintainer's or any contributor's own environment: machine and VM names,
+  LAN or tailnet addresses and names, home-directory paths, usernames in paths, private remotes
+  and mirror URLs, private notes repos. Use example values (`example.com`, `/home/user/...`,
+  `192.0.2.x` from the documentation range). This applies to code, docs, commit messages, issues
+  and pull requests.
+- Report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in public issues.
 - Use obviously fake values in examples, such as `example.com`. A placeholder like
   `sk-test-not-a-real-key` is fine only when it is clearly fake.
 - "Sandbox" means the srt instance that wraps a harness, not the container. The secret zones are

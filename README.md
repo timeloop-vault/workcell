@@ -37,6 +37,8 @@ curl http://127.0.0.1:8080/v1/runs/demo-1
 - [docs/adr/README.md](docs/adr/README.md): architecture decision records
 - [docs/roadmap.md](docs/roadmap.md): what comes next
 - [AGENTS.md](AGENTS.md): guidelines for contributors and coding agents
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to open issues and pull requests
+- [SECURITY.md](SECURITY.md): how to report a vulnerability privately
 
 ## Build
 
