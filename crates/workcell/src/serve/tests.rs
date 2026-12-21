@@ -264,6 +264,21 @@ fn load_an_empty_directory_is_an_empty_map() {
 }
 
 #[test]
+fn load_a_bad_expression_names_the_file_task_and_field() {
+    let dir = TempDir::new("bad-expr");
+    dir.write(
+        "embedded.yaml",
+        "document:\n  dsl: 1.0.0\n  namespace: example\n  name: embedded\n  version: 0.1.0\n\
+         do:\n  - refine:\n      call: agent-session:1.0.0@default\n      \
+         with: { agent: a, prompt: 'Refine: ${ .ask }', cwd: /work }\n",
+    );
+    let error = format!("{:#}", load_workflows(&dir.0).unwrap_err());
+    assert!(error.contains("embedded.yaml"), "{error}");
+    assert!(error.contains("refine"), "{error}");
+    assert!(error.contains("prompt"), "{error}");
+}
+
+#[test]
 fn load_a_parse_error_names_the_file() {
     let dir = TempDir::new("bad");
     dir.write("good.yaml", &workflow_text("alpha"));

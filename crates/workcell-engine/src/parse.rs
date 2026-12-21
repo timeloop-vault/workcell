@@ -9,18 +9,20 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{Map, Value};
 
 use crate::error::WorkflowError;
+use crate::expr::{self, Classified, Site};
 use crate::model::{
     AgentSession, Catch, Document, Duration, DurationParts, FlowDirective, ForTask, Listen,
-    PermissionAction, PermissionKind, Retry, SemVer, SwitchCase, Task, TaskKind, TryTask, Workflow,
+    PermissionAction, PermissionKind, ResultFormat, Retry, SemVer, SwitchCase, Task, TaskKind,
+    TryTask, Workflow,
 };
 
 type Obj = Map<String, Value>;
 type Res<T> = Result<T, WorkflowError>;
 
 /// Fields every task may carry.
-const COMMON_TASK_KEYS: &[&str] = &["then", "if"];
+const COMMON_TASK_KEYS: &[&str] = &["then", "if", "input", "output", "export"];
 /// Serverless Workflow task fields that Workcell leaves out.
-const EXCLUDED_TASK_KEYS: &[&str] = &["input", "output", "export", "timeout", "metadata"];
+const EXCLUDED_TASK_KEYS: &[&str] = &["timeout", "metadata"];
 /// Serverless Workflow task kinds that Workcell leaves out.
 const EXCLUDED_TASK_KINDS: &[&str] = &["emit", "raise", "run", "set"];
 /// Keys that define the kind of an accepted task.
@@ -163,12 +165,19 @@ fn build_workflow(root: &Value) -> Res<Workflow> {
     check_keys(
         obj,
         "",
-        &["document", "do"],
-        &["use", "schedule", "input", "output", "timeout"],
+        &["document", "do", "input", "output"],
+        &["use", "schedule", "timeout"],
     )?;
     let document = build_document(required(obj, "", "document")?)?;
     let tasks = build_task_list(required(obj, "", "do")?, "/do")?;
-    Ok(Workflow { document, tasks })
+    let input_from = build_data_flow(obj, "", "workflow", "input", "from", Site::WorkflowInput)?;
+    let output_as = build_data_flow(obj, "", "workflow", "output", "as", Site::WorkflowOutput)?;
+    Ok(Workflow {
+        document,
+        tasks,
+        input_from,
+        output_as,
+    })
 }
 
 fn build_document(value: &Value) -> Res<Document> {
@@ -234,6 +243,95 @@ fn parse_semver(text: &str) -> Option<SemVer> {
         patch: next()?,
     };
     parts.next().is_none().then_some(version)
+}
+
+// ---- data flow and expressions ----
+
+fn bad_expression(path: &str, owner: &str, field: &str, source: expr::ExprError) -> WorkflowError {
+    WorkflowError::BadExpression {
+        path: path.to_owned(),
+        owner: owner.to_owned(),
+        field: field.to_owned(),
+        source: Box::new(source),
+    }
+}
+
+/// A string that may be a literal or a whole-string expression. Expressions are compiled for
+/// `site`; an embedded `${` is an error.
+fn check_text(text: &str, path: &str, owner: &str, field: &str, site: Site) -> Res<()> {
+    match expr::classify(text).map_err(|e| bad_expression(path, owner, field, e))? {
+        Classified::Literal => Ok(()),
+        Classified::Expression(source) => {
+            expr::check(source, site.vars()).map_err(|e| bad_expression(path, owner, field, e))
+        }
+    }
+}
+
+/// A string that must be a literal: no `${` anywhere.
+fn literal_string(obj: &Obj, path: &str, field: &str) -> Res<String> {
+    let text = required_string(obj, path, field)?;
+    reject_expression(&text, &join(path, field))?;
+    Ok(text)
+}
+
+fn reject_expression(text: &str, path: &str) -> Res<()> {
+    if text.contains("${") {
+        return Err(invalid(
+            path,
+            "must be a literal; expressions are not supported here",
+        ));
+    }
+    Ok(())
+}
+
+/// Read `<key>: { <inner>: <value> }` (`input.from`, `output.as`, `export.as`). The value is a
+/// whole-string expression, or a mapping or list whose strings are expressions or literals. A
+/// `schema` is outside the subset.
+fn build_data_flow(
+    obj: &Obj,
+    path: &str,
+    owner: &str,
+    key: &str,
+    inner: &str,
+    site: Site,
+) -> Res<Option<Value>> {
+    let Some(wrapper) = obj.get(key) else {
+        return Ok(None);
+    };
+    let wrapper_path = join(path, key);
+    let wrapper = as_object(wrapper, &wrapper_path)?;
+    check_keys(wrapper, &wrapper_path, &[inner], &["schema"])?;
+    let value = required(wrapper, &wrapper_path, inner)?;
+    let value_path = join(&wrapper_path, inner);
+    let field = format!("{key}.{inner}");
+    match value {
+        Value::String(text) => {
+            match expr::classify(text).map_err(|e| bad_expression(&value_path, owner, &field, e))? {
+                Classified::Literal => {
+                    return Err(invalid(
+                        &value_path,
+                        format!(
+                            "must be a `${{ ... }}` expression, a mapping or a list; a plain \
+                             string would replace the data with that text (write `${{ \"{text}\" }}` \
+                             to do that on purpose)"
+                        ),
+                    ));
+                }
+                Classified::Expression(source) => expr::check(source, site.vars())
+                    .map_err(|e| bad_expression(&value_path, owner, &field, e))?,
+            }
+        }
+        Value::Object(_) | Value::Array(_) => expr::check_value(value, site.vars())
+            .map_err(|e| bad_expression(&value_path, owner, &field, e))?,
+        other => {
+            return Err(wrong_type(
+                &value_path,
+                "a `${ ... }` expression, a mapping or a list",
+                other,
+            ));
+        }
+    }
+    Ok(Some(value.clone()))
 }
 
 // ---- task lists ----
@@ -340,7 +438,7 @@ fn build_task(name: &str, value: &Value, path: &str) -> Res<Task> {
         }
     };
     let kind = match kind_key {
-        "call" => TaskKind::AgentSession(build_call(obj, path)?),
+        "call" => TaskKind::AgentSession(build_call(name, obj, path)?),
         "do" => {
             check_task_keys(obj, path, &["do"], &[])?;
             TaskKind::Do(build_task_list(&obj["do"], &join(path, "do"))?)
@@ -361,11 +459,17 @@ fn build_task(name: &str, value: &Value, path: &str) -> Res<Task> {
         .map(|v| build_flow_directive(v, &join(path, "then")))
         .transpose()?;
     let condition = optional_string(obj, path, "if")?;
+    let input_from = build_data_flow(obj, path, name, "input", "from", Site::TaskInput)?;
+    let output_as = build_data_flow(obj, path, name, "output", "as", Site::TaskOutput)?;
+    let export_as = build_data_flow(obj, path, name, "export", "as", Site::TaskExport)?;
     Ok(Task {
         name: name.to_owned(),
         condition,
         then,
         kind,
+        input_from,
+        output_as,
+        export_as,
     })
 }
 
@@ -382,7 +486,7 @@ fn check_task_keys(obj: &Obj, path: &str, own: &[&str], own_excluded: &[&str]) -
 
 // ---- task kinds ----
 
-fn build_call(obj: &Obj, path: &str) -> Res<AgentSession> {
+fn build_call(name: &str, obj: &Obj, path: &str) -> Res<AgentSession> {
     check_task_keys(obj, path, &["call", "with"], &[])?;
     let call_path = join(path, "call");
     let call = as_string(&obj["call"], &call_path)?;
@@ -392,21 +496,56 @@ fn build_call(obj: &Obj, path: &str) -> Res<AgentSession> {
     check_keys(
         with,
         &with_path,
-        &["agent", "prompt", "cwd", "session", "permissions"],
+        &["agent", "prompt", "cwd", "session", "permissions", "result"],
         &[],
     )?;
+    let prompt = required_string(with, &with_path, "prompt")?;
+    check_text(
+        &prompt,
+        &join(&with_path, "prompt"),
+        name,
+        "with.prompt",
+        Site::TaskDefinition,
+    )?;
+    let cwd = required_string(with, &with_path, "cwd")?;
+    check_text(
+        &cwd,
+        &join(&with_path, "cwd"),
+        name,
+        "with.cwd",
+        Site::TaskDefinition,
+    )?;
+    let session = optional_string(with, &with_path, "session")?;
+    if let Some(session) = &session {
+        reject_expression(session, &join(&with_path, "session"))?;
+    }
+    let result = with
+        .get("result")
+        .map(|v| build_result(v, &join(&with_path, "result")))
+        .transpose()?;
     let permissions = match with.get("permissions") {
         Some(v) => build_permissions(v, &join(&with_path, "permissions"))?,
         None => BTreeMap::new(),
     };
     Ok(AgentSession {
         function_version,
-        agent: required_string(with, &with_path, "agent")?,
-        prompt: required_string(with, &with_path, "prompt")?,
-        cwd: required_string(with, &with_path, "cwd")?,
-        session: optional_string(with, &with_path, "session")?,
+        agent: literal_string(with, &with_path, "agent")?,
+        prompt,
+        cwd,
+        session,
         permissions,
+        result,
     })
+}
+
+fn build_result(value: &Value, path: &str) -> Res<ResultFormat> {
+    match as_string(value, path)?.as_str() {
+        "json" => Ok(ResultFormat::Json),
+        other => Err(invalid(
+            path,
+            format!("unknown result format `{other}`; only `json` is supported"),
+        )),
+    }
 }
 
 /// Accept only `agent-session:<major>.<minor>.<patch>@default`.

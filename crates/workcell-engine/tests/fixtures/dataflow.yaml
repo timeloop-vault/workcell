@@ -1,0 +1,25 @@
+document:
+  dsl: 1.0.0
+  namespace: example
+  name: dataflow
+  version: 0.1.0
+input:
+  from: '${ { ask: $workflow.input.ask } }'
+do:
+  - plan:
+      call: agent-session:1.0.0@default
+      with:
+        agent: planner
+        prompt: '${ "Plan this: \($workflow.input.ask)" }'
+        cwd: /work
+        result: json
+      export:
+        as: '${ $context + { plan: .json } }'
+  - implement:
+      call: agent-session:1.0.0@default
+      with:
+        agent: builder
+        prompt: '${ "Implement: \($context.plan.title). Planner said: \(.text)" }'
+        cwd: /work
+output:
+  as: '${ { title: $context.plan.title, summary: .text } }'

@@ -739,3 +739,41 @@ async fn engine_owned_kinds_cannot_be_emitted() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn dataflow_fixture_chains_prompts_and_shapes_the_run_output() {
+    let (log, exec) = setup();
+    exec.succeed(
+        "plan",
+        json!({
+            "text": "plan text",
+            "json": { "title": "T1" },
+            "stop_reason": "end_turn",
+            "denied": []
+        }),
+    );
+    exec.succeed(
+        "implement",
+        json!({ "text": "done", "stop_reason": "end_turn", "denied": [] }),
+    );
+    let outcome = engine(&log, &exec)
+        .run(
+            "r",
+            &fixture("dataflow.yaml"),
+            json!({ "ask": "add a cache" }),
+        )
+        .await
+        .unwrap();
+    let calls = exec.calls();
+    assert_eq!(calls[0].call.prompt, "Plan this: add a cache");
+    assert_eq!(
+        calls[1].call.prompt,
+        "Implement: T1. Planner said: plan text"
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Completed {
+            output: json!({ "title": "T1", "summary": "done" })
+        }
+    );
+}

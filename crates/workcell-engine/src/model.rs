@@ -1,10 +1,16 @@
 //! The typed workflow model: the Workcell subset of Serverless Workflow (ADR-0008).
 //!
 //! Expressions (`if`, `when`, `each`, `in`, `at`) are kept as opaque strings and never evaluated.
+//! The data-flow expressions (`input.from`, `output.as`, `export.as`, `with.prompt`, `with.cwd`)
+//! are checked at parse time (see [`crate::expr`]) and kept as written.
+//!
+//! Every data-flow field is optional and skipped when absent, so a workflow that uses none of them
+//! serialises exactly as it did before they existed (the event log compares that JSON on resume).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// A validated workflow document.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -13,6 +19,14 @@ pub struct Workflow {
     pub document: Document,
     /// The top-level task list. Never empty.
     pub tasks: Vec<Task>,
+    /// `input.from`: transforms the run input into the first task's input. A whole-string
+    /// expression, or a mapping or list with expressions inside.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_from: Option<Value>,
+    /// `output.as`: transforms the last task's output into the workflow output. Same form as
+    /// `input_from`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_as: Option<Value>,
 }
 
 /// The `document` header of a workflow.
@@ -43,6 +57,15 @@ pub struct Task {
     pub then: Option<FlowDirective>,
     /// What the task does.
     pub kind: TaskKind,
+    /// `input.from`: transforms the task input before the task runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_from: Option<Value>,
+    /// `output.as`: transforms the task output before it flows on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_as: Option<Value>,
+    /// `export.as`: the new value of the shared `$context`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export_as: Option<Value>,
 }
 
 /// Where flow goes after a task or a switch case.
@@ -86,14 +109,26 @@ pub struct AgentSession {
     pub function_version: SemVer,
     /// `with.agent`: name of the agent definition.
     pub agent: String,
-    /// `with.prompt`: the prompt text.
+    /// `with.prompt`: the prompt text, as written: a literal or a whole-string expression.
     pub prompt: String,
-    /// `with.cwd`: working directory for the session.
+    /// `with.cwd`: working directory for the session, as written: a literal or a whole-string
+    /// expression.
     pub cwd: String,
     /// `with.session`: optional session name, to continue an earlier session.
     pub session: Option<String>,
     /// `with.permissions`: tool-call kind to action (ADR-0013). May only narrow the agent's.
     pub permissions: BTreeMap<PermissionKind, PermissionAction>,
+    /// `with.result`: ask for the agent's reply to be read as JSON as well as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ResultFormat>,
+}
+
+/// What `with.result` may ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResultFormat {
+    /// Also extract a JSON value from the agent's reply.
+    Json,
 }
 
 /// A `major.minor.patch` version.

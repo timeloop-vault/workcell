@@ -28,6 +28,7 @@ struct StubInner {
     gate: Semaphore,
     entered: Semaphore,
     inputs: Mutex<Vec<Value>>,
+    prompts: Mutex<Vec<String>>,
 }
 
 impl Default for StubInner {
@@ -36,6 +37,7 @@ impl Default for StubInner {
             gate: Semaphore::new(0),
             entered: Semaphore::new(0),
             inputs: Mutex::default(),
+            prompts: Mutex::default(),
         }
     }
 }
@@ -54,11 +56,20 @@ impl Stub {
     fn inputs(&self) -> Vec<Value> {
         self.inner.inputs.lock().unwrap().clone()
     }
+
+    fn prompts(&self) -> Vec<String> {
+        self.inner.prompts.lock().unwrap().clone()
+    }
 }
 
 impl StepExecutor for Stub {
     async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {
         self.inner.inputs.lock().unwrap().push(request.run_input);
+        self.inner
+            .prompts
+            .lock()
+            .unwrap()
+            .push(request.call.prompt.clone());
         match request.name.as_str() {
             "block" => {
                 self.inner.entered.add_permits(1);
@@ -260,6 +271,51 @@ async fn input_defaults_to_null_and_is_passed_to_the_run() {
     let mut inputs = rig.stub.inputs();
     inputs.sort_by_key(Value::to_string);
     assert_eq!(inputs, [json!(null), json!({"n": [1, 2]})]);
+}
+
+#[tokio::test]
+async fn the_run_input_flows_through_prompts_export_and_output() {
+    let rig = Rig::new();
+    let flow = parse_workflow(
+        "document:\n  dsl: 1.0.0\n  namespace: example\n  name: flow\n  version: 0.1.0\n\
+         do:\n  - first:\n      call: agent-session:1.0.0@default\n      with:\n        \
+         agent: a\n        cwd: /work\n        \
+         prompt: '${ \"Plan: \\($workflow.input.ask)\" }'\n      \
+         export:\n        as: '${ ($context // {}) + { first: . } }'\n  \
+         - second:\n      call: agent-session:1.0.0@default\n      with:\n        \
+         agent: a\n        cwd: /work\n        \
+         prompt: '${ \"Build: \\($context.first) after \\(.)\" }'\n\
+         output:\n  as: '${ { plan: $context.first, built: . } }'\n",
+    )
+    .unwrap();
+    let mut workflows = WorkflowMap::new();
+    workflows.insert("flow".to_owned(), flow);
+    let router = router(rig.registry.clone(), Arc::new(workflows));
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/runs")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"workflow": "flow", "run_id": "df", "input": {"ask": "add a health endpoint"}})
+                .to_string(),
+        ))
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    let done = rig.finished("df").await;
+    assert_eq!(done["state"], "completed", "{done}");
+    assert_eq!(
+        done["output"],
+        json!({"plan": "out:first", "built": "out:second"})
+    );
+    assert_eq!(
+        rig.stub.prompts(),
+        [
+            "Plan: add a health endpoint",
+            "Build: out:first after out:first"
+        ]
+    );
 }
 
 #[tokio::test]

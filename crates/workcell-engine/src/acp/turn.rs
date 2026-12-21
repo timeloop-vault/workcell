@@ -84,6 +84,60 @@ impl TurnRecord {
     }
 }
 
+/// The text of the last fenced code block whose info string is `json` (case-insensitive, spaces
+/// around it ignored). A fence is three or more backticks and is closed by a line of at least as
+/// many. An unterminated block does not count.
+fn last_json_fence(text: &str) -> Option<String> {
+    let mut found = None;
+    // The open fence: its length and the body lines so far.
+    let mut open: Option<(usize, bool, Vec<&str>)> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let ticks = trimmed.chars().take_while(|c| *c == '`').count();
+        match &mut open {
+            None => {
+                // CommonMark: a backtick fence's info string holds no backtick.
+                if ticks >= 3 && !trimmed[ticks..].contains('`') {
+                    let info = trimmed[ticks..].trim();
+                    open = Some((ticks, info.eq_ignore_ascii_case("json"), Vec::new()));
+                }
+            }
+            Some((len, is_json, body)) => {
+                if ticks >= *len && trimmed[ticks..].trim().is_empty() {
+                    if *is_json {
+                        found = Some(body.join("\n"));
+                    }
+                    open = None;
+                } else {
+                    body.push(line);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Extract the JSON an agent's reply carries: the last fenced `json` block, or else the whole text
+/// trimmed. Any JSON value is accepted. The error message names the position of the failure and
+/// never quotes the text.
+pub fn extract_json(text: &str) -> Result<Value, String> {
+    let source = last_json_fence(text);
+    let source = source.as_deref().unwrap_or(text).trim();
+    serde_json::from_str(source).map_err(|e| {
+        let category = match e.classify() {
+            serde_json::error::Category::Io => "io error",
+            serde_json::error::Category::Syntax => "syntax error",
+            serde_json::error::Category::Data => "data error",
+            serde_json::error::Category::Eof => "unexpected end of input",
+        };
+        format!(
+            "the agent's reply is not valid JSON (`result: json`): {category} at line {} column {}",
+            e.line(),
+            e.column()
+        )
+    })
+}
+
 /// What a step should do given how its turn ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutcome {
@@ -348,6 +402,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn inline_backticks_do_not_open_a_fence() {
+        let reply = "Use ```x``` here\n```json\n{\"a\":1}\n```";
+        assert_eq!(extract_json(reply), Ok(json!({"a": 1})));
+    }
+
     fn started(seq: u64, session_id: Option<&str>) -> Event {
         let payload = match session_id {
             Some(id) => json!({"session_id": id}),
@@ -362,6 +422,75 @@ mod tests {
             EventKind::TurnEnded,
             json!({"stop_reason": stop, "text": text, "denied": []}),
         )
+    }
+
+    #[test]
+    fn extracts_bare_json_text() {
+        assert_eq!(extract_json("{\"a\": 1}").unwrap(), json!({"a": 1}));
+        assert_eq!(extract_json("[1, 2]").unwrap(), json!([1, 2]));
+        assert_eq!(extract_json("3").unwrap(), json!(3));
+        assert_eq!(extract_json("\"x\"").unwrap(), json!("x"));
+        assert_eq!(
+            extract_json("  \n{\"a\": 1}\n\n ").unwrap(),
+            json!({"a": 1})
+        );
+    }
+
+    #[test]
+    fn extracts_a_fenced_block_from_prose() {
+        let text = "Here is the plan:\n```json\n{\"issue\": 7,\n \"ok\": true}\n```\nDone.";
+        assert_eq!(extract_json(text).unwrap(), json!({"issue": 7, "ok": true}));
+    }
+
+    #[test]
+    fn the_last_json_block_wins() {
+        let text = "```json\n{\"n\": 1}\n```\nrevised:\n```json\n{\"n\": 2}\n```";
+        assert_eq!(extract_json(text).unwrap(), json!({"n": 2}));
+    }
+
+    #[test]
+    fn a_non_json_fence_is_ignored_and_the_whole_text_is_tried() {
+        let text = "```python\n{\"n\": 1}\n```";
+        let message = extract_json(text).unwrap_err();
+        assert!(message.contains("not valid JSON"), "{message}");
+        // A json block before a later non-json block still wins.
+        let text = "```json\n{\"n\": 1}\n```\n```sh\nls\n```";
+        assert_eq!(extract_json(text).unwrap(), json!({"n": 1}));
+    }
+
+    #[test]
+    fn the_info_string_is_case_insensitive_and_spaces_are_ignored() {
+        assert_eq!(extract_json("```JSON\n[1]\n```").unwrap(), json!([1]));
+        assert_eq!(extract_json("```  json  \n[2]\n```").unwrap(), json!([2]));
+    }
+
+    #[test]
+    fn a_longer_fence_closes_only_with_at_least_the_same_length() {
+        let text = "````json\n{\"s\": \"```\\nnot a close\"}\n```\n{\"x\": 1}\n````";
+        // The inner three-backtick line does not close a four-backtick fence.
+        let body = last_json_fence(text).unwrap();
+        assert!(body.contains("{\"x\": 1}"));
+        let ok = "````json\n{\"a\": [1]}\n````";
+        assert_eq!(extract_json(ok).unwrap(), json!({"a": [1]}));
+    }
+
+    #[test]
+    fn an_unterminated_fence_falls_back_to_the_whole_text() {
+        let text = "```json\n{\"a\": 1}";
+        let message = extract_json(text).unwrap_err();
+        assert!(message.contains("not valid JSON"), "{message}");
+    }
+
+    #[test]
+    fn empty_text_fails_without_quoting_it() {
+        let message = extract_json("").unwrap_err();
+        assert!(
+            message.contains("not valid JSON (`result: json`)"),
+            "{message}"
+        );
+        assert!(message.contains("line 1 column 0"), "{message}");
+        let message = extract_json("secret-words here").unwrap_err();
+        assert!(!message.contains("secret"), "{message}");
     }
 
     #[test]

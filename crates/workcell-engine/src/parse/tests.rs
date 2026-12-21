@@ -1,7 +1,9 @@
 use super::*;
+use serde_json::json;
 
 const MINIMAL: &str = include_str!("../../tests/fixtures/minimal.yaml");
 const FULL: &str = include_str!("../../tests/fixtures/full.yaml");
+const DATAFLOW: &str = include_str!("../../tests/fixtures/dataflow.yaml");
 
 fn agent(prompt: &str) -> TaskKind {
     TaskKind::AgentSession(AgentSession {
@@ -15,6 +17,7 @@ fn agent(prompt: &str) -> TaskKind {
         cwd: "/work".into(),
         session: None,
         permissions: BTreeMap::new(),
+        result: None,
     })
 }
 
@@ -24,6 +27,9 @@ fn task(name: &str, kind: TaskKind) -> Task {
         condition: None,
         then: None,
         kind,
+        input_from: None,
+        output_as: None,
+        export_as: None,
     }
 }
 
@@ -210,6 +216,18 @@ fn model_serializes_to_json() {
     assert_eq!(json["tasks"][0]["name"], "plan");
 }
 
+/// The event log compares this JSON on resume: a workflow without data-flow keys must keep
+/// serialising exactly like this.
+#[test]
+fn workflow_without_data_flow_keys_serializes_unchanged() {
+    let wf = parse_workflow(MINIMAL).unwrap();
+    let json = serde_json::to_string(&wf).unwrap();
+    assert_eq!(
+        json,
+        r#"{"document":{"dsl":"1.0.0","namespace":"example","name":"two-steps","version":"0.1.0","title":null,"summary":null},"tasks":[{"name":"plan","condition":null,"then":null,"kind":{"AgentSession":{"function_version":{"major":1,"minor":0,"patch":0},"agent":"planner","prompt":"Write a plan for the task.","cwd":"/work","session":null,"permissions":{}}}},{"name":"build","condition":null,"then":null,"kind":{"AgentSession":{"function_version":{"major":1,"minor":0,"patch":0},"agent":"builder","prompt":"Carry out the plan.","cwd":"/work","session":"plan","permissions":{}}}}]}"#
+    );
+}
+
 #[test]
 fn yaml_one_dot_two_booleans_stay_strings() {
     let yaml = MINIMAL
@@ -248,7 +266,7 @@ fn duplicate_yaml_key_is_rejected() {
 
 #[test]
 fn top_level_excluded_constructs() {
-    for key in ["use", "schedule", "input", "output", "timeout"] {
+    for key in ["use", "schedule", "timeout"] {
         let yaml = format!("{}{key}: {{}}\n", doc(&format!("  - a:\n      {STEP}\n")));
         outside_at(&yaml, &format!("/{key}"));
     }
@@ -264,7 +282,7 @@ fn excluded_task_kinds() {
 
 #[test]
 fn excluded_common_task_fields() {
-    for field in ["input", "output", "export", "timeout", "metadata"] {
+    for field in ["timeout", "metadata"] {
         let yaml = doc(&format!("  - a:\n      {STEP}\n      {field}: {{}}\n"));
         outside_at(&yaml, &format!("/do/0/a/{field}"));
     }
@@ -560,4 +578,252 @@ fn try_and_listen_restrictions() {
         &doc("  - a:\n      listen:\n        to:\n          any: []\n"),
         "/do/0/a/listen/to/any",
     );
+}
+
+// ---- data flow and expressions ----
+
+const AGENT_TASK: &str = "  - a:
+      call: agent-session:1.0.0@default
+      with:
+        agent: x
+        cwd: /w
+";
+
+/// An agent task whose `with` carries `prompt` and `extra` (already indented), plus task-level
+/// lines in `task_extra`.
+fn agent_doc(prompt: &str, with_extra: &str, task_extra: &str) -> String {
+    doc(&format!(
+        "{AGENT_TASK}        prompt: {prompt}\n{with_extra}{task_extra}"
+    ))
+}
+
+fn bad_expression(yaml: &str) -> (String, String, String, crate::expr::ExprError) {
+    match err(yaml) {
+        WorkflowError::BadExpression {
+            path,
+            owner,
+            field,
+            source,
+        } => (path, owner, field, *source),
+        other => panic!("expected BadExpression, got {other:?}"),
+    }
+}
+
+#[test]
+fn dataflow_fixture_parses() {
+    let wf = parse_workflow(DATAFLOW).unwrap();
+    assert!(wf.input_from.is_some());
+    assert_eq!(
+        wf.output_as,
+        Some(json!("${ { title: $context.plan.title, summary: .text } }"))
+    );
+    let plan = &wf.tasks[0];
+    assert_eq!(
+        plan.export_as,
+        Some(json!("${ $context + { plan: .json } }"))
+    );
+    let TaskKind::AgentSession(a) = &plan.kind else {
+        panic!()
+    };
+    assert_eq!(a.result, Some(ResultFormat::Json));
+    assert_eq!(a.prompt, "${ \"Plan this: \\($workflow.input.ask)\" }");
+    assert_eq!(wf.tasks[1].export_as, None);
+}
+
+#[test]
+fn data_flow_object_forms_and_string_forms() {
+    let yaml = agent_doc(
+        "hi",
+        "",
+        "      input:\n        from: '${ .x }'\n      output:\n        as:\n          a: '${ .text }'\n          b: [ '${ $input }', literal ]\n      export:\n        as:\n          out: '${ $output.text }'\n",
+    );
+    let wf = parse_workflow(&yaml).unwrap();
+    let t = &wf.tasks[0];
+    assert_eq!(t.input_from, Some(json!("${ .x }")));
+    assert_eq!(
+        t.output_as,
+        Some(json!({"a": "${ .text }", "b": ["${ $input }", "literal"]}))
+    );
+    assert_eq!(t.export_as, Some(json!({"out": "${ $output.text }"})));
+}
+
+#[test]
+fn data_flow_keys_on_any_task_kind() {
+    let yaml = doc(&format!(
+        "  - a:\n      {STEP}\n      export:\n        as: '${{ $context }}'\n"
+    ));
+    assert!(parse_workflow(&yaml).unwrap().tasks[0].export_as.is_some());
+}
+
+#[test]
+fn workflow_level_input_and_output() {
+    let yaml = format!(
+        "{}input:\n  from: '${{ $workflow.input }}'\noutput:\n  as: '${{ $context }}'\n",
+        doc(&format!("  - a:\n      {STEP}\n"))
+    );
+    let wf = parse_workflow(&yaml).unwrap();
+    assert_eq!(wf.input_from, Some(json!("${ $workflow.input }")));
+    assert_eq!(wf.output_as, Some(json!("${ $context }")));
+}
+
+#[test]
+fn prompt_and_cwd_may_be_expressions() {
+    let yaml = doc("  - a:
+      call: agent-session:1.0.0@default
+      with:
+        agent: x
+        prompt: '${ \"p \\($input.ask)\" }'
+        cwd: '${ $context.dir }'
+        result: json
+");
+    let wf = parse_workflow(&yaml).unwrap();
+    let TaskKind::AgentSession(a) = &wf.tasks[0].kind else {
+        panic!()
+    };
+    assert_eq!(a.prompt, "${ \"p \\($input.ask)\" }");
+    assert_eq!(a.cwd, "${ $context.dir }");
+    assert_eq!(a.result, Some(ResultFormat::Json));
+}
+
+#[test]
+fn schema_under_data_flow_keys_is_outside_the_subset() {
+    let top = format!(
+        "{}input:\n  schema: {{}}\n",
+        doc(&format!("  - a:\n      {STEP}\n"))
+    );
+    outside_at(&top, "/input/schema");
+    let task = doc(&format!(
+        "  - a:\n      {STEP}\n      output:\n        schema: {{}}\n"
+    ));
+    outside_at(&task, "/do/0/a/output/schema");
+}
+
+#[test]
+fn other_keys_under_data_flow_are_unknown() {
+    let yaml = doc(&format!(
+        "  - a:\n      {STEP}\n      export:\n        from: x\n"
+    ));
+    unknown_at(&yaml, "/do/0/a/export/from");
+    let yaml = doc(&format!(
+        "  - a:\n      {STEP}\n      input:\n        as: x\n"
+    ));
+    unknown_at(&yaml, "/do/0/a/input/as");
+}
+
+#[test]
+fn bare_string_data_flow_value_is_refused() {
+    let yaml = doc(&format!(
+        "  - a:\n      {STEP}\n      output:\n        as: plain text\n"
+    ));
+    invalid_at(&yaml, "/do/0/a/output/as");
+}
+
+#[test]
+fn scalar_data_flow_value_is_refused() {
+    let yaml = doc(&format!(
+        "  - a:\n      {STEP}\n      output:\n        as: 3\n"
+    ));
+    assert!(matches!(err(&yaml), WorkflowError::WrongType { .. }));
+}
+
+#[test]
+fn embedded_expression_is_refused() {
+    let yaml = agent_doc("'Refine: ${ .ask }'", "", "");
+    let (path, owner, field, source) = bad_expression(&yaml);
+    assert_eq!(path, "/do/0/a/with/prompt");
+    assert_eq!(owner, "a");
+    assert_eq!(field, "with.prompt");
+    assert!(matches!(source, crate::expr::ExprError::Embedded { .. }));
+    let yaml = agent_doc("hi", "        cwd2: x\n", "");
+    unknown_at(&yaml, "/do/0/a/with/cwd2");
+    // embedded inside a mapping value
+    let yaml = agent_doc(
+        "hi",
+        "",
+        "      output:\n        as:\n          k: 'x ${ .a }'\n",
+    );
+    let (_, _, field, source) = bad_expression(&yaml);
+    assert_eq!(field, "output.as");
+    assert!(matches!(source, crate::expr::ExprError::Embedded { .. }));
+}
+
+#[test]
+fn expression_syntax_error_is_refused() {
+    let yaml = agent_doc("'${ .a | }'", "", "");
+    let (_, _, _, source) = bad_expression(&yaml);
+    assert!(matches!(source, crate::expr::ExprError::Compile { .. }));
+}
+
+#[test]
+fn unknown_function_is_refused() {
+    let yaml = agent_doc("'${ no_such_function }'", "", "");
+    let (_, _, _, source) = bad_expression(&yaml);
+    assert!(source.to_string().contains("no_such_function"), "{source}");
+}
+
+#[test]
+fn secrets_are_not_available_in_a_prompt() {
+    let yaml = agent_doc("'${ $secrets.token }'", "", "");
+    let (_, _, field, source) = bad_expression(&yaml);
+    assert_eq!(field, "with.prompt");
+    assert!(source.to_string().contains("secrets"), "{source}");
+}
+
+#[test]
+fn variables_follow_the_site() {
+    // `$output` only in export.as
+    let yaml = agent_doc("hi", "", "      output:\n        as: '${ $output }'\n");
+    let (_, _, field, _) = bad_expression(&yaml);
+    assert_eq!(field, "output.as");
+    let yaml = agent_doc("hi", "", "      export:\n        as: '${ $output }'\n");
+    assert!(parse_workflow(&yaml).is_ok());
+    // `$input` is not available in the workflow's input.from
+    let yaml = format!(
+        "{}input:\n  from: '${{ $input }}'\n",
+        doc(&format!("  - a:\n      {STEP}\n"))
+    );
+    let (_, owner, field, _) = bad_expression(&yaml);
+    assert_eq!((owner.as_str(), field.as_str()), ("workflow", "input.from"));
+    // `$context` and `$input` are not available in a task's input.from; `$input` is
+    // not either in the workflow's output.as
+    let yaml = agent_doc("hi", "", "      input:\n        from: '${ $input }'\n");
+    assert_eq!(bad_expression(&yaml).2, "input.from");
+    let yaml = format!(
+        "{}output:\n  as: '${{ $input }}'\n",
+        doc(&format!("  - a:\n      {STEP}\n"))
+    );
+    assert_eq!(bad_expression(&yaml).2, "output.as");
+}
+
+#[test]
+fn agent_session_and_permissions_must_be_literals() {
+    let yaml = doc("  - a:
+      call: agent-session:1.0.0@default
+      with:
+        agent: '${ .x }'
+        prompt: hi
+        cwd: /w
+");
+    invalid_at(&yaml, "/do/0/a/with/agent");
+    let yaml = agent_doc("hi", "        session: '${ .s }'\n", "");
+    invalid_at(&yaml, "/do/0/a/with/session");
+    let yaml = agent_doc(
+        "hi",
+        "        permissions:\n          read: '${ .p }'\n",
+        "",
+    );
+    invalid_at(&yaml, "/do/0/a/with/permissions/read");
+}
+
+#[test]
+fn unknown_result_format_is_refused() {
+    let yaml = agent_doc("hi", "        result: yaml\n", "");
+    invalid_at(&yaml, "/do/0/a/with/result");
+}
+
+#[test]
+fn task_condition_is_stored_unchecked() {
+    let yaml = doc(&format!("  - a:\n      {STEP}\n      if: ${{ not valid\n"));
+    let wf = parse_workflow(&yaml).unwrap();
+    assert_eq!(wf.tasks[0].condition.as_deref(), Some("${ not valid"));
 }

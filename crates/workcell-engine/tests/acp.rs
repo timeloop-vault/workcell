@@ -138,6 +138,51 @@ async fn every_streamed_chunk_is_in_the_output_when_the_turn_ends() {
     rig.assert_all_exited(1).await;
 }
 
+#[tokio::test]
+async fn result_json_adds_the_parsed_reply_beside_the_full_text() {
+    let chunks = [
+        "Here is the plan.\n",
+        "```js",
+        "on\n{\"issue\": 7, ",
+        "\"labels\": [\"a\", \"b\"]}\n``",
+        "`\nThat is all.",
+    ];
+    let turn: Vec<Value> = chunks.iter().map(|c| text(c)).collect();
+    let rig = Rig::new("result-json", json!({"turn": turn}));
+    let workflow = workflow_yaml(AGENT, "", "        result: json\n");
+    let output = completed(
+        rig.engine(&[])
+            .run(RUN, &workflow, json!({}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(output["json"], json!({"issue": 7, "labels": ["a", "b"]}));
+    assert_eq!(output["text"], chunks.concat());
+    assert_eq!(output["stop_reason"], "end_turn");
+    rig.assert_all_exited(1).await;
+}
+
+#[tokio::test]
+async fn result_json_fails_the_step_when_the_reply_has_no_json() {
+    let rig = Rig::new(
+        "result-json-bad",
+        json!({"turn": [text("I could not decide, sorry. secret-words")]}),
+    );
+    let workflow = workflow_yaml(AGENT, "", "        result: json\n");
+    let message = failed(
+        rig.engine(&[])
+            .run(RUN, &workflow, json!({}))
+            .await
+            .unwrap(),
+    );
+    assert!(
+        message.contains("the agent's reply is not valid JSON (`result: json`)"),
+        "{message}"
+    );
+    assert!(!message.contains("secret-words"), "{message}");
+    rig.assert_all_exited(1).await;
+}
+
 // b. Policy -------------------------------------------------------------------------------------
 
 #[tokio::test]

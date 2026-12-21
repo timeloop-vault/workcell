@@ -12,15 +12,17 @@ use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
 use crate::executor::{
     EmitFuture, EventSink, StepError, StepEvents, StepEventsError, StepExecutor, StepRequest,
 };
+use crate::expr::{self, Site};
 use crate::model::{AgentSession, FlowDirective, Task, TaskKind, Workflow};
 
 /// How a run ended. A `Waiting` variant for human approval comes in a later slice.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum RunOutcome {
-    /// Every step finished.
+    /// Every step finished, or a task ended the run early with `then: exit` or `then: end`.
     Completed {
-        /// The output of the last agent step, or `null` when there was none.
+        /// The workflow's `output.as` (default identity) applied to the last task's transformed
+        /// output. A workflow always has at least one task.
         output: Value,
     },
     /// A step failed. Running again with the same run id retries it.
@@ -188,78 +190,149 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
             return Ok(RunOutcome::Completed { output });
         }
 
-        let mut last_output = Value::Null;
-        for step in steps {
-            if let Some(output) = state.completed.get(&step.path) {
-                last_output = output.clone();
-                continue;
+        let mut scope = Scope {
+            workflow: json!({ "id": run_id, "input": input }),
+            task: Value::Null,
+            context: Value::Null,
+            input: Value::Null,
+            output: Value::Null,
+        };
+        // The raw input of the next task: the transformed output of the one before.
+        let mut flowing = input.clone();
+        if let Some(spec) = &workflow.input_from {
+            match resolve_field("input.from", spec, &input, Site::WorkflowInput, &scope) {
+                Ok(value) => flowing = value,
+                Err(message) => return self.fail_run(run_id, None, message).await,
             }
-            let attempt = state.attempts.get(&step.path).copied().unwrap_or(0) + 1;
-            state.attempts.insert(step.path.clone(), attempt);
-            // Only earlier runs of this call can have logged events for this step.
-            let prior_events: Vec<Event> = logged
-                .iter()
-                .filter(|e| e.step_path.as_deref() == Some(step.path.as_str()))
-                .cloned()
-                .collect();
-            self.append(step_event(
-                run_id,
-                &step.path,
-                attempt,
-                EventKind::StepStarted,
-                serde_json::to_value(step.call)?,
-            ))
-            .await?;
-            let request = StepRequest {
-                run_id: run_id.to_owned(),
-                step_path: step.path.clone(),
-                name: step.name.to_owned(),
-                attempt,
-                call: step.call.clone(),
-                run_input: input.clone(),
-                prior_outputs: state.completed.clone(),
-                prior_events,
-                events: StepEvents::new(Arc::new(LogSink {
-                    log: self.log.clone(),
+        }
+        scope.context = flowing.clone();
+
+        for step in steps {
+            scope.task = json!({ "name": step.name, "reference": step.path });
+            let replayed = state.completed.get(&step.path).cloned();
+            let attempt = if replayed.is_some() {
+                0
+            } else {
+                let attempt = state.attempts.get(&step.path).copied().unwrap_or(0) + 1;
+                state.attempts.insert(step.path.clone(), attempt);
+                attempt
+            };
+
+            // The task's input: `input.from` over the raw input.
+            let transformed = match &step.input_from {
+                None => Ok(flowing.clone()),
+                Some(spec) => resolve_field("input.from", spec, &flowing, Site::TaskInput, &scope),
+            };
+            let mut call = step.call.clone();
+            let prepared = transformed.and_then(|value| {
+                scope.input = value;
+                call.prompt = resolve_text("with.prompt", &step.call.prompt, &scope.input, &scope)?;
+                call.cwd = resolve_text("with.cwd", &step.call.cwd, &scope.input, &scope)?;
+                Ok(())
+            });
+
+            let output = if let Some(output) = replayed {
+                if let Err(message) = prepared {
+                    let message = format!("{}: {message}", step.path);
+                    return self.fail_run(run_id, Some(&step.path), message).await;
+                }
+                output
+            } else {
+                // Only earlier runs of this call can have logged events for this step.
+                let prior_events: Vec<Event> = logged
+                    .iter()
+                    .filter(|e| e.step_path.as_deref() == Some(step.path.as_str()))
+                    .cloned()
+                    .collect();
+                // A failed preparation logs the call as written.
+                let logged_call = if prepared.is_ok() { &call } else { step.call };
+                self.append(step_event(
+                    run_id,
+                    &step.path,
+                    attempt,
+                    EventKind::StepStarted,
+                    serde_json::to_value(logged_call)?,
+                ))
+                .await?;
+                if let Err(message) = prepared {
+                    return self
+                        .fail_step(run_id, &step.path, attempt, StepError::failed(message))
+                        .await;
+                }
+                let request = StepRequest {
                     run_id: run_id.to_owned(),
                     step_path: step.path.clone(),
+                    name: step.name.to_owned(),
                     attempt,
-                })),
-            };
-            match self.executor.execute(request).await {
-                Ok(done) => {
-                    self.append(step_event(
-                        run_id,
-                        &step.path,
+                    call,
+                    run_input: input.clone(),
+                    prior_outputs: state.completed.clone(),
+                    prior_events,
+                    events: StepEvents::new(Arc::new(LogSink {
+                        log: self.log.clone(),
+                        run_id: run_id.to_owned(),
+                        step_path: step.path.clone(),
                         attempt,
-                        EventKind::StepCompleted,
-                        json!({ "output": done.output }),
-                    ))
-                    .await?;
-                    last_output = done.output.clone();
-                    state.completed.insert(step.path, done.output);
+                    })),
+                };
+                let done = match self.executor.execute(request).await {
+                    Ok(done) => done,
+                    Err(failure) => {
+                        return self.fail_step(run_id, &step.path, attempt, failure).await;
+                    }
+                };
+                let size = serde_json::to_vec(&done.output)?.len();
+                if size > MAX_STEP_RESULT_BYTES {
+                    let message = format!(
+                        "the step result is {size} bytes, over the limit of \
+                             {MAX_STEP_RESULT_BYTES} bytes"
+                    );
+                    return self
+                        .fail_step(run_id, &step.path, attempt, StepError::failed(message))
+                        .await;
                 }
-                Err(failure) => {
-                    let StepError { kind, message } = failure;
-                    self.append(step_event(
-                        run_id,
-                        &step.path,
-                        attempt,
-                        EventKind::StepFailed,
-                        json!({ "kind": kind, "message": message }),
-                    ))
-                    .await?;
-                    let payload = json!({ "step_path": step.path, "message": message });
-                    self.append(run_event(run_id, EventKind::RunFailed, payload))
-                        .await?;
-                    return Ok(RunOutcome::Failed {
-                        step_path: step.path,
-                        message,
-                    });
+                self.append(step_event(
+                    run_id,
+                    &step.path,
+                    attempt,
+                    EventKind::StepCompleted,
+                    json!({ "output": done.output }),
+                ))
+                .await?;
+                state
+                    .completed
+                    .insert(step.path.clone(), done.output.clone());
+                done.output
+            };
+
+            // After the step: `output.as`, then `export.as`.
+            let flow = scope.output_flow(&step, &output);
+            match flow {
+                Ok((next, context)) => {
+                    flowing = next;
+                    if let Some(context) = context {
+                        scope.context = context;
+                    }
+                }
+                Err(message) => {
+                    let message = format!("{}: {message}", step.path);
+                    return self.fail_run(run_id, Some(&step.path), message).await;
                 }
             }
         }
 
+        let last_output = match &workflow.output_as {
+            None => flowing,
+            Some(spec) => {
+                match resolve_field("output.as", spec, &flowing, Site::WorkflowOutput, &scope) {
+                    Ok(value) => value,
+                    Err(message) => {
+                        let message = format!("workflow {message}");
+                        return self.fail_run(run_id, None, message).await;
+                    }
+                }
+            }
+        };
         let payload = json!({ "output": last_output });
         self.append(run_event(run_id, EventKind::RunCompleted, payload))
             .await?;
@@ -267,6 +340,133 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         Ok(RunOutcome::Completed {
             output: last_output,
         })
+    }
+}
+
+impl<X: StepExecutor> LocalEngine<X> {
+    /// Log a failed step and the failed run, and report the outcome.
+    async fn fail_step(
+        &self,
+        run_id: &str,
+        path: &str,
+        attempt: u32,
+        failure: StepError,
+    ) -> Result<RunOutcome, EngineError> {
+        let StepError { kind, message } = failure;
+        self.append(step_event(
+            run_id,
+            path,
+            attempt,
+            EventKind::StepFailed,
+            json!({ "kind": kind, "message": message }),
+        ))
+        .await?;
+        self.fail_run(run_id, Some(path), message).await
+    }
+
+    /// Log a failed run. `path` is the step that caused it, if a step did; otherwise the failure is
+    /// the workflow's own (its `input.from` or `output.as`) and the outcome reports the path `/`.
+    async fn fail_run(
+        &self,
+        run_id: &str,
+        path: Option<&str>,
+        message: String,
+    ) -> Result<RunOutcome, EngineError> {
+        let payload = match path {
+            Some(path) => json!({ "step_path": path, "message": message }),
+            None => json!({ "message": message }),
+        };
+        self.append(run_event(run_id, EventKind::RunFailed, payload))
+            .await?;
+        Ok(RunOutcome::Failed {
+            step_path: path.unwrap_or("/").to_owned(),
+            message,
+        })
+    }
+}
+
+/// The largest step result the engine accepts, as the length of its JSON text. A larger one fails
+/// the step. Results are stored in the event log and read again on every resume and status call.
+pub const MAX_STEP_RESULT_BYTES: usize = 1_048_576;
+
+/// The values the runtime variables stand for at the current point of a run.
+struct Scope {
+    /// `$workflow`: `{ id, input }`.
+    workflow: Value,
+    /// `$task`: `{ name, reference }`.
+    task: Value,
+    /// `$context`.
+    context: Value,
+    /// `$input`: the current task's transformed input.
+    input: Value,
+    /// `$output`: the current task's transformed output.
+    output: Value,
+}
+
+impl Scope {
+    /// The variables that exist at `site`, with their values.
+    fn vars(&self, site: Site) -> Vec<(&'static str, Value)> {
+        site.vars()
+            .iter()
+            .map(|name| {
+                let value = match *name {
+                    "$workflow" => &self.workflow,
+                    "$task" => &self.task,
+                    "$context" => &self.context,
+                    "$input" => &self.input,
+                    "$output" => &self.output,
+                    _ => &Value::Null,
+                };
+                (*name, value.clone())
+            })
+            .collect()
+    }
+
+    /// Apply a step's `output.as` and `export.as` to its raw output. Returns the transformed
+    /// output (the next task's raw input) and the new `$context`, when the step exports. Leaves
+    /// `$output` set for the caller.
+    fn output_flow(
+        &mut self,
+        step: &Step<'_>,
+        raw_output: &Value,
+    ) -> Result<(Value, Option<Value>), String> {
+        let transformed = match &step.output_as {
+            None => raw_output.clone(),
+            Some(spec) => resolve_field("output.as", spec, raw_output, Site::TaskOutput, self)?,
+        };
+        self.output = transformed.clone();
+        let context = match &step.export_as {
+            None => None,
+            Some(spec) => Some(resolve_field(
+                "export.as",
+                spec,
+                &transformed,
+                Site::TaskExport,
+                self,
+            )?),
+        };
+        Ok((transformed, context))
+    }
+}
+
+/// Resolve a `from` or `as` value, naming the field in the error.
+fn resolve_field(
+    field: &str,
+    spec: &Value,
+    dot: &Value,
+    site: Site,
+    scope: &Scope,
+) -> Result<Value, String> {
+    expr::resolve_value(spec, dot, &scope.vars(site))
+        .map_err(|e| format!("expression in `{field}`: {e}"))
+}
+
+/// Resolve a `with` field that must be a string.
+fn resolve_text(field: &str, text: &str, dot: &Value, scope: &Scope) -> Result<String, String> {
+    let spec = Value::String(text.to_owned());
+    match resolve_field(field, &spec, dot, Site::TaskDefinition, scope)? {
+        Value::String(s) => Ok(s),
+        _ => Err(format!("expression in `{field}` must yield a string")),
     }
 }
 
@@ -462,6 +662,9 @@ struct Step<'a> {
     path: String,
     name: &'a str,
     call: &'a AgentSession,
+    input_from: &'a Option<Value>,
+    output_as: &'a Option<Value>,
+    export_as: &'a Option<Value>,
 }
 
 /// Reject, anywhere in the tree, what this slice cannot execute.
@@ -477,6 +680,13 @@ fn validate(tasks: &[Task], list_path: &str) -> Result<(), EngineError> {
         }
         if let Some(FlowDirective::Task(target)) = &task.then {
             return Err(unsupported(format!("`then: {target}`")));
+        }
+        if !matches!(task.kind, TaskKind::AgentSession(_))
+            && (task.input_from.is_some() || task.output_as.is_some() || task.export_as.is_some())
+        {
+            return Err(unsupported(
+                "`input`, `output` or `export` on a task that is not an agent step".to_owned(),
+            ));
         }
         let construct = match &task.kind {
             TaskKind::AgentSession(_) => continue,
@@ -512,6 +722,9 @@ fn plan<'a>(tasks: &'a [Task], list_path: &str, out: &mut Vec<Step<'a>>) -> Flow
                 path,
                 name: &task.name,
                 call,
+                input_from: &task.input_from,
+                output_as: &task.output_as,
+                export_as: &task.export_as,
             }),
             TaskKind::Do(inner) => {
                 let flow = plan(inner, &format!("{path}/do"), out);
@@ -549,6 +762,10 @@ mod tests {
         finished: Mutex<Vec<String>>,
         /// Make `run_finished` return an error.
         finish_fails: std::sync::atomic::AtomicBool,
+        /// Scripted output per task name; others output `"out:<name>"`.
+        outputs: Mutex<BTreeMap<String, Value>>,
+        /// Every request received.
+        requests: Mutex<Vec<StepRequest>>,
     }
 
     impl StepExecutor for &Fake {
@@ -563,11 +780,13 @@ mod tests {
         async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {
             let key = (request.step_path.clone(), request.attempt);
             self.calls.lock().unwrap().push(key.clone());
+            self.requests.lock().unwrap().push(request.clone());
             if self.fail.lock().unwrap().contains(&key) {
                 return Err(StepError::failed("boom"));
             }
+            let scripted = self.outputs.lock().unwrap().get(&request.name).cloned();
             Ok(StepOutput {
-                output: json!(format!("out:{}", request.name)),
+                output: scripted.unwrap_or_else(|| json!(format!("out:{}", request.name))),
             })
         }
     }
@@ -723,5 +942,364 @@ mod tests {
         );
         assert_eq!(fake.finished.lock().unwrap().len(), 2);
         assert_eq!(kinds(&log).last(), Some(&EventKind::RunCompleted));
+    }
+
+    // ---- data flow ----
+
+    /// An agent step with a flow-style prompt and `extra` lines at the task's own body indent.
+    fn flow_step(name: &str, prompt: &str, extra: &str) -> String {
+        format!(
+            "  - {name}:\n      call: agent-session:1.0.0@default\n      with: {{ agent: a, \
+             prompt: {prompt}, cwd: /work }}\n{extra}"
+        )
+    }
+
+    /// A workflow with `top` lines before `do:` and `tail` lines after the steps.
+    fn flow_workflow(top: &str, steps: &[String], tail: &str) -> Workflow {
+        let head = "document:\n  dsl: 1.0.0\n  namespace: e\n  name: n\n  version: \"1\"\n";
+        parse_workflow(&format!("{head}{top}do:\n{}{tail}", steps.concat())).unwrap()
+    }
+
+    fn prompts(fake: &Fake) -> Vec<String> {
+        let requests = fake.requests.lock().unwrap();
+        requests.iter().map(|r| r.call.prompt.clone()).collect()
+    }
+
+    fn script(fake: &Fake, name: &str, output: Value) {
+        fake.outputs.lock().unwrap().insert(name.to_owned(), output);
+    }
+
+    async fn run_with(fake: &Fake, log: &EventLog, w: &Workflow, input: Value) -> RunOutcome {
+        LocalEngine::new(log.clone(), fake)
+            .run("r", w, input)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_next_task_sees_the_previous_output_by_default() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        script(&fake, "one", json!({ "n": 1 }));
+        let w = flow_workflow(
+            "",
+            &[
+                flow_step("one", "p", ""),
+                flow_step("two", r#"'${ "got \(.n)" }'"#, ""),
+            ],
+            "",
+        );
+        run_with(&fake, &log, &w, json!(null)).await;
+        assert_eq!(prompts(&fake), ["p", "got 1"]);
+    }
+
+    #[tokio::test]
+    async fn input_from_works_for_the_workflow_and_for_a_task() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let w = flow_workflow(
+            "input:\n  from: '${ { ask: $workflow.input.q } }'\n",
+            &[
+                flow_step("one", r#"'${ "ask=\(.ask)" }'"#, ""),
+                flow_step(
+                    "two",
+                    r#"'${ "x=\(.x) raw=\($workflow.input.q)" }'"#,
+                    "      input:\n        from: '${ { x: $context.ask } }'\n",
+                ),
+            ],
+            "",
+        );
+        run_with(&fake, &log, &w, json!({ "q": "a" })).await;
+        assert_eq!(prompts(&fake), ["ask=a", "x=a raw=a"]);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_reads_the_context_after_an_export() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        script(&fake, "one", json!({ "v": 7 }));
+        let w = flow_workflow(
+            "",
+            &[
+                flow_step(
+                    "one",
+                    "p",
+                    "      export:\n        as: '${ $context + { k: .v } }'\n",
+                ),
+                flow_step(
+                    "two",
+                    r#"'${ "k=\($context.k) q=\($workflow.input.q) id=\($workflow.id)" }'"#,
+                    "",
+                ),
+            ],
+            "",
+        );
+        run_with(&fake, &log, &w, json!({ "q": "z" })).await;
+        assert_eq!(prompts(&fake), ["p", "k=7 q=z id=r"]);
+    }
+
+    #[tokio::test]
+    async fn output_as_changes_what_the_next_task_sees() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        script(&fake, "one", json!({ "a": 1, "b": 2 }));
+        let w = flow_workflow(
+            "",
+            &[
+                flow_step("one", "p", "      output:\n        as: '${ .b }'\n"),
+                flow_step("two", r#"'${ "b=\(.)" }'"#, ""),
+            ],
+            "",
+        );
+        run_with(&fake, &log, &w, json!(null)).await;
+        assert_eq!(prompts(&fake)[1], "b=2");
+    }
+
+    #[tokio::test]
+    async fn workflow_output_as_shapes_the_run_output() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let w = flow_workflow(
+            "",
+            &[flow_step("one", "p", ""), flow_step("two", "p", "")],
+            "output:\n  as: '${ { r: ., c: $context } }'\n",
+        );
+        let outcome = run_with(&fake, &log, &w, json!({ "i": 1 })).await;
+        assert_eq!(
+            outcome,
+            RunOutcome::Completed {
+                output: json!({ "r": "out:two", "c": { "i": 1 } })
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn task_variables_name_the_step() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let w = flow_workflow(
+            "",
+            &[flow_step(
+                "one",
+                r#"'${ $task.name + "@" + $task.reference }'"#,
+                "",
+            )],
+            "",
+        );
+        run_with(&fake, &log, &w, json!(null)).await;
+        assert_eq!(prompts(&fake), ["one@/do/0/one"]);
+    }
+
+    #[tokio::test]
+    async fn replay_rebuilds_the_context_without_running_the_step_again() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        script(&fake, "one", json!({ "v": "kept" }));
+        fake.fail
+            .lock()
+            .unwrap()
+            .insert(("/do/1/two".to_owned(), 1));
+        let w = flow_workflow(
+            "",
+            &[
+                flow_step(
+                    "one",
+                    "p",
+                    "      export:\n        as: '${ $context + { k: .v } }'\n",
+                ),
+                flow_step("two", r#"'${ "k=\($context.k)" }'"#, ""),
+            ],
+            "",
+        );
+        let first = run_with(&fake, &log, &w, json!({})).await;
+        assert!(matches!(first, RunOutcome::Failed { .. }));
+        fake.requests.lock().unwrap().clear();
+
+        let second = run_with(&fake, &log, &w, json!({})).await;
+        assert!(matches!(second, RunOutcome::Completed { .. }));
+        let requests = fake.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].step_path, "/do/1/two");
+        assert_eq!(requests[0].call.prompt, "k=kept");
+    }
+
+    #[tokio::test]
+    async fn a_prompt_expression_error_fails_the_step_and_names_the_field() {
+        use EventKind::*;
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let written = r#"'${ error("bad") }'"#;
+        let w = flow_workflow("", &[flow_step("one", written, "")], "");
+        let outcome = run_with(&fake, &log, &w, json!(null)).await;
+        let RunOutcome::Failed { step_path, message } = outcome else {
+            panic!("expected a failed run");
+        };
+        assert_eq!(step_path, "/do/0/one");
+        assert!(message.contains("`with.prompt`"), "{message}");
+        assert!(fake.requests.lock().unwrap().is_empty());
+        assert_eq!(
+            kinds(&log),
+            [RunStarted, StepStarted, StepFailed, RunFailed]
+        );
+        let events = log.events("r").unwrap();
+        // The call is logged as written.
+        assert_eq!(events[1].payload["prompt"], json!(r#"${ error("bad") }"#));
+        assert_eq!(events[2].payload["kind"], json!("failed"));
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_is_not_a_string_fails_the_step() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let w = flow_workflow("", &[flow_step("one", "'${ 5 }'", "")], "");
+        let RunOutcome::Failed { message, .. } = run_with(&fake, &log, &w, json!(null)).await
+        else {
+            panic!("expected a failed run");
+        };
+        assert!(message.contains("must yield a string"), "{message}");
+        assert!(fake.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_export_error_fails_the_run_after_the_step_completed() {
+        use EventKind::*;
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let w = flow_workflow(
+            "",
+            &[flow_step(
+                "one",
+                "p",
+                "      export:\n        as: '${ error(\"nope\") }'\n",
+            )],
+            "",
+        );
+        let RunOutcome::Failed { step_path, message } =
+            run_with(&fake, &log, &w, json!(null)).await
+        else {
+            panic!("expected a failed run");
+        };
+        assert_eq!(step_path, "/do/0/one");
+        assert!(message.contains("/do/0/one"), "{message}");
+        assert!(message.contains("`export.as`"), "{message}");
+        assert_eq!(
+            kinds(&log),
+            [RunStarted, StepStarted, StepCompleted, RunFailed]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_workflow_input_error_fails_the_run_before_any_step() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let w = flow_workflow(
+            "input:\n  from: '${ error(\"no ask\") }'\n",
+            &[flow_step("one", "p", "")],
+            "",
+        );
+        let RunOutcome::Failed { step_path, message } =
+            run_with(&fake, &log, &w, json!(null)).await
+        else {
+            panic!("expected a failed run");
+        };
+        assert_eq!(step_path, "/");
+        assert!(message.contains("`input.from`"), "{message}");
+        assert!(fake.requests.lock().unwrap().is_empty());
+        assert_eq!(kinds(&log), [EventKind::RunStarted, EventKind::RunFailed]);
+    }
+
+    #[tokio::test]
+    async fn an_oversize_result_fails_the_step_and_is_not_stored() {
+        use EventKind::*;
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        script(&fake, "one", json!("x".repeat(MAX_STEP_RESULT_BYTES)));
+        let w = flow_workflow("", &[flow_step("one", "p", "")], "");
+        let RunOutcome::Failed { message, .. } = run_with(&fake, &log, &w, json!(null)).await
+        else {
+            panic!("expected a failed run");
+        };
+        assert!(message.contains("1048578 bytes"), "{message}");
+        assert!(message.contains("limit of 1048576"), "{message}");
+        assert_eq!(
+            kinds(&log),
+            [RunStarted, StepStarted, StepFailed, RunFailed]
+        );
+    }
+
+    #[tokio::test]
+    async fn rerunning_a_completed_run_returns_the_same_output_without_steps() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let w = flow_workflow(
+            "",
+            &[flow_step("one", "p", "")],
+            "output:\n  as: '${ { r: . } }'\n",
+        );
+        let first = run_with(&fake, &log, &w, json!(null)).await;
+        let calls = fake.calls.lock().unwrap().len();
+        assert_eq!(calls, 1);
+        let second = run_with(&fake, &log, &w, json!(null)).await;
+        assert_eq!(first, second);
+        assert_eq!(
+            second,
+            RunOutcome::Completed {
+                output: json!({ "r": "out:one" })
+            }
+        );
+        assert_eq!(fake.calls.lock().unwrap().len(), calls);
+    }
+
+    #[tokio::test]
+    async fn a_failed_export_fails_again_on_rerun_without_running_the_step() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let w = flow_workflow(
+            "",
+            &[flow_step(
+                "one",
+                "p",
+                "      export:\n        as: '${ error(\"nope\") }'\n",
+            )],
+            "",
+        );
+        let first = run_with(&fake, &log, &w, json!(null)).await;
+        assert!(matches!(first, RunOutcome::Failed { .. }), "{first:?}");
+        assert_eq!(fake.calls.lock().unwrap().len(), 1);
+        let second = run_with(&fake, &log, &w, json!(null)).await;
+        assert_eq!(first, second);
+        assert_eq!(fake.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn then_exit_ends_the_run_with_the_first_steps_output() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        script(&fake, "one", json!({ "a": 1 }));
+        let w = flow_workflow(
+            "",
+            &[
+                flow_step(
+                    "one",
+                    "p",
+                    "      output:\n        as: '${ .a }'\n      then: exit\n",
+                ),
+                flow_step("two", "p", ""),
+            ],
+            "output:\n  as: '${ { out: . } }'\n",
+        );
+        let outcome = run_with(&fake, &log, &w, json!(null)).await;
+        assert_eq!(
+            outcome,
+            RunOutcome::Completed {
+                output: json!({ "out": 1 })
+            }
+        );
+        assert_eq!(prompts(&fake).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn data_flow_keys_on_a_do_task_are_refused() {
+        let w = parse_workflow(&format!(
+            "{HEAD}  - group:\n      do:\n        - one:\n            call: \
+             agent-session:1.0.0@default\n            with: {{ agent: a, prompt: p, cwd: /work }}\n\
+             \x20     export:\n        as: '${{ . }}'\n"
+        ))
+        .unwrap();
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let err = LocalEngine::new(log.clone(), &fake)
+            .run("r", &w, json!(null))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, EngineError::NotExecutableYet { path, .. } if path == "/do/0/group"),
+            "{err:?}"
+        );
+        assert_eq!(log.events("r").unwrap(), []);
     }
 }

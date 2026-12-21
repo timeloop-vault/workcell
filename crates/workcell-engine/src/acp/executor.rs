@@ -35,13 +35,15 @@ use super::session::{
 };
 use super::turn::{
     Answer, Attach, Capabilities, DeniedRequest, ResumePlan, ToolTracker, TurnOutcome, TurnRecord,
-    UnaskedCall, attach_order, kind_name, permission_kind, resume_plan, select_option,
-    stop_reason_name,
+    UnaskedCall, attach_order, extract_json, kind_name, permission_kind, resume_plan,
+    select_option, stop_reason_name,
 };
 use crate::config::{HarnessEnvironment, HarnessUser};
 use crate::event_log::EventKind;
 use crate::executor::{StepError, StepEvents, StepExecutor, StepOutput, StepRequest};
-use crate::model::{AgentSession, PermissionAction, PermissionKind, Task, TaskKind, Workflow};
+use crate::model::{
+    AgentSession, PermissionAction, PermissionKind, ResultFormat, Task, TaskKind, Workflow,
+};
 use crate::policy::{SetBy, check_narrowing, effective};
 
 /// How long an `ask` waits for the approver before it becomes a deny.
@@ -123,7 +125,9 @@ impl AcpExecutor {
         let definition = self.definition(&request.step_path, &request.call)?;
         let harness = Arc::clone(&definition.harness);
         let session_id = match resume_plan(&request.prior_events)? {
-            ResumePlan::Finished(record) => return finish(harness.as_ref(), &record),
+            ResumePlan::Finished(record) => {
+                return finish(harness.as_ref(), &record, request.call.result);
+            }
             ResumePlan::Reattach { session_id } => Some(session_id),
             ResumePlan::Fresh => None,
         };
@@ -178,7 +182,7 @@ impl AcpExecutor {
             harness_user: user,
         };
         let record = run_session(&plan, &shared).await?;
-        finish(harness.as_ref(), &record)
+        finish(harness.as_ref(), &record, request.call.result)
     }
 }
 
@@ -208,11 +212,23 @@ impl StepExecutor for AcpExecutor {
 }
 
 /// Turn a finished turn into the step result.
-fn finish(harness: &dyn Harness, record: &TurnRecord) -> Result<StepOutput, StepError> {
+/// With `result: json` the parsed reply is added to the output as `json`.
+fn finish(
+    harness: &dyn Harness,
+    record: &TurnRecord,
+    result: Option<ResultFormat>,
+) -> Result<StepOutput, StepError> {
     match harness.classify_turn(&record.stop_reason, &record.denied) {
-        TurnOutcome::Completed => Ok(StepOutput {
-            output: record.to_value(),
-        }),
+        TurnOutcome::Completed => {
+            let mut output = record.to_value();
+            if let Some(ResultFormat::Json) = result {
+                let parsed = extract_json(&record.text).map_err(StepError::failed)?;
+                if let Value::Object(map) = &mut output {
+                    map.insert("json".to_owned(), parsed);
+                }
+            }
+            Ok(StepOutput { output })
+        }
         TurnOutcome::PermissionDenied => {
             // Kinds and a count only: a title can embed command text.
             let mut kinds: Vec<&str> = Vec::new();
@@ -707,6 +723,7 @@ mod tests {
             cwd: "/work".to_owned(),
             session: session.map(str::to_owned),
             permissions: perms.iter().copied().collect(),
+            result: None,
         }
     }
 
@@ -719,6 +736,9 @@ mod tests {
                 condition: None,
                 then: None,
                 kind: TaskKind::AgentSession(call),
+                input_from: None,
+                output_as: None,
+                export_as: None,
             })
             .collect();
         Workflow {
@@ -731,6 +751,8 @@ mod tests {
                 summary: None,
             },
             tasks,
+            input_from: None,
+            output_as: None,
         }
     }
 
@@ -819,6 +841,9 @@ mod tests {
             condition: None,
             then: None,
             kind: TaskKind::Do(inner),
+            input_from: None,
+            output_as: None,
+            export_as: None,
         }];
         let err = executor().validate(&w).unwrap_err();
         assert!(err.message.contains("/do/0/group/do/0/s0"), "{err}");
@@ -917,22 +942,36 @@ mod tests {
             text: "hi".to_owned(),
             denied,
         };
-        let ok = finish(&harness, &record("end_turn", vec![])).unwrap();
+        let ok = finish(&harness, &record("end_turn", vec![]), None).unwrap();
         assert_eq!(
             ok.output,
             json!({"stop_reason": "end_turn", "text": "hi", "denied": []})
         );
+        let json_record = TurnRecord {
+            text: "ok:\n```json\n{\"a\": 1}\n```".to_owned(),
+            ..record("end_turn", vec![])
+        };
+        let parsed = finish(&harness, &json_record, Some(ResultFormat::Json)).unwrap();
+        assert_eq!(parsed.output["json"], json!({"a": 1}));
+        let err = finish(
+            &harness,
+            &record("end_turn", vec![]),
+            Some(ResultFormat::Json),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, crate::StepErrorKind::Failed);
+        assert!(!err.message.contains("hi"), "{err}");
         let denied = vec![DeniedRequest {
             kind: Some("edit".to_owned()),
             title: "Edit a".to_owned(),
         }];
-        let err = finish(&harness, &record("cancelled", denied)).unwrap_err();
+        let err = finish(&harness, &record("cancelled", denied), None).unwrap_err();
         assert_eq!(err.kind, crate::StepErrorKind::PermissionDenied);
         assert!(err.message.contains("denied 1 request(s) (kind: edit)"));
         assert!(!err.message.contains("Edit a"), "{err}");
-        let err = finish(&harness, &record("cancelled", vec![])).unwrap_err();
+        let err = finish(&harness, &record("cancelled", vec![]), None).unwrap_err();
         assert_eq!(err.kind, crate::StepErrorKind::Cancelled);
-        let err = finish(&harness, &record("refusal", vec![])).unwrap_err();
+        let err = finish(&harness, &record("refusal", vec![]), None).unwrap_err();
         assert_eq!(err.kind, crate::StepErrorKind::Failed);
         assert!(err.message.contains("refusal"));
     }

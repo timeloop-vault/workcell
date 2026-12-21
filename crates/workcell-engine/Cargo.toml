@@ -22,6 +22,9 @@ agent-client-protocol = { workspace = true, features = ["stdio"] }
 async-process.workspace = true
 futures-lite.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
+jaq-core.workspace = true
+jaq-std.workspace = true
+jaq-json.workspace = true
 
 # Kills the harness's process group on Unix without `unsafe` (a safe wrapper over kill(2)).
 [target.'cfg(unix)'.dependencies]

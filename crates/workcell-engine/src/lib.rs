@@ -14,6 +14,7 @@ pub mod engine;
 pub mod error;
 pub mod event_log;
 pub mod executor;
+pub mod expr;
 pub mod model;
 mod parse;
 pub mod policy;
@@ -33,7 +34,8 @@ pub use executor::{
 };
 pub use model::{
     AgentSession, Catch, Document, Duration, DurationParts, FlowDirective, ForTask, Listen,
-    PermissionAction, PermissionKind, Retry, SemVer, SwitchCase, Task, TaskKind, TryTask, Workflow,
+    PermissionAction, PermissionKind, ResultFormat, Retry, SemVer, SwitchCase, Task, TaskKind,
+    TryTask, Workflow,
 };
 pub use parse::parse_workflow;
 pub use policy::{Decision, PolicyError, SetBy, check_narrowing, effective};

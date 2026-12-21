@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+use crate::expr::ExprError;
+
 /// Why a workflow document was rejected.
 ///
 /// Every variant except [`WorkflowError::Yaml`] carries a `path`: a slash-separated pointer into
@@ -65,6 +67,20 @@ pub enum WorkflowError {
         path: String,
         /// Why it is not acceptable.
         reason: String,
+    },
+
+    /// A runtime expression that is embedded, does not compile, or uses a variable that does not
+    /// exist at its place.
+    #[error("{path}: bad expression in `{field}` of {owner}: {source}")]
+    BadExpression {
+        /// Where the expression is.
+        path: String,
+        /// The task name, or "workflow".
+        owner: String,
+        /// The field, for example `with.prompt` or `export.as`.
+        field: String,
+        /// What is wrong with it.
+        source: Box<ExprError>,
     },
 
     /// Two tasks in one task list share a name.

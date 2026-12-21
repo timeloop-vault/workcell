@@ -28,3 +28,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 utoipa = "6"
 uuid = { version = "1", features = ["v4"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
+# jq expressions for `${ }` values (crates/workcell-engine/src/expr.rs). Pure Rust, no unsafe in
+# the jaq crates. `jaq-std` keeps only the base filters: no regex, time, math or format natives.
+jaq-core = "3.1"
+jaq-std = { version = "3.0", default-features = false }
+jaq-json = { version = "2.0", features = ["serde"] }
