@@ -2,7 +2,7 @@
 
 > **Status: target, partly built.** The workflow as a whole does not run today: the engine
 > refuses the sketch below. Its data-flow parts (run input, expressions, step results) are built
-> and described in [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Proposed). The
+> and described in [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Accepted). The
 > design behind the workflow is
 > [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) and
 > [Figure 11 in architecture.md](architecture.md#figure-11-one-cell-one-task-target).

@@ -19,9 +19,9 @@ the design is in [`architecture.md`](architecture.md).
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
 - ADR-0001 to ADR-0023 (see the [index](adr/README.md)). All are Accepted.
-- Run input, structured step results and runtime expressions (jq through jaq), proposed in
+- Run input, structured step results and runtime expressions (jq through jaq), recorded in
   [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (roadmap N4). Implemented in
-  the engine; the ADR is not yet Accepted.
+  the engine.
 - Six spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -157,7 +157,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - opencode with `auth: subscription` is untested. opencode with provider `anthropic` also
     gets no model settings yet ([ADR-0021](adr/0021-openai-compatible-model-provider.md)).
   - Done: data flow between steps and the expression language, jq through jaq
-    ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Proposed; deferred by
+    ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted; deferred by
     [ADR-0014](adr/0014-workflow-engine-skeleton.md)). Follow-ups:
     - `input.schema` validation of the run input with JSON Schema. Today the run input is untyped
       and a bad input fails the first step that reads it.
@@ -176,7 +176,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     caps** (N3). Today they are parsed and refused at run start.
   - **Run input and structured step results** (N4). Done: parameters at run start read through
     `$workflow.input`, and an agent step result a later step can read (`with.result: json`),
-    see [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Proposed). Follow-ups are
+    see [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Accepted). Follow-ups are
     listed under "Data flow between steps" above.
   - **Forge routes and per-step network profiles** (N5). The generator and the srt settings give
     each step kind its own network profile: agent, workspace and forge-git. Relates to

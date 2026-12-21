@@ -48,7 +48,7 @@ executes sequential `do` and agent steps through a pluggable `StepExecutor`. The
 executable yet.
 
 Data moves between steps as the Serverless Workflow spec defines
-([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Proposed; Figure 12). The engine
+([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted; Figure 12). The engine
 evaluates jq runtime expressions with jaq in `with.prompt`, `with.cwd`, `input.from`, `output.as`
 and `export.as`. Each task's output is the next task's input, and `export.as` updates the shared
 `$context`. An agent step's result is `text`, `stop_reason` and `denied`, plus `json` when the step
@@ -1181,7 +1181,7 @@ input, runs, stores its raw result in the event log and passes a transformed out
 replaces the shared `$context`. The last output becomes the run output.*
 
 Data between steps follows the Serverless Workflow data model
-([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Proposed). Values in
+([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted). Values in
 `with.prompt`, `with.cwd`, `input.from`, `output.as` and `export.as` can be jq expressions,
 evaluated by the engine with jaq. `agent`, `session` and `permissions` stay literals.
 
@@ -1374,7 +1374,7 @@ policy (ADR-0013).
   [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md) (Accepted): `serve` generates a
   fresh key per gateway start and holds it only in the gateway's environment.
 - **Engine data flow.** Settled in
-  [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Proposed): jq expressions
+  [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Accepted): jq expressions
   (jaq), the spec's data model, step results in the event log (Figure 12). Still open: validating
   the run input against a JSON Schema (`input.schema` is refused for now, so a bad input fails
   the first step that reads it), a configurable result size limit, and the data flow of

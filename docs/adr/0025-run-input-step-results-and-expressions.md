@@ -1,6 +1,6 @@
 # 0025. Run input, step results and runtime expressions
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 
 ## Context
