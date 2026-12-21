@@ -1,0 +1,24 @@
+[package]
+name = "workcell-roundtrip-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nondestructive = "0.2"
+saphyr-parser = "0.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = "=3.1.0"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+similar = "3.3.0"
+yaml-edit = "0.3"
+yaml_serde = "0.10"
+yamlpatch = "1.33"
+yamlpath = "1.33"
+workcell-engine = { path = "../../../crates/workcell-engine", optional = true }
+
+[features]
+# Also parse every saved document with the real engine parser. Pulls the whole engine build.
+engine = ["dep:workcell-engine"]

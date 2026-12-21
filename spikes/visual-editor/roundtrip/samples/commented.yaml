@@ -1,0 +1,78 @@
+# Example workflow used by the round-trip spike.
+# It has comments in every position an editor must keep.
+document:
+  dsl: 1.0.0
+  namespace: example   # fake namespace
+  name: 'commented-sample'
+  version: 0.1.0
+  title: "Commented sample"
+  summary: >
+    A folded scalar that
+    spans two lines.
+
+# The task list starts here.
+do:
+  # Plan first.
+  - plan:
+      call: agent-session:1.0.0@default   # the agent step
+      with:
+        agent: planner
+        prompt: |
+          Write a plan for the task.
+            Keep this indented line.
+          Finish with a short summary.
+        cwd: /work
+        permissions: { edit: deny, execute: ask }   # flow mapping
+
+  # Gate on an expression.
+  - maybe-review:
+      if: ${ .needs_review }
+      call: agent-session:1.0.0@default
+      with: { agent: reviewer, prompt: "Review the \"change\".", cwd: /work }
+      then: pause
+
+  - pause:
+      wait: PT30S   # half a minute
+
+  # Compute a value.
+  - remember:
+      set:
+        label: 'it''s fine'
+        items: [one, two, three]
+
+  # Loop over files.
+  - each-file:
+      for:
+        each: file
+        in: ${ .files }
+      do:
+        # Inner check.
+        - check:
+            call: agent-session:1.0.0@default
+            with: { agent: a, prompt: p, cwd: /work }   # inner trailing
+
+  - route:
+      switch:
+        - failed:
+            when: ${ .failed }
+            then: retrying
+        - other:
+            then: continue
+
+  # Guarded step.
+  - retrying:
+      try:
+        - flaky:
+            call: agent-session:1.0.0@default
+            with: { agent: a, prompt: p, cwd: /work }
+      catch:
+        retry:
+          limit:
+            attempt:
+              count: 3
+          delay: PT5S
+        do:
+          - give-up:
+              wait: { milliseconds: 10 }
+      then: exit
+# End of file comment.

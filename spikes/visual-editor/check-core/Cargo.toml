@@ -1,0 +1,32 @@
+[package]
+name = "workcell-check-core-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Keep the spike out of the root workspace, like the other Rust spikes.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Same crates and versions as the root Cargo.toml, so the result carries over.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+serde-saphyr = { version = "=3.1.0", default-features = false, features = ["deserialize", "serialize"] }
+jaq-core = "3.1"
+jaq-std = { version = "3.0", default-features = false }
+jaq-json = { version = "2.0", features = ["serde"] }
+
+# Only to export `check_json` so the .wasm keeps the code and its size is real.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
