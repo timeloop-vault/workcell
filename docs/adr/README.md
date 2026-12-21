@@ -46,6 +46,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0027 | [Conditional control flow: `if`, `switch`, `set` and forward `then`](0027-conditional-control-flow.md) | Accepted | 2026-12-21 |
 | 0028 | [Loops, error handling and waits: `for`, `try`/`catch`/`retry`, `wait`, container data flow](0028-loops-error-handling-and-waits.md) | Accepted | 2026-12-21 |
 | 0029 | [Visual workflow editor: a visual canvas over the workflow YAML](0029-visual-workflow-editor.md) | Accepted | 2026-12-21 |
+| 0030 | [The `workcell-workflow` crate: one workflow core for the engine and the editor](0030-workcell-workflow-crate.md) | Accepted | 2026-12-21 |
 
 ## Status vocabulary
 

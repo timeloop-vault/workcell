@@ -219,11 +219,11 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - **Durable waits** (N11). A `wait` or a `Waiting` run must survive a restart of `serve`. Open.
     Until then, a `wait` and a retry delay start again in full after a restart, unless the next
     attempt already has events ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
-- Visual workflow editor ([ADR-0029](adr/0029-visual-workflow-editor.md), Accepted). Nothing is
-  built. The staged plan is in
+- Visual workflow editor ([ADR-0029](adr/0029-visual-workflow-editor.md), Accepted). The editor
+  itself is not built; only stage 0 is done. The staged plan is in
   [section 7 of the spike README](../spikes/visual-editor/README.md#7-conclusion-and-staged-plan).
-  - Stage 0, the first step: split out the `workcell-workflow` crate, with no behaviour change.
-    Depends on nothing.
+  - Stage 0, done: the `workcell-workflow` crate is split out, with no behaviour change
+    ([ADR-0030](adr/0030-workcell-workflow-crate.md), Accepted).
   - Stage 1: diagnostics with source spans and task addresses, and lossless span splicing as a
     library. Depends on stage 0.
   - Stage 2: a GPUI canvas prototype, one `for` container with an agent box and a multi-line

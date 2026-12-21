@@ -9,6 +9,10 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
+use workcell_workflow::path::{
+    ROOT_LIST, catch_list_path, for_pass_path, nested_list_path, task_path, try_attempt_path,
+};
+use workcell_workflow::{ValidateError, validate};
 
 use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
 use crate::executor::{
@@ -135,6 +139,21 @@ pub enum EngineError {
     Serialize(#[from] serde_json::Error),
 }
 
+impl From<ValidateError> for EngineError {
+    fn from(error: ValidateError) -> Self {
+        match error {
+            ValidateError::NotExecutableYet { path, construct } => {
+                Self::NotExecutableYet { path, construct }
+            }
+            ValidateError::BackwardJump { path, target } => Self::BackwardJump { path, target },
+            ValidateError::BadWaitDuration { path, source } => {
+                Self::BadWaitDuration { path, source }
+            }
+            ValidateError::BadRetryDelay { path, source } => Self::BadRetryDelay { path, source },
+        }
+    }
+}
+
 /// The thin engine interface of ADR-0007.
 pub trait Engine: Send + Sync {
     /// The checks `run` makes before it writes anything: constructs the engine cannot execute and
@@ -200,7 +219,7 @@ impl<X: StepExecutor> LocalEngine<X> {
 
 impl<X: StepExecutor> Engine for LocalEngine<X> {
     fn preflight(&self, workflow: &Workflow) -> Result<(), EngineError> {
-        validate(&workflow.tasks, "/do")?;
+        validate(workflow)?;
         self.executor
             .validate(workflow)
             .map_err(EngineError::ExecutorRejected)
@@ -1441,15 +1460,6 @@ impl<X: StepExecutor> LocalEngine<X> {
     }
 }
 
-/// The path of the top-level task list. A step's identity is its path, see [`task_path`].
-const ROOT_LIST: &str = "/do";
-
-/// The identity of the task at `index` of the list at `list_path`. The one place a step's path is
-/// built, so a later per-pass component for loops has one home.
-fn task_path(list_path: &str, index: usize, task: &Task) -> String {
-    format!("{list_path}/{index}/{}", task.name)
-}
-
 /// After a step: `output.as`, then `export.as`, then the task's own `then`.
 fn flow_after<'a>(cx: &mut RunCtx<'_>, task: &Task, path: &str, output: &Value) -> Next<'a> {
     match apply_flow(cx, task, output) {
@@ -1467,11 +1477,6 @@ fn abort_run<'a>(path: &str, message: String) -> Next<'a> {
         kind: StepErrorKind::Expression,
         message,
     })
-}
-
-/// The list path of attempt `attempt` (0-based) of the guarded list of the `try` task at `path`.
-fn try_attempt_path(path: &str, attempt: u32) -> String {
-    format!("{path}/try/{attempt}/do")
 }
 
 /// The `try` a frame runs the guarded list of, unless it runs `catch.do`: a failure in `catch.do`
@@ -1500,11 +1505,6 @@ fn nearest_catching_try(stack: &[Frame<'_>]) -> Option<(usize, CatchAction)> {
     })
 }
 
-/// The list path of the `catch.do` tasks of the `try` task at `path`.
-fn catch_list_path(path: &str) -> String {
-    format!("{path}/catch/do")
-}
-
 /// The `$error` object of a failure: a Serverless Workflow error with a standard type URI where the
 /// engine can tell the failure apart, and the failed step as the instance.
 fn error_object(failure: &Failure) -> Value {
@@ -1523,11 +1523,6 @@ fn error_object(failure: &Failure) -> Value {
     })
 }
 
-/// The list path of pass `pass` (0-based) of the `for` task at `path`.
-fn for_pass_path(path: &str, pass: usize) -> String {
-    format!("{path}/for/{pass}/do")
-}
-
 /// What a `for` step records when it starts: its `for` mapping and its `while`, as written.
 fn for_payload(spec: &ForTask) -> Value {
     let mut payload = json!({ "each": spec.each, "in": spec.in_, "at": spec.at_name() });
@@ -1535,11 +1530,6 @@ fn for_payload(spec: &ForTask) -> Value {
         map.insert("while".to_owned(), Value::String(text.clone()));
     }
     payload
-}
-
-/// The list path of the tasks inside the `do` task at `path`.
-fn nested_list_path(path: &str) -> String {
-    format!("{path}/do")
 }
 
 /// The next attempt number of a step that runs now.
@@ -2046,91 +2036,6 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
     Ok(state)
 }
 
-/// Reject, anywhere in the tree, what this slice cannot execute: unsupported constructs, data flow
-/// on switches, a `wait` duration that cannot be slept, and a `then` that does not jump forward.
-fn validate(tasks: &[Task], list_path: &str) -> Result<(), EngineError> {
-    for (index, task) in tasks.iter().enumerate() {
-        let path = task_path(list_path, index, task);
-        let unsupported = |construct: String| EngineError::NotExecutableYet {
-            path: path.clone(),
-            construct,
-        };
-        if let Some(FlowDirective::Task(target)) = &task.then {
-            check_target(tasks, index, target, &path)?;
-        }
-        let has_data_flow =
-            task.input_from.is_some() || task.output_as.is_some() || task.export_as.is_some();
-        let construct = match &task.kind {
-            TaskKind::AgentSession(_) | TaskKind::Set(_) => continue,
-            TaskKind::Do(inner) => {
-                validate(inner, &nested_list_path(&path))?;
-                continue;
-            }
-            TaskKind::For(spec) => {
-                validate(&spec.tasks, &for_pass_path(&path, 0))?;
-                continue;
-            }
-            TaskKind::Wait(duration) => {
-                std::time::Duration::try_from(duration).map_err(|source| {
-                    EngineError::BadWaitDuration {
-                        path: path.clone(),
-                        source,
-                    }
-                })?;
-                continue;
-            }
-            TaskKind::Switch(cases) => {
-                if has_data_flow {
-                    return Err(unsupported(
-                        "`input`, `output` or `export` on a switch task".to_owned(),
-                    ));
-                }
-                for case in cases {
-                    if let FlowDirective::Task(target) = &case.then {
-                        check_target(tasks, index, target, &path)?;
-                    }
-                }
-                continue;
-            }
-            TaskKind::Try(spec) => {
-                validate(&spec.tasks, &try_attempt_path(&path, 0))?;
-                if let Some(tasks) = &spec.catch.tasks {
-                    validate(tasks, &catch_list_path(&path))?;
-                }
-                if let Some(delay) = spec.catch.retry.as_ref().and_then(|r| r.delay.as_ref()) {
-                    std::time::Duration::try_from(delay).map_err(|source| {
-                        EngineError::BadRetryDelay {
-                            path: path.clone(),
-                            source,
-                        }
-                    })?;
-                }
-                continue;
-            }
-            TaskKind::Fork(_) => "fork",
-            TaskKind::Listen(_) => "listen",
-        };
-        return Err(unsupported(format!("`{construct}`")));
-    }
-    Ok(())
-}
-
-/// A jump from the task at `index` must land on a later task of the same list.
-fn check_target(tasks: &[Task], index: usize, target: &str, path: &str) -> Result<(), EngineError> {
-    let later = tasks
-        .iter()
-        .position(|task| task.name == target)
-        .is_some_and(|at| at > index);
-    if later {
-        Ok(())
-    } else {
-        Err(EngineError::BackwardJump {
-            path: path.to_owned(),
-            target: target.to_owned(),
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -2210,6 +2115,34 @@ mod tests {
     fn run_started(seq: u64) -> Event {
         let payload = json!({ "workflow": { "document": { "name": "n" } }, "input": {} });
         logged(seq, None, EventKind::RunStarted, payload)
+    }
+
+    #[test]
+    fn a_validate_error_keeps_its_text_as_an_engine_error() {
+        let errors = || {
+            let path = || "/do/0/a".to_owned();
+            [
+                ValidateError::NotExecutableYet {
+                    path: path(),
+                    construct: "`fork`".to_owned(),
+                },
+                ValidateError::BackwardJump {
+                    path: path(),
+                    target: "b".to_owned(),
+                },
+                ValidateError::BadWaitDuration {
+                    path: path(),
+                    source: DurationError::Overflow,
+                },
+                ValidateError::BadRetryDelay {
+                    path: path(),
+                    source: DurationError::Overflow,
+                },
+            ]
+        };
+        for (expected, error) in errors().into_iter().zip(errors()) {
+            assert_eq!(EngineError::from(error).to_string(), expected.to_string());
+        }
     }
 
     #[test]

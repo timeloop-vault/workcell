@@ -21,6 +21,8 @@ and rebased on `main`. One logical change per commit.
 ## Before you open a PR
 
 - `just check` runs build, test, fmt check and clippy with warnings denied.
+- `just wasm` builds `workcell-workflow` for wasm32. Run it when you change that crate. It needs
+  `rustup target add wasm32-unknown-unknown` once.
 - `just leaks` scans the full history with
   [gitleaks](https://github.com/gitleaks/gitleaks#installing). Install gitleaks first.
 - `just hooks` enables the git hooks. Pre-commit runs a staged gitleaks scan, a fmt check and

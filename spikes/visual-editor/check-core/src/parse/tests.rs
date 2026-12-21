@@ -2,10 +2,10 @@ use super::*;
 use serde_json::json;
 
 const MINIMAL: &str =
-    include_str!("../../../../../crates/workcell-engine/tests/fixtures/minimal.yaml");
-const FULL: &str = include_str!("../../../../../crates/workcell-engine/tests/fixtures/full.yaml");
+    include_str!("../../../../../crates/workcell-workflow/tests/fixtures/minimal.yaml");
+const FULL: &str = include_str!("../../../../../crates/workcell-workflow/tests/fixtures/full.yaml");
 const DATAFLOW: &str =
-    include_str!("../../../../../crates/workcell-engine/tests/fixtures/dataflow.yaml");
+    include_str!("../../../../../crates/workcell-workflow/tests/fixtures/dataflow.yaml");
 
 fn agent(prompt: &str) -> TaskKind {
     TaskKind::AgentSession(AgentSession {

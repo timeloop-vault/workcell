@@ -42,7 +42,11 @@ Serverless Workflow ([ADR-0008](adr/0008-workflow-format-serverless-workflow-sub
 step is the custom call `agent-session:<version>@default`; a session lives inside one task, and a
 later step can continue it. The engine is the single decision point for harness permission requests
 and answers each one from the step's policy ([ADR-0013](adr/0013-harness-permission-policy.md),
-Accepted). Crate: [`crates/workcell-engine`](../crates/workcell-engine). A first slice exists
+Accepted). Crate: [`crates/workcell-engine`](../crates/workcell-engine). The typed model, the
+strict parser, the expressions, the static checks and the step paths live in
+[`crates/workcell-workflow`](../crates/workcell-workflow), which has no async, storage or process
+dependencies. The engine depends on it and re-exports it
+([ADR-0030](adr/0030-workcell-workflow-crate.md), Accepted). A first slice exists
 ([ADR-0014](adr/0014-workflow-engine-skeleton.md)): a strict parser and typed model for
 the whole workflow subset, an append-only SQLite event log, and a run-to-outcome `Engine` that
 walks the task tree at run time through a pluggable `StepExecutor`. It runs sequential `do`, agent
@@ -274,9 +278,11 @@ depends on `workcell-engine` for the shared types.
 **Workflow editor (accepted, not built).** A desktop authoring tool that runs outside the
 container. It is a visual canvas over the workflow YAML, which stays the source of truth, with no
 format change. Box positions and view state go in a sidecar file that the engine never reads. It
-shares parsing and static checks with the engine through a planned `workcell-workflow` crate,
-split out of `workcell-engine`. It saves by splicing edits into the original text. It is its own
-binary crate, on GPUI. See [ADR-0029](adr/0029-visual-workflow-editor.md) (Accepted) and the
+shares parsing and static checks with the engine through the
+[`workcell-workflow`](../crates/workcell-workflow) crate
+([ADR-0030](adr/0030-workcell-workflow-crate.md), Accepted). It saves by splicing edits into the
+original text. It is its own binary crate, on GPUI. See
+[ADR-0029](adr/0029-visual-workflow-editor.md) (Accepted) and the
 diagram in the spike README,
 [Proposed architecture](../spikes/visual-editor/README.md#proposed-architecture). Figure 1 does
 not show the editor, because it is not part of the running cell.
@@ -520,11 +526,11 @@ authoritative.
 ```mermaid
 flowchart LR
     YAML["Workflow YAML"]
-    PAR["Parser and validator"]
+    PAR["Parser (workcell-workflow)"]
     ERR["Typed error: outside the subset"]
-    MOD["Typed model"]
+    MOD["Typed model (workcell-workflow)"]
     ENG["LocalEngine, behind the Engine trait"]
-    NEX["Check: not executable yet, backward jumps"]
+    NEX["validate (workcell-workflow): not executable yet, backward jumps, bad durations"]
     NXT["Next task in the list"]
     REC{"Recorded in the log?"}
     IF{"if is true or absent?"}
@@ -569,11 +575,12 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
    retry `count` of 0, and a loop name (`each` or `at`) that is a built-in or repeats.
 3. The caller gives `LocalEngine` a run id, the workflow and an input. It decides the run id and
    whether to spawn the call. The input is any JSON and is not validated against a schema.
-4. Before it writes anything, the engine walks the whole tree. `fork`, `listen`, data-flow keys
-   (`input`, `output`, `export`) on a `switch`, and a `then` that jumps to the same or an earlier
-   task fail with a typed error. `if`, `switch`, `set`, `for`, `try`,
-   `wait`, data flow on `do`, `for` and `try`, `exit`, `end` and a forward `then` are allowed. It
-   then asks the executor to validate the workflow, still before anything is written.
+4. Before it writes anything, the engine checks the whole tree with `validate` from
+   `workcell-workflow`. `fork`, `listen`, data-flow keys (`input`, `output`, `export`) on a
+   `switch`, a `then` that jumps to the same or an earlier task, and a bad wait or retry duration
+   fail with a typed error. `if`, `switch`, `set`, `for`, `try`, `wait`, data flow on
+   `do`, `for` and `try`, `exit`, `end` and a forward `then` are allowed. It then asks the executor
+   to validate the workflow, still before anything is written.
 5. The engine walks the tasks at run time, one at a time, depth first. There is no plan made up
    front.
 6. 6a: if the log already holds a completed result for the task's step path, the engine replays
@@ -626,7 +633,8 @@ Renders: "Workflow engine" in this document
 ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
 [ADR-0015](adr/0015-acp-step-executor.md) and
 [ADR-0027](adr/0027-conditional-control-flow.md), Accepted, and
-[ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). Non-normative: the text is
+[ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted; the crate names are from
+[ADR-0030](adr/0030-workcell-workflow-crate.md), Accepted). Non-normative: the text is
 authoritative. The [explainer](explainers/conditional-control-flow.html) tells the same story
 with a worked example. The
 [loops, retries and waits explainer](explainers/loops-retries-and-waits.html) does the same for
@@ -1541,8 +1549,9 @@ policy (ADR-0013).
 
 ## Placeholders
 
-The engine crate holds the first slice described above. The generator crate reads the config
-directory and writes the output tree of Figure 2. The `workcell` binary has two subcommands,
+The engine crate and the workflow crate hold the first slice described above. The generator crate
+reads the config directory and writes the output tree of Figure 2. The `workcell` binary has
+two subcommands,
 `generate` and `serve` (REST only, Figure 8). There is no product Dockerfile or manifest yet. The
 only ones are test-bed files under `scripts/live-e2e/` and `spikes/`. The product ones follow the
 spikes, because the spikes decided what the image contains and which privileges the pod needs.

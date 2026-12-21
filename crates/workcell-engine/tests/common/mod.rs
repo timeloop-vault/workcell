@@ -177,7 +177,10 @@ pub fn steps(names: &[&str]) -> Workflow {
 }
 
 pub fn fixture(name: &str) -> Workflow {
-    let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/../workcell-workflow/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     parse_workflow(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 

@@ -24,6 +24,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{Agent, ByteStreams, Client};
 use serde_json::{Value, json};
+use workcell_workflow::path::{ROOT_LIST, nested_list_path, task_path};
 
 use super::agents::{AgentDefinition, AgentTable};
 use super::approver::{ApprovalRequest, Approver, resolve_ask};
@@ -111,10 +112,10 @@ impl AcpExecutor {
 
     fn validate_tasks(&self, tasks: &[Task], list_path: &str) -> Result<(), AcpError> {
         for (index, task) in tasks.iter().enumerate() {
-            let path = format!("{list_path}/{index}/{}", task.name);
+            let path = task_path(list_path, index, task);
             match &task.kind {
                 TaskKind::AgentSession(call) => self.validate_step(&path, call)?,
-                TaskKind::Do(inner) => self.validate_tasks(inner, &format!("{path}/do"))?,
+                TaskKind::Do(inner) => self.validate_tasks(inner, &nested_list_path(&path))?,
                 // The engine rejects every other construct before it runs a step.
                 _ => {}
             }
@@ -190,7 +191,7 @@ impl AcpExecutor {
 
 impl StepExecutor for AcpExecutor {
     fn validate(&self, workflow: &Workflow) -> Result<(), StepError> {
-        Ok(self.validate_tasks(&workflow.tasks, "/do")?)
+        Ok(self.validate_tasks(&workflow.tasks, ROOT_LIST)?)
     }
 
     async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {

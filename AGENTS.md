@@ -24,7 +24,7 @@ are not built yet.
 AGENTS.md                 canonical agent/contributor guidelines
 CLAUDE.md                 short; points to AGENTS.md
 README.md  CONTRIBUTING.md  SECURITY.md
-.github/workflows/ci.yml  CI: the `just check` steps and gitleaks, on Linux
+.github/workflows/ci.yml  CI: the `just check` and `just wasm` steps and gitleaks, on Linux
 .githooks/                pre-commit and pre-push hooks, enabled by `just hooks`
 Cargo.toml                workspace root (edition 2024, resolver 3)
 rustfmt.toml  justfile  .gitignore  .gitleaks.toml
@@ -32,6 +32,8 @@ crates/workcell/          binary crate `workcell` (`generate`; `serve`, the REST
 crates/workcell-engine/   lib: workflow engine, SQLite event log, run registry and run status,
                           permission policy, ACP step executor, harness environment (session
                           dirs, srt launch), engine config loader
+crates/workcell-workflow/ lib: workflow model, strict YAML parser, expressions, static checks,
+                          step paths; no async, storage or process dependencies, builds for wasm32
 crates/workcell-config/   lib: generic config loader, validation and generator
 docs/architecture.md      components, data flows, Mermaid diagram, open questions, spikes
 docs/roadmap.md
@@ -53,6 +55,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 `just check` runs all four. All four must pass before you call any change done.
+
+When you change `workcell-workflow`, also run `just wasm`, which builds it for
+`wasm32-unknown-unknown`. It is not part of `just check`. Run
+`rustup target add wasm32-unknown-unknown` once first.
 
 `just leaks` runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git history. It is
 not part of `just check`, and gitleaks must be installed separately. Run `just leaks` before you
@@ -131,9 +137,10 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 ## CI
 
 GitHub Actions runs on every push to `main` and every pull request: build, test, fmt check,
-clippy, and gitleaks over the full history, on Linux. The workflow is
-`.github/workflows/ci.yml`. Actions are pinned by commit SHA and the workflow has read-only
-permissions. Keep it that way. Pin a new action by its full SHA, with the tag in a comment.
+clippy, a wasm32 build of `workcell-workflow`, and gitleaks over the full history, on Linux. The
+workflow is `.github/workflows/ci.yml`. Actions are pinned by commit SHA and the workflow has
+read-only permissions. Keep it that way. Pin a new action by its full SHA, with the tag in a
+comment.
 
 ## Decisions and ADRs
 

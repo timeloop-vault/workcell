@@ -23,6 +23,11 @@ clippy:
 leaks:
     gitleaks git --log-opts=--all --config .gitleaks.toml --redact --no-banner .
 
+# Needs `rustup target add wasm32-unknown-unknown` once.
+# Build the workflow crate for wasm32 (not part of check).
+wasm:
+    cargo build -p workcell-workflow --target wasm32-unknown-unknown
+
 # Use the tracked git hooks in .githooks (run once per clone).
 hooks:
     git config core.hooksPath .githooks

@@ -73,7 +73,7 @@ mod tests {
 
     fn fixture(name: &str) -> String {
         let path = format!(
-            "{}/../../../crates/workcell-engine/tests/fixtures/{name}.yaml",
+            "{}/../../../crates/workcell-workflow/tests/fixtures/{name}.yaml",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read_to_string(path).expect("fixture is readable")

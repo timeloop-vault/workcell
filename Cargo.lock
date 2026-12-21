@@ -1929,16 +1929,26 @@ dependencies = [
  "agent-client-protocol",
  "async-process",
  "futures-lite",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "workcell-workflow",
+]
+
+[[package]]
+name = "workcell-workflow"
+version = "0.0.0"
+dependencies = [
  "jaq-core",
  "jaq-json",
  "jaq-std",
- "rusqlite",
- "rustix",
  "serde",
  "serde-saphyr",
  "serde_json",
  "thiserror",
- "tokio",
 ]
 
 [[package]]

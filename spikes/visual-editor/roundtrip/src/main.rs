@@ -178,7 +178,7 @@ fn candidates() -> Vec<Box<dyn Candidate>> {
 }
 
 fn fixture_dir() -> PathBuf {
-    FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/workcell-engine/tests/fixtures")
+    FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/workcell-workflow/tests/fixtures")
 }
 
 fn load_inputs() -> Vec<(String, String)> {
