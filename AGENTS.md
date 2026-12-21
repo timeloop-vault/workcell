@@ -23,7 +23,7 @@ AGENTS.md                 canonical agent/contributor guidelines
 CLAUDE.md                 short; points to AGENTS.md
 README.md
 Cargo.toml                workspace root (edition 2024, resolver 3)
-rustfmt.toml  justfile  .gitignore
+rustfmt.toml  justfile  .gitignore  .gitleaks.toml
 crates/workcell/          binary crate `workcell` (`generate`; `serve`, the REST control plane)
 crates/workcell-engine/   lib: workflow engine, SQLite event log, run registry and run status,
                           permission policy, ACP step executor, harness environment (session
@@ -49,6 +49,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 `just check` runs all four. All four must pass before you call any change done.
+
+`just leaks` runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git history. It is
+not part of `just check`, and gitleaks must be installed separately. Run it before publishing a
+branch.
 
 ## Rust conventions
 

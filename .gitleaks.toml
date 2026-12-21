@@ -1,0 +1,13 @@
+[extend]
+useDefault = true
+
+# One known false positive: the `llm_probe` function in the secret-proxies spike sends the fake
+# header values `client-key` and `client-cookie` to 127.0.0.1. Scoped to that file and that rule
+# so any real finding elsewhere, or any other rule in that file, still fires.
+[[allowlists]]
+description = "Fake client header values in the secret-proxies mitigations spike"
+targetRules = ["curl-auth-header"]
+condition = "AND"
+paths = ['''^spikes/secret-proxies/mitigations/run\.sh$''']
+regexTarget = "match"
+regexes = ['''client-(key|cookie)''']
