@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How loops, retries and waits run in the Workcell engine</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfaf7;
+    --fg: #1f2328;
+    --muted: #57606a;
+    --accent: #0b5fc4;
+    --accent-2: #b35900;
+    --surface: #ffffff;
+    --border: #c9ced6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c;
+      --fg: #e6e8eb;
+      --muted: #a3acb8;
+      --accent: #6cb0ff;
+      --accent-2: #ffb454;
+      --surface: #1d2229;
+      --border: #3a424d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 2rem 1rem 4rem;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 1.125rem;
+    line-height: 1.6;
+    text-align: left;
+  }
+  main { max-width: 64rem; margin: 0 auto; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; }
+  h2 { font-size: 1.4rem; margin: 2.5rem 0 1rem; }
+  .lede { color: var(--muted); margin: 0 0 1rem; }
+  .scene {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+    align-items: start;
+  }
+  @media (min-width: 52rem) {
+    .scene { grid-template-columns: 3fr 2fr; }
+  }
+  figure {
+    margin: 0;
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+  }
+  figure svg { width: 100%; height: auto; display: block; color: var(--fg); overflow: visible; }
+  figcaption { margin-top: .75rem; font-weight: 600; }
+  .source { margin: .5rem 0 0; font-size: .9rem; color: var(--muted); }
+  ol.steps { margin: 0; padding-left: 1.5rem; }
+  ol.steps li { margin-bottom: .9rem; padding-left: .25rem; }
+  ol.steps li::marker { color: var(--accent); font-weight: 700; }
+  code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: .92em; }
+  .note { border-left: 4px solid var(--accent-2); padding-left: 1rem; color: var(--muted); }
+
+  /* Box, badge and arrow styling: variables and currentColor only. */
+  .box { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
+  .side { fill: var(--surface); stroke: var(--muted); stroke-width: 2; stroke-dasharray: 7 5; }
+  .fail { fill: var(--surface); stroke: var(--accent-2); stroke-width: 2.5; }
+  .band { fill: none; stroke: var(--muted); stroke-width: 2; }
+  .badge { fill: var(--accent); }
+  .badge-n { fill: var(--bg); font: 700 16px system-ui, sans-serif; text-anchor: middle; }
+  .label { fill: currentColor; font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+  .small { fill: currentColor; font: 400 12px system-ui, sans-serif; text-anchor: middle; }
+  .small-l { fill: var(--muted); font: 400 12px system-ui, sans-serif; text-anchor: start; }
+  .mono { fill: currentColor; font: 400 12px ui-monospace, Consolas, monospace; text-anchor: start; }
+  .tag { fill: var(--muted); font: 600 14px system-ui, sans-serif; text-anchor: start; }
+  .arrow { stroke: var(--accent-2); color: var(--accent-2); stroke-width: 3; fill: none; }
+
+  /* Optional animation. The static state is the complete picture. */
+  @media (prefers-reduced-motion: no-preference) {
+    .arrow { animation: fade-in .8s ease-out both; }
+    .arrow.a2 { animation-delay: .4s; }
+    .arrow.a3 { animation-delay: .8s; }
+  }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>How loops, retries and waits run in the Workcell engine</h1>
+  <p class="lede">A <code>for</code> loop runs its tasks pass by pass, a <code>try</code> reruns
+  its tasks after a failure, and a <code>wait</code> sleeps. This page shows how each one is
+  recorded, ended and replayed. It is the second part of
+  <a href="conditional-control-flow.html">how conditional flow runs</a>.</p>
+  <p class="source">Source. Renders
+  <a href="../adr/0028-loops-error-handling-and-waits.md">ADR-0028</a>;
+  the text there is authoritative. This page is non-normative.</p>
+
+  <h2>A loop and its passes</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 570 290" role="img" aria-label="A for loop reads its list once, checks while before each pass, and runs each pass as its own set of steps with the pass number in the path, passing the output on.">
+          <defs>
+            <marker id="head1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <rect class="box" x="20" y="12" width="530" height="44" rx="12"/>
+          <text class="label" x="285" y="40">in is evaluated once: [0, 1, 2]</text>
+
+          <text class="tag" x="20" y="92">while?</text>
+          <text class="tag" x="205" y="92">while?</text>
+          <text class="tag" x="390" y="92">while?</text>
+          <rect class="box" x="20" y="102" width="160" height="70" rx="12"/>
+          <text class="label" x="100" y="128">pass 0</text>
+          <text class="small" x="100" y="148">$round = 0, $index = 0</text>
+          <rect class="box" x="205" y="102" width="160" height="70" rx="12"/>
+          <text class="label" x="285" y="128">pass 1</text>
+          <text class="small" x="285" y="148">$round = 1, $index = 1</text>
+          <rect class="box" x="390" y="102" width="160" height="70" rx="12"/>
+          <text class="label" x="470" y="128">pass 2</text>
+          <text class="small" x="470" y="148">$round = 2, $index = 2</text>
+
+          <line class="arrow a1" x1="182" y1="137" x2="201" y2="137" marker-end="url(#head1)"/>
+          <line class="arrow a2" x1="367" y1="137" x2="386" y2="137" marker-end="url(#head1)"/>
+          <text class="small-l" x="130" y="190">output of pass 0</text>
+          <text class="small-l" x="315" y="190">output of pass 1</text>
+
+          <text class="mono" x="20" y="230">pass 0: /do/1/work-loop/for/0/do/0/build</text>
+          <text class="mono" x="20" y="250">pass 1: /do/1/work-loop/for/1/do/0/build</text>
+          <text class="mono" x="20" y="270">pass 2: /do/1/work-loop/for/2/do/0/build</text>
+
+          <circle class="badge" cx="20" cy="12" r="15"/><text class="badge-n" x="20" y="18">1</text>
+          <circle class="badge" cx="20" cy="102" r="15"/><text class="badge-n" x="20" y="108">2</text>
+          <circle class="badge" cx="20" cy="216" r="15"/><text class="badge-n" x="20" y="222">3</text>
+          <circle class="badge" cx="193" cy="137" r="15"/><text class="badge-n" x="193" y="143">4</text>
+          <circle class="badge" cx="550" cy="102" r="15"/><text class="badge-n" x="550" y="108">5</text>
+        </svg>
+        <figcaption>A loop runs one set of steps per pass, and the pass number is in the path.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0028 sections 1 and 2. Non-normative: the text is
+      authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li><code>for.in</code> is evaluated once, when the loop starts. It must give an array.
+      Otherwise the <code>for</code> step fails.</li>
+      <li>For each item, the engine evaluates <code>while</code> before the pass, the first pass
+      included. If it is false, the loop ends normally. Otherwise the body runs as pass
+      <code>k</code>, counted from 0.</li>
+      <li>Each pass is its own set of steps. The pass number is in the path, as in
+      <code>/do/1/work-loop/for/0/do/0/build</code> and
+      <code>/do/1/work-loop/for/1/do/0/build</code>. A path stays a unique identity, and the event
+      log needs no schema change.</li>
+      <li>Each pass receives the output of the previous pass as its input. Pass 0 receives the
+      loop input. <code>$context</code> is not reset between passes.</li>
+      <li>The loop variables are <code>$&lt;each&gt;</code> (here <code>$round</code>) and
+      <code>$&lt;at&gt;</code> (default <code>$index</code>). They are visible in <code>while</code>
+      and in every expression inside the body, at any depth.</li>
+    </ol>
+  </section>
+
+  <h2>How a loop ends</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 570 330" role="img" aria-label="A loop ends normally when while turns false or when the list runs out with no while, and fails the run with loop cap reached when the list runs out while while is still true.">
+          <defs>
+            <marker id="head2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <rect class="box" x="10" y="12" width="170" height="70" rx="12"/>
+          <text class="label" x="95" y="40">while turns false</text>
+          <text class="small" x="95" y="60">before a pass</text>
+          <rect class="box" x="200" y="12" width="170" height="70" rx="12"/>
+          <text class="label" x="285" y="40">List runs out</text>
+          <text class="small" x="285" y="60">and there is no while</text>
+          <rect class="fail" x="390" y="12" width="170" height="70" rx="12"/>
+          <text class="label" x="475" y="40">List runs out</text>
+          <text class="small" x="475" y="60">while is still true</text>
+
+          <line class="arrow a1" x1="95" y1="84" x2="95" y2="118" marker-end="url(#head2)"/>
+          <line class="arrow a1" x1="285" y1="84" x2="285" y2="118" marker-end="url(#head2)"/>
+          <line class="arrow a1" x1="475" y1="84" x2="475" y2="118" marker-end="url(#head2)"/>
+
+          <rect class="box" x="10" y="120" width="170" height="60" rx="30"/>
+          <text class="label" x="95" y="156">Normal end</text>
+          <rect class="box" x="200" y="120" width="170" height="60" rx="30"/>
+          <text class="label" x="285" y="156">Normal end</text>
+          <rect class="fail" x="390" y="120" width="170" height="60" rx="30"/>
+          <text class="label" x="475" y="146">Loop cap reached</text>
+          <text class="small" x="475" y="165">the run fails</text>
+
+          <text class="small-l" x="390" y="204">Later: a pause for a human, once the</text>
+          <text class="small-l" x="390" y="220">Waiting state and approval API exist.</text>
+
+          <rect class="side" x="10" y="250" width="550" height="64" rx="12"/>
+          <text class="label" x="285" y="276">then: exit ends only the current pass</text>
+          <text class="small" x="285" y="297">The rest of the pass is skipped (exited), while is checked, the next pass runs.</text>
+
+          <circle class="badge" cx="10" cy="12" r="15"/><text class="badge-n" x="10" y="18">1</text>
+          <circle class="badge" cx="200" cy="12" r="15"/><text class="badge-n" x="200" y="18">2</text>
+          <circle class="badge" cx="390" cy="12" r="15"/><text class="badge-n" x="390" y="18">3</text>
+          <circle class="badge" cx="10" cy="250" r="15"/><text class="badge-n" x="10" y="256">4</text>
+        </svg>
+        <figcaption>Three ways a loop can end: two are normal, one fails the run.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0028 section 2, "The cap rule" and "Flow directives in a
+      pass". Non-normative: the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li><code>while</code> is false before a pass. The loop ends normally.</li>
+      <li>The list runs out and the <code>for</code> has no <code>while</code>. The loop ends
+      normally. An empty list never hits the cap.</li>
+      <li>The list runs out. The engine evaluates <code>while</code> once more, with the loop
+      variables still bound to the last pass. If it is still true, the loop cap is reached. The
+      engine records <code>step_started</code> and then <code>step_failed</code> on the
+      <code>for</code> path, with error kind <code>loop_cap_reached</code>. The run fails there. A
+      <code>try</code> never catches it. The list in <code>for.in</code> is the cap.</li>
+      <li><code>then: exit</code> inside a loop body ends the current pass only. Then
+      <code>while</code> is checked and the next pass runs. <code>then: end</code> ends the whole
+      run, and later passes have no records.</li>
+    </ol>
+  </section>
+
+  <h2>try, catch and retry</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 570 380" role="img" aria-label="A failed step in a try body is caught and recorded, the whole body runs again as a numbered attempt, and when retries run out catch.do runs with the error, or the run fails if there is no catch.do.">
+          <defs>
+            <marker id="head3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <rect class="fail" x="20" y="20" width="150" height="64" rx="12"/>
+          <text class="label" x="95" y="46">attempt 0</text>
+          <text class="small" x="95" y="66">.../try/0/do/...: a step fails</text>
+          <rect class="side" x="210" y="20" width="150" height="64" rx="12"/>
+          <text class="label" x="285" y="46">error_caught</text>
+          <text class="small" x="285" y="66">action: retry</text>
+          <rect class="box" x="400" y="20" width="150" height="64" rx="12"/>
+          <text class="label" x="475" y="46">attempt 1</text>
+          <text class="small" x="475" y="66">.../try/1/do/...: whole body</text>
+          <line class="arrow a1" x1="172" y1="52" x2="206" y2="52" marker-end="url(#head3)"/>
+          <line class="arrow a2" x1="362" y1="52" x2="396" y2="52" marker-end="url(#head3)"/>
+          <text class="small-l" x="210" y="102">optional delay before the next attempt</text>
+
+          <line class="arrow a2" x1="475" y1="86" x2="475" y2="150" marker-end="url(#head3)"/>
+          <text class="small-l" x="388" y="124">fails again,</text>
+          <text class="small-l" x="388" y="140">no retries left</text>
+
+          <rect class="side" x="400" y="152" width="150" height="52" rx="12"/>
+          <text class="label" x="475" y="176">error_caught</text>
+          <text class="small" x="475" y="194">action: catch</text>
+
+          <line class="arrow a3" x1="398" y1="170" x2="262" y2="150" marker-end="url(#head3)"/>
+          <line class="arrow a3" x1="420" y1="86" x2="262" y2="222" marker-end="url(#head3)"/>
+
+          <rect class="box" x="20" y="108" width="240" height="64" rx="12"/>
+          <text class="label" x="140" y="134">catch.do runs</text>
+          <text class="small" x="140" y="154">$error: type, title, detail, instance</text>
+          <rect class="fail" x="20" y="196" width="240" height="64" rx="12"/>
+          <text class="label" x="140" y="222">No catch.do</text>
+          <text class="small" x="140" y="242">nothing is recorded, the run fails</text>
+
+          <rect class="fail" x="20" y="296" width="530" height="64" rx="12"/>
+          <text class="label" x="285" y="322">Loop cap reached is never caught</text>
+          <text class="small" x="285" y="342">It fails the run, even inside a try.</text>
+
+          <circle class="badge" cx="20" cy="20" r="15"/><text class="badge-n" x="20" y="26">1</text>
+          <circle class="badge" cx="210" cy="20" r="15"/><text class="badge-n" x="210" y="26">2</text>
+          <circle class="badge" cx="400" cy="20" r="15"/><text class="badge-n" x="400" y="26">3</text>
+          <circle class="badge" cx="400" cy="152" r="15"/><text class="badge-n" x="400" y="158">4</text>
+          <circle class="badge" cx="20" cy="108" r="15"/><text class="badge-n" x="20" y="114">5</text>
+          <circle class="badge" cx="20" cy="196" r="15"/><text class="badge-n" x="20" y="202">6</text>
+          <circle class="badge" cx="20" cy="296" r="15"/><text class="badge-n" x="20" y="302">7</text>
+        </svg>
+        <figcaption>A failure is caught, the whole body runs again as a numbered attempt, then catch.do or a failed run.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0028 section 3. Non-normative: the text is
+      authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li>A step fails inside the <code>try</code> body, at any depth. <code>catch</code> catches
+      any failed step: an executor failure, a permission denial, a cancelled step, a broken
+      expression, a result that is too large. The nearest enclosing <code>try</code> wins.</li>
+      <li>The engine writes an <code>error_caught</code> record on the <code>try</code> path, with
+      the attempt number, the failed step path, the error and the action <code>retry</code>.</li>
+      <li>If retries are left, the engine waits for <code>delay</code>, if set. Then the whole body
+      runs again as the next numbered attempt, <code>.../try/1/do/...</code>, with the same input as
+      attempt 0. <code>limit.attempt.count</code> is the number of retries, so the body runs at
+      most <code>count + 1</code> times. <code>$context</code> exports of a failed attempt are not
+      rolled back.</li>
+      <li>When no retries are left and <code>catch.do</code> exists, the last failure is recorded
+      with the action <code>catch</code>.</li>
+      <li>If <code>catch.do</code> exists, it runs. Its input is the input of the
+      <code>try</code>, and <code>$error</code> is visible in every expression inside it. A failure
+      inside <code>catch.do</code> is not caught by the same <code>try</code>, but an outer one may
+      catch it.</li>
+      <li>If there is no <code>catch.do</code> and no retries are left, the failure is not caught.
+      Nothing is recorded for it, and the run fails at the failed step.</li>
+      <li>A loop cap reached is the one failure that is never caught.</li>
+    </ol>
+  </section>
+
+  <h2>Rerun and replay</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 580 340" role="img" aria-label="On a rerun the engine reuses finished steps of every pass and attempt by path, replays caught failures from the log without running the step, and evaluates in and while again.">
+          <defs>
+            <marker id="head4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <text class="tag" x="10" y="20">First run</text>
+          <rect class="box" x="10" y="32" width="126" height="62" rx="10"/>
+          <text class="label" x="73" y="58">loop pass 0</text><text class="small" x="73" y="78">completed</text>
+          <rect class="box" x="154" y="32" width="126" height="62" rx="10"/>
+          <text class="label" x="217" y="58">loop pass 1</text><text class="small" x="217" y="78">completed</text>
+          <rect class="fail" x="298" y="32" width="126" height="62" rx="10"/>
+          <text class="label" x="361" y="58">try attempt 0</text><text class="small" x="361" y="78">failed, caught</text>
+          <rect class="fail" x="442" y="32" width="126" height="62" rx="10"/>
+          <text class="label" x="505" y="58">try attempt 1</text><text class="small" x="505" y="78">no finished record</text>
+          <line class="arrow a1" x1="138" y1="63" x2="152" y2="63" marker-end="url(#head4)"/>
+          <line class="arrow a1" x1="282" y1="63" x2="296" y2="63" marker-end="url(#head4)"/>
+          <line class="arrow a1" x1="426" y1="63" x2="440" y2="63" marker-end="url(#head4)"/>
+
+          <rect class="band" x="10" y="112" width="558" height="36" rx="10"/>
+          <text class="label" x="289" y="135">Event log: records are looked up by path</text>
+
+          <text class="tag" x="10" y="176">Rerun</text>
+          <rect class="box" x="10" y="188" width="126" height="62" rx="10"/>
+          <text class="label" x="73" y="214">loop pass 0</text><text class="small" x="73" y="234">reused</text>
+          <rect class="box" x="154" y="188" width="126" height="62" rx="10"/>
+          <text class="label" x="217" y="214">loop pass 1</text><text class="small" x="217" y="234">reused</text>
+          <rect class="side" x="298" y="188" width="126" height="62" rx="10"/>
+          <text class="label" x="361" y="214">try attempt 0</text><text class="small" x="361" y="234">replayed, not run</text>
+          <rect class="fail" x="442" y="188" width="126" height="62" rx="10"/>
+          <text class="label" x="505" y="214">try attempt 1</text><text class="small" x="505" y="234">runs</text>
+          <line class="arrow a2" x1="138" y1="219" x2="152" y2="219" marker-end="url(#head4)"/>
+          <line class="arrow a2" x1="282" y1="219" x2="296" y2="219" marker-end="url(#head4)"/>
+          <line class="arrow a2" x1="426" y1="219" x2="440" y2="219" marker-end="url(#head4)"/>
+
+          <rect class="side" x="10" y="274" width="558" height="50" rx="10"/>
+          <text class="label" x="289" y="296">in and while are evaluated again</text>
+          <text class="small" x="289" y="314">over the replayed data; nothing is recorded for them</text>
+
+          <circle class="badge" cx="10" cy="32" r="15"/><text class="badge-n" x="10" y="38">1</text>
+          <circle class="badge" cx="10" cy="112" r="15"/><text class="badge-n" x="10" y="118">2</text>
+          <circle class="badge" cx="10" cy="188" r="15"/><text class="badge-n" x="10" y="194">3</text>
+          <circle class="badge" cx="298" cy="188" r="15"/><text class="badge-n" x="298" y="194">4</text>
+          <circle class="badge" cx="442" cy="188" r="15"/><text class="badge-n" x="442" y="194">5</text>
+          <circle class="badge" cx="10" cy="274" r="15"/><text class="badge-n" x="10" y="280">6</text>
+        </svg>
+        <figcaption>Rerun: finished passes and attempts are reused by path, caught failures are replayed.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0028 sections 1, 2 and 3 ("Replay"). Non-normative: the
+      text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li>A run stops part way. The log holds records for the passes and attempts that ran. Every
+      pass and every attempt has its own path.</li>
+      <li>On rerun the engine looks the records up by path. The key is still the path alone.</li>
+      <li>A finished step of any pass or attempt is reused. It does not run again.</li>
+      <li>A caught failure is replayed from its <code>error_caught</code> record. The engine does
+      not run the step. It raises the recorded error again and takes the recorded action.</li>
+      <li>A step that failed with no <code>error_caught</code> after it, for example after a crash
+      in between, runs again.</li>
+      <li><code>for.in</code> and <code>while</code> are pure expressions. Nothing is stored for
+      them, so a rerun evaluates them again over the replayed data.</li>
+    </ol>
+  </section>
+
+  <h2>wait and restart</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 570 300" role="img" aria-label="A wait is an in-process timer, a finished wait is not waited again on replay, and after a restart an unfinished wait or retry delay starts again in full.">
+          <defs>
+            <marker id="head5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <rect class="box" x="20" y="20" width="150" height="64" rx="12"/>
+          <text class="label" x="95" y="46">step_started</text>
+          <text class="small" x="95" y="66">the duration as written</text>
+          <rect class="box" x="210" y="20" width="150" height="64" rx="12"/>
+          <text class="label" x="285" y="46">In-process timer</text>
+          <text class="small" x="285" y="66">the step sleeps</text>
+          <rect class="box" x="400" y="20" width="150" height="64" rx="12"/>
+          <text class="label" x="475" y="46">step_completed</text>
+          <text class="small" x="475" y="66">input passes through</text>
+          <line class="arrow a1" x1="172" y1="52" x2="206" y2="52" marker-end="url(#head5)"/>
+          <line class="arrow a2" x1="362" y1="52" x2="396" y2="52" marker-end="url(#head5)"/>
+
+          <rect class="band" x="20" y="120" width="530" height="40" rx="10"/>
+          <text class="label" x="285" y="146">workcell serve restarts</text>
+
+          <line class="arrow a3" x1="150" y1="162" x2="150" y2="196" marker-end="url(#head5)"/>
+          <line class="arrow a3" x1="420" y1="162" x2="420" y2="196" marker-end="url(#head5)"/>
+
+          <rect class="side" x="20" y="198" width="260" height="90" rx="12"/>
+          <text class="label" x="150" y="224">Finished wait</text>
+          <text class="small" x="150" y="244">replayed, not waited again</text>
+          <rect class="fail" x="300" y="198" width="250" height="90" rx="12"/>
+          <text class="label" x="425" y="224">Unfinished wait or retry delay</text>
+          <text class="small" x="425" y="242">starts again in full, unless the next</text>
+          <text class="small" x="425" y="258">attempt already has events</text>
+          <text class="small" x="425" y="272">(a wait has no such exception)</text>
+
+          <circle class="badge" cx="20" cy="20" r="15"/><text class="badge-n" x="20" y="26">1</text>
+          <circle class="badge" cx="210" cy="20" r="15"/><text class="badge-n" x="210" y="26">2</text>
+          <circle class="badge" cx="400" cy="20" r="15"/><text class="badge-n" x="400" y="26">3</text>
+          <circle class="badge" cx="20" cy="198" r="15"/><text class="badge-n" x="20" y="204">4</text>
+          <circle class="badge" cx="300" cy="198" r="15"/><text class="badge-n" x="300" y="204">5</text>
+        </svg>
+        <figcaption>A wait is an in-process timer: a restart loses a running one, not a finished one.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0028 sections 3 ("Replay") and 4. Non-normative: the
+      text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li><code>wait</code> is a leaf step. It records <code>step_started</code> with the duration
+      as written. Both the ISO 8601 form and the parts form work. A value that cannot be
+      represented is a typed error.</li>
+      <li>The engine sleeps with an in-process timer.</li>
+      <li>Then it records <code>step_completed</code>. The transformed input passes through as the
+      output. Data flow keys are allowed, as on <code>set</code>.</li>
+      <li>On replay a finished wait is not waited again.</li>
+      <li>A restart of <code>workcell serve</code> loses a running <code>wait</code> and a retry
+      delay. They start again in full on resume. The exception is a retry delay when the next
+      attempt already has events: it is not waited again. A <code>wait</code> has no such
+      exception. Durable waits are roadmap item N11.</li>
+    </ol>
+  </section>
+
+  <h2>Data flow on containers</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 570 320" role="img" aria-label="On do, for and try, input.from shapes what the first inner task gets, the container output is the last inner task's output, then output.as and export.as apply, and with nothing run the input passes through.">
+          <defs>
+            <marker id="head6" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <text class="tag" x="20" y="14">do, for or try</text>
+          <rect class="box" x="20" y="28" width="150" height="60" rx="12"/>
+          <text class="label" x="95" y="64">Container input</text>
+          <rect class="box" x="210" y="28" width="150" height="60" rx="12"/>
+          <text class="label" x="285" y="64">input.from</text>
+          <rect class="box" x="400" y="28" width="150" height="60" rx="12"/>
+          <text class="label" x="475" y="54">First inner task</text>
+          <text class="small" x="475" y="73">gets the result</text>
+          <line class="arrow a1" x1="172" y1="58" x2="206" y2="58" marker-end="url(#head6)"/>
+          <line class="arrow a1" x1="362" y1="58" x2="396" y2="58" marker-end="url(#head6)"/>
+
+          <path class="arrow a2" d="M475 90 V112 H95 V138" marker-end="url(#head6)" stroke-dasharray="7 5"/>
+          <text class="small-l" x="210" y="106">inner tasks run</text>
+
+          <rect class="box" x="20" y="140" width="150" height="84" rx="12"/>
+          <text class="label" x="95" y="162">Last inner output</text>
+          <text class="small" x="95" y="180">do: last task that ran</text>
+          <text class="small" x="95" y="195">for: last pass</text>
+          <text class="small" x="95" y="210">try: good attempt or catch.do</text>
+          <rect class="box" x="210" y="140" width="150" height="84" rx="12"/>
+          <text class="label" x="285" y="168">output.as</text>
+          <text class="small" x="285" y="188">$input is the transformed</text>
+          <text class="small" x="285" y="203">input of the container</text>
+          <rect class="box" x="400" y="140" width="150" height="84" rx="12"/>
+          <text class="label" x="475" y="168">export.as</text>
+          <text class="small" x="475" y="188">updates $context,</text>
+          <text class="small" x="475" y="203">then the then applies</text>
+          <line class="arrow a2" x1="172" y1="182" x2="206" y2="182" marker-end="url(#head6)"/>
+          <line class="arrow a3" x1="362" y1="182" x2="396" y2="182" marker-end="url(#head6)"/>
+
+          <rect class="side" x="20" y="256" width="530" height="48" rx="12"/>
+          <text class="label" x="285" y="276">Nothing ran in the container</text>
+          <text class="small" x="285" y="294">The input passes through as the output.</text>
+
+          <circle class="badge" cx="210" cy="28" r="15"/><text class="badge-n" x="210" y="34">1</text>
+          <circle class="badge" cx="20" cy="140" r="15"/><text class="badge-n" x="20" y="146">2</text>
+          <circle class="badge" cx="210" cy="140" r="15"/><text class="badge-n" x="210" y="146">3</text>
+          <circle class="badge" cx="400" cy="140" r="15"/><text class="badge-n" x="400" y="146">4</text>
+          <circle class="badge" cx="20" cy="256" r="15"/><text class="badge-n" x="20" y="262">5</text>
+        </svg>
+        <figcaption>On do, for and try the data flow keys work as on leaf tasks, around the inner tasks.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0028 section 5. Non-normative: the text is
+      authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li><code>input.from</code> shapes the raw input of the container. The result is what the
+      first inner task receives. For a <code>for</code> it is the loop input. For a
+      <code>try</code> it is the input of every attempt and of <code>catch.do</code>.</li>
+      <li>The raw output of the container is the output of the last inner task that ran. For a
+      <code>for</code> it is the last pass. For a <code>try</code> it is the successful attempt, or
+      <code>catch.do</code>.</li>
+      <li><code>output.as</code> shapes that output, with <code>$input</code> as the transformed
+      input of the container.</li>
+      <li><code>export.as</code> updates <code>$context</code>. Then the <code>then</code> of the
+      container applies. Nothing here is stored: replay evaluates these again.</li>
+      <li>A container where nothing ran passes its input through.</li>
+    </ol>
+  </section>
+
+  <h2>What is still refused</h2>
+  <ul>
+    <li><code>listen</code> and <code>fork</code> tasks.</li>
+    <li>Data flow keys on a <code>switch</code>.</li>
+    <li>Catch filters (<code>errors</code>, <code>as</code>, <code>when</code>,
+    <code>exceptWhen</code>), retry <code>backoff</code>, <code>jitter</code>, <code>when</code>
+    and <code>exceptWhen</code>, <code>limit.attempt.duration</code>, and a retry
+    <code>count</code> of 0. The parser refuses these as outside the subset.</li>
+  </ul>
+  <p class="note">Strict on purpose: a loop that does not converge stops the run, and a workflow
+  cannot yet catch only some errors. A workflow written for another runtime may behave differently
+  here.</p>
+</main>
+</body>
+</html>

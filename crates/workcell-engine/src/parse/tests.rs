@@ -169,6 +169,7 @@ fn full_workflow_parses_to_expected_model() {
             each: "file".into(),
             in_: "${ .files }".into(),
             at: Some("idx".into()),
+            while_: None,
             tasks: vec![task("check", agent("p"))],
         })
     );
@@ -327,16 +328,11 @@ fn bad_agent_session_call_names() {
 }
 
 #[test]
-fn excluded_fork_and_for_and_catch_fields() {
+fn excluded_fork_and_catch_fields() {
     let yaml = doc(&format!(
         "  - a:\n      fork:\n        compete: true\n        branches:\n          - b:\n              {STEP}\n"
     ));
     outside_at(&yaml, "/do/0/a/fork/compete");
-
-    let yaml = doc(&format!(
-        "  - a:\n      for: {{ each: x, in: y }}\n      while: ${{ .x }}\n      do:\n        - b:\n            {STEP}\n"
-    ));
-    outside_at(&yaml, "/do/0/a/while");
 
     let yaml = doc(&format!(
         "  - a:\n      try:\n        - b:\n            {STEP}\n      catch:\n        errors: {{}}\n"
@@ -920,4 +916,240 @@ fn two_default_cases_are_refused() {
         "  - s:\n      switch:\n        - a:\n            then: end\n        - b:\n            then: exit\n",
     );
     invalid_at(&yaml, "/do/0/s/switch/1/b");
+}
+
+/// A `for` task `a` with `for_spec` (inline mapping), an optional `while` line and a body task
+/// `b` whose extra lines are `body_extra`.
+fn for_doc(for_spec: &str, while_line: &str, body: &str) -> String {
+    doc(&format!(
+        "  - a:\n      for: {for_spec}\n{while_line}      do:\n        - b:\n            {body}\n"
+    ))
+}
+
+fn for_task_of(wf: &Workflow) -> &ForTask {
+    match &wf.tasks[0].kind {
+        TaskKind::For(f) => f,
+        other => panic!("expected for, got {other:?}"),
+    }
+}
+
+#[test]
+fn while_parses_into_the_for_task() {
+    let yaml = for_doc(
+        "{ each: x, in: '${ .items }' }",
+        "      while: ${ $x != null and $index < 3 and $context != null }\n",
+        STEP,
+    );
+    let wf = parse_workflow(&yaml).unwrap();
+    let f = for_task_of(&wf);
+    assert_eq!(
+        f.while_.as_deref(),
+        Some("${ $x != null and $index < 3 and $context != null }")
+    );
+    assert_eq!(f.at_name(), "index");
+    let wf = parse_workflow(&for_doc("{ each: x, in: '${ .y }' }", "", STEP)).unwrap();
+    assert_eq!(for_task_of(&wf).while_, None);
+}
+
+#[test]
+fn broken_while_is_refused() {
+    let broken = |cond: &str| {
+        let yaml = for_doc(
+            "{ each: x, in: '${ .y }' }",
+            &format!("      while: {cond}\n"),
+            STEP,
+        );
+        bad_expression(&yaml)
+    };
+    let (path, owner, field, _) = broken("'${ .x | }'");
+    assert_eq!(
+        (path.as_str(), owner.as_str(), field.as_str()),
+        ("/do/0/a/while", "a", "while")
+    );
+    // not a `${ }` expression
+    assert!(matches!(
+        broken("'true'").3,
+        crate::expr::ExprError::NotAnExpression { .. }
+    ));
+    // unknown variable, and `$output` is not in scope in a `while`
+    assert!(broken("'${ $nope }'").3.to_string().contains("nope"));
+    assert!(broken("'${ $output }'").3.to_string().contains("output"));
+    // the `each` name is not visible in the `for`'s own `if`
+    let yaml = for_doc("{ each: x, in: '${ .y }' }", "      if: ${ $x }\n", STEP);
+    assert_eq!(bad_expression(&yaml).2, "if");
+}
+
+#[test]
+fn loop_variables_are_known_in_the_body_at_any_depth() {
+    let body = "{ set: { v: '${ [$x, $i] }' }, if: '${ $x != null }', input: { from: '${ $i }' } }";
+    let yaml = for_doc(
+        "{ each: x, in: '${ .y }', at: i }",
+        "      while: ${ $i < 2 }\n",
+        body,
+    );
+    assert!(parse_workflow(&yaml).is_ok(), "{:?}", parse_workflow(&yaml));
+    // default index name
+    let yaml = for_doc(
+        "{ each: x, in: '${ .y }' }",
+        "",
+        "{ set: { v: '${ $index }' } }",
+    );
+    assert!(parse_workflow(&yaml).is_ok());
+    // two levels down, in a prompt too
+    let yaml = doc("  - a:
+      for: { each: x, in: '${ .y }' }
+      do:
+        - n:
+            do:
+              - c:
+                  call: agent-session:1.0.0@default
+                  with:
+                    agent: a
+                    prompt: '${ $x }'
+                    cwd: /w
+");
+    assert!(parse_workflow(&yaml).is_ok());
+}
+
+#[test]
+fn unknown_variable_in_a_loop_is_still_refused() {
+    let yaml = for_doc(
+        "{ each: x, in: '${ .y }' }",
+        "",
+        "{ set: { v: '${ $nope }' } }",
+    );
+    assert!(bad_expression(&yaml).3.to_string().contains("nope"));
+    // loop variables do not leak past the loop
+    let yaml = doc(&format!(
+        "  - a:\n      for: {{ each: x, in: '${{ .y }}' }}\n      do:\n        - b:\n            {STEP}\n  - c:\n      set: {{ v: '${{ $x }}' }}\n"
+    ));
+    assert!(bad_expression(&yaml).3.to_string().contains('x'));
+}
+
+#[test]
+fn inner_loops_may_shadow_outer_ones() {
+    let yaml = doc("  - a:
+      for: { each: x, in: '${ .y }', at: i }
+      do:
+        - b:
+            for: { each: x, in: '${ .z }', at: i }
+            while: ${ $x != $i }
+            do:
+              - c:
+                  set: { v: '${ [$x, $i] }' }
+");
+    assert!(parse_workflow(&yaml).is_ok());
+    // an outer name stays visible in the inner loop
+    let yaml = doc("  - a:
+      for: { each: x, in: '${ .y }' }
+      do:
+        - b:
+            for: { each: w, in: '${ .y }' }
+            do:
+              - c:
+                  set: { v: '${ [$x, $w, $index] }' }
+");
+    assert!(parse_workflow(&yaml).is_ok());
+}
+
+#[test]
+fn loop_names_must_not_clash() {
+    for builtin in ["context", "input", "output", "task", "workflow", "error"] {
+        for spec in [
+            format!("{{ each: {builtin}, in: '${{ .y }}' }}"),
+            format!("{{ each: x, in: '${{ .y }}', at: {builtin} }}"),
+        ] {
+            match err(&for_doc(&spec, "", STEP)) {
+                WorkflowError::LoopVariable {
+                    path, task, name, ..
+                } => {
+                    assert_eq!((task.as_str(), name.as_str()), ("a", builtin));
+                    assert!(path.starts_with("/do/0/a/for/"), "{path}");
+                }
+                other => panic!("expected LoopVariable for {builtin}, got {other:?}"),
+            }
+        }
+    }
+    match err(&for_doc("{ each: x, in: '${ .y }', at: x }", "", STEP)) {
+        WorkflowError::LoopVariable { path, name, .. } => {
+            assert_eq!((path.as_str(), name.as_str()), ("/do/0/a/for/at", "x"));
+        }
+        other => panic!("expected LoopVariable, got {other:?}"),
+    }
+    // each == the default `index`
+    assert!(matches!(
+        err(&for_doc("{ each: index, in: '${ .y }' }", "", STEP)),
+        WorkflowError::LoopVariable { .. }
+    ));
+}
+
+#[test]
+fn error_is_known_inside_catch_do_only() {
+    let handler = |inner: &str| {
+        doc(&format!(
+            "  - t:\n      try:\n        - b:\n            {STEP}\n      catch:\n        do:\n          - h:\n              {inner}\n"
+        ))
+    };
+    assert!(parse_workflow(&handler("set: { e: '${ $error.detail }' }")).is_ok());
+    // any depth
+    let yaml = doc(&format!(
+        "  - t:
+      try:
+        - b:
+            {STEP}
+      catch:
+        do:
+          - h:
+              do:
+                - i:
+                    set: {{ e: '${{ $error }}' }}
+"
+    ));
+    assert!(parse_workflow(&yaml).is_ok());
+    // not in the guarded list
+    let yaml = doc("  - t:
+      try:
+        - b:
+            set: { e: '${ $error }' }
+      catch:
+        retry: { limit: { attempt: { count: 1 } } }
+");
+    assert!(bad_expression(&yaml).3.to_string().contains("error"));
+    // not after the try
+    let yaml = doc(&format!(
+        "  - t:\n      try:\n        - b:\n            {STEP}\n      catch:\n        retry: {{ limit: {{ attempt: {{ count: 1 }} }} }}\n  - n:\n      set: {{ e: '${{ $error }}' }}\n"
+    ));
+    assert!(bad_expression(&yaml).3.to_string().contains("error"));
+}
+
+#[test]
+fn loop_names_must_be_plain_identifiers() {
+    for bad in ["a b", "a-b", "1a", "$a", "a.b", " a", "é"] {
+        for spec in [
+            format!("{{ each: '{bad}', in: '${{ .y }}' }}"),
+            format!("{{ each: x, in: '${{ .y }}', at: '{bad}' }}"),
+        ] {
+            match err(&for_doc(&spec, "", STEP)) {
+                WorkflowError::LoopVariable { name, reason, .. } => {
+                    assert_eq!(name, bad);
+                    assert!(reason.contains("identifier"), "{reason}");
+                }
+                other => panic!("expected LoopVariable for {bad:?}, got {other:?}"),
+            }
+        }
+    }
+    for good in ["a", "_", "_a1", "Round_2"] {
+        let spec = format!("{{ each: {good}, in: '${{ .y }}', at: pos }}");
+        assert!(parse_workflow(&for_doc(&spec, "", STEP)).is_ok(), "{good}");
+    }
+}
+
+#[test]
+fn an_empty_loop_name_is_refused() {
+    for spec in [
+        "{ each: '', in: '${ .y }' }",
+        "{ each: x, in: '${ .y }', at: '' }",
+    ] {
+        assert!(parse_workflow(&for_doc(spec, "", STEP)).is_err(), "{spec}");
+    }
 }

@@ -91,6 +91,19 @@ pub enum WorkflowError {
         /// The repeated name.
         name: String,
     },
+
+    /// A `for.each` or `for.at` name that cannot be used as a loop variable.
+    #[error("{path}: loop variable `{name}` of task `{task}` {reason}")]
+    LoopVariable {
+        /// Where the name is (`.../for/each` or `.../for/at`).
+        path: String,
+        /// The `for` task.
+        task: String,
+        /// The offending name.
+        name: String,
+        /// Why it is refused.
+        reason: String,
+    },
 }
 
 fn fmt_location(line: Option<u64>, column: Option<u64>) -> String {

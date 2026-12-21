@@ -550,7 +550,10 @@ async fn an_executor_rejection_is_refused_at_start_and_writes_nothing() {
 async fn an_unsupported_workflow_is_refused_and_the_id_stays_free() {
     let exec = Gated::blocking(&[]);
     let (log, registry) = setup(&exec);
-    let wf = workflow(&["  - pause:\n      wait: PT1S\n".to_owned()]);
+    let wf = workflow(&[
+        "  - pause:\n      listen:\n        to:\n          one:\n            with:\n              type: example.com.approval\n"
+            .to_owned(),
+    ]);
     let refused = registry.start("r".to_owned(), wf, json!({})).await;
     match refused {
         Err(StartError::NotRunnable { message }) => {

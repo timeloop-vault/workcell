@@ -56,6 +56,10 @@ pub enum StepErrorKind {
     PermissionDenied,
     /// The step was cancelled.
     Cancelled,
+    /// A `for` loop with a `while` condition ran out of items while the condition was still true.
+    LoopCapReached,
+    /// An expression in the workflow failed to evaluate.
+    Expression,
 }
 
 /// A step attempt failed.
@@ -82,6 +86,16 @@ impl StepError {
     /// A cancelled step.
     pub fn cancelled(message: impl Into<String>) -> Self {
         Self::with_kind(StepErrorKind::Cancelled, message)
+    }
+
+    /// A `for` loop ended with its `while` still true. The engine writes it; no `try` catches it.
+    pub fn loop_cap_reached(message: impl Into<String>) -> Self {
+        Self::with_kind(StepErrorKind::LoopCapReached, message)
+    }
+
+    /// An expression of the workflow could not be evaluated. The engine writes it.
+    pub fn expression(message: impl Into<String>) -> Self {
+        Self::with_kind(StepErrorKind::Expression, message)
     }
 
     fn with_kind(kind: StepErrorKind, message: impl Into<String>) -> Self {

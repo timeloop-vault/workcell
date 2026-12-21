@@ -19,6 +19,10 @@ use crate::model::{
 type Obj = Map<String, Value>;
 type Res<T> = Result<T, WorkflowError>;
 
+/// Variables the engine defines; a loop variable may not reuse one of these names.
+const BUILTIN_VARS: &[&str] = &["context", "input", "output", "task", "workflow", "error"];
+/// The error variable inside `catch.do`, with its `$`.
+const ERROR_VAR: &str = "$error";
 /// Fields every task may carry.
 const COMMON_TASK_KEYS: &[&str] = &["then", "if", "input", "output", "export"];
 /// Serverless Workflow task fields that Workcell leaves out.
@@ -175,9 +179,25 @@ fn build_workflow(root: &Value) -> Res<Workflow> {
         &["use", "schedule", "timeout"],
     )?;
     let document = build_document(required(obj, "", "document")?)?;
-    let tasks = build_task_list(required(obj, "", "do")?, "/do")?;
-    let input_from = build_data_flow(obj, "", "workflow", "input", "from", Site::WorkflowInput)?;
-    let output_as = build_data_flow(obj, "", "workflow", "output", "as", Site::WorkflowOutput)?;
+    let tasks = build_task_list(required(obj, "", "do")?, "/do", &[])?;
+    let input_from = build_data_flow(
+        obj,
+        "",
+        "workflow",
+        "input",
+        "from",
+        Site::WorkflowInput,
+        &[],
+    )?;
+    let output_as = build_data_flow(
+        obj,
+        "",
+        "workflow",
+        "output",
+        "as",
+        Site::WorkflowOutput,
+        &[],
+    )?;
     Ok(Workflow {
         document,
         tasks,
@@ -264,12 +284,18 @@ fn bad_expression(path: &str, owner: &str, field: &str, source: expr::ExprError)
 
 /// A string that may be a literal or a whole-string expression. Expressions are compiled for
 /// `site`; an embedded `${` is an error.
-fn check_text(text: &str, path: &str, owner: &str, field: &str, site: Site) -> Res<()> {
+fn check_text(
+    text: &str,
+    path: &str,
+    owner: &str,
+    field: &str,
+    site: Site,
+    extra: &[String],
+) -> Res<()> {
     match expr::classify(text).map_err(|e| bad_expression(path, owner, field, e))? {
         Classified::Literal => Ok(()),
-        Classified::Expression(source) => {
-            expr::check(source, site.vars()).map_err(|e| bad_expression(path, owner, field, e))
-        }
+        Classified::Expression(source) => expr::check(source, &expr::scoped_vars(site, extra))
+            .map_err(|e| bad_expression(path, owner, field, e)),
     }
 }
 
@@ -300,6 +326,7 @@ fn build_data_flow(
     key: &str,
     inner: &str,
     site: Site,
+    extra: &[String],
 ) -> Res<Option<Value>> {
     let Some(wrapper) = obj.get(key) else {
         return Ok(None);
@@ -310,6 +337,7 @@ fn build_data_flow(
     let value = required(wrapper, &wrapper_path, inner)?;
     let value_path = join(&wrapper_path, inner);
     let field = format!("{key}.{inner}");
+    let vars = expr::scoped_vars(site, extra);
     match value {
         Value::String(text) => {
             match expr::classify(text).map_err(|e| bad_expression(&value_path, owner, &field, e))? {
@@ -323,11 +351,11 @@ fn build_data_flow(
                         ),
                     ));
                 }
-                Classified::Expression(source) => expr::check(source, site.vars())
+                Classified::Expression(source) => expr::check(source, &vars)
                     .map_err(|e| bad_expression(&value_path, owner, &field, e))?,
             }
         }
-        Value::Object(_) | Value::Array(_) => expr::check_value(value, site.vars())
+        Value::Object(_) | Value::Array(_) => expr::check_value(value, &vars)
             .map_err(|e| bad_expression(&value_path, owner, &field, e))?,
         other => {
             return Err(wrong_type(
@@ -343,7 +371,7 @@ fn build_data_flow(
 // ---- task lists ----
 
 /// Build a task list and check that every `then` target names a task in the same list.
-fn build_task_list(value: &Value, path: &str) -> Res<Vec<Task>> {
+fn build_task_list(value: &Value, path: &str, extra: &[String]) -> Res<Vec<Task>> {
     let items = as_array(value, path)?;
     if items.is_empty() {
         return Err(invalid(path, "task list must not be empty"));
@@ -370,7 +398,7 @@ fn build_task_list(value: &Value, path: &str) -> Res<Vec<Task>> {
                 name: name.clone(),
             });
         }
-        tasks.push(build_task(name, body, &task_path)?);
+        tasks.push(build_task(name, body, &task_path, extra)?);
     }
     check_targets(&tasks, path, &names)?;
     Ok(tasks)
@@ -408,7 +436,7 @@ fn build_flow_directive(value: &Value, path: &str) -> Res<FlowDirective> {
     })
 }
 
-fn build_task(name: &str, value: &Value, path: &str) -> Res<Task> {
+fn build_task(name: &str, value: &Value, path: &str, extra: &[String]) -> Res<Task> {
     let obj = as_object(value, path)?;
     // Walk keys in order so the first excluded construct is reported as such.
     for key in obj.keys() {
@@ -444,21 +472,21 @@ fn build_task(name: &str, value: &Value, path: &str) -> Res<Task> {
         }
     };
     let kind = match kind_key {
-        "call" => TaskKind::AgentSession(build_call(name, obj, path)?),
+        "call" => TaskKind::AgentSession(build_call(name, obj, path, extra)?),
         "do" => {
             check_task_keys(obj, path, &["do"], &[])?;
-            TaskKind::Do(build_task_list(&obj["do"], &join(path, "do"))?)
+            TaskKind::Do(build_task_list(&obj["do"], &join(path, "do"), extra)?)
         }
-        "fork" => build_fork(obj, path)?,
-        "for" => build_for(obj, path)?,
-        "switch" => build_switch(obj, path)?,
-        "set" => build_set(name, obj, path)?,
+        "fork" => build_fork(obj, path, extra)?,
+        "for" => build_for(name, obj, path, extra)?,
+        "switch" => build_switch(obj, path, extra)?,
+        "set" => build_set(name, obj, path, extra)?,
         "listen" => build_listen(obj, path)?,
         "wait" => {
             check_task_keys(obj, path, &["wait"], &[])?;
             TaskKind::Wait(build_duration(&obj["wait"], &join(path, "wait"))?)
         }
-        "try" => build_try(obj, path)?,
+        "try" => build_try(obj, path, extra)?,
         other => return Err(invalid(path, format!("unsupported task kind `{other}`"))),
     };
     let then = obj
@@ -467,12 +495,12 @@ fn build_task(name: &str, value: &Value, path: &str) -> Res<Task> {
         .transpose()?;
     let condition = optional_string(obj, path, "if")?;
     if let Some(text) = &condition {
-        expr::check_condition(text)
+        expr::check_condition_in(text, Site::Condition, extra)
             .map_err(|e| bad_expression(&join(path, "if"), name, "if", e))?;
     }
-    let input_from = build_data_flow(obj, path, name, "input", "from", Site::TaskInput)?;
-    let output_as = build_data_flow(obj, path, name, "output", "as", Site::TaskOutput)?;
-    let export_as = build_data_flow(obj, path, name, "export", "as", Site::TaskExport)?;
+    let input_from = build_data_flow(obj, path, name, "input", "from", Site::TaskInput, extra)?;
+    let output_as = build_data_flow(obj, path, name, "output", "as", Site::TaskOutput, extra)?;
+    let export_as = build_data_flow(obj, path, name, "export", "as", Site::TaskExport, extra)?;
     Ok(Task {
         name: name.to_owned(),
         condition,
@@ -497,7 +525,7 @@ fn check_task_keys(obj: &Obj, path: &str, own: &[&str], own_excluded: &[&str]) -
 
 // ---- task kinds ----
 
-fn build_call(name: &str, obj: &Obj, path: &str) -> Res<AgentSession> {
+fn build_call(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<AgentSession> {
     check_task_keys(obj, path, &["call", "with"], &[])?;
     let call_path = join(path, "call");
     let call = as_string(&obj["call"], &call_path)?;
@@ -517,6 +545,7 @@ fn build_call(name: &str, obj: &Obj, path: &str) -> Res<AgentSession> {
         name,
         "with.prompt",
         Site::TaskDefinition,
+        extra,
     )?;
     let cwd = required_string(with, &with_path, "cwd")?;
     check_text(
@@ -525,6 +554,7 @@ fn build_call(name: &str, obj: &Obj, path: &str) -> Res<AgentSession> {
         name,
         "with.cwd",
         Site::TaskDefinition,
+        extra,
     )?;
     let session = optional_string(with, &with_path, "session")?;
     if let Some(session) = &session {
@@ -627,7 +657,7 @@ fn build_permissions(value: &Value, path: &str) -> Res<BTreeMap<PermissionKind, 
     Ok(map)
 }
 
-fn build_fork(obj: &Obj, path: &str) -> Res<TaskKind> {
+fn build_fork(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
     check_task_keys(obj, path, &["fork"], &[])?;
     let fork_path = join(path, "fork");
     let fork = as_object(&obj["fork"], &fork_path)?;
@@ -636,28 +666,80 @@ fn build_fork(obj: &Obj, path: &str) -> Res<TaskKind> {
     Ok(TaskKind::Fork(build_task_list(
         branches,
         &join(&fork_path, "branches"),
+        extra,
     )?))
 }
 
-fn build_for(obj: &Obj, path: &str) -> Res<TaskKind> {
-    check_task_keys(obj, path, &["for", "do"], &["while"])?;
+fn build_for(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
+    check_task_keys(obj, path, &["for", "do", "while"], &[])?;
     let for_path = join(path, "for");
     let spec = as_object(&obj["for"], &for_path)?;
     check_keys(spec, &for_path, &["each", "in", "at"], &[])?;
     let each = required_string(spec, &for_path, "each")?;
     let in_ = required_string(spec, &for_path, "in")?;
     let at = optional_string(spec, &for_path, "at")?;
-    let body = required(obj, path, "do")?;
-    let tasks = build_task_list(body, &join(path, "do"))?;
-    Ok(TaskKind::For(ForTask {
+    let mut for_task = ForTask {
         each,
         in_,
         at,
-        tasks,
-    }))
+        while_: optional_string(obj, path, "while")?,
+        tasks: Vec::new(),
+    };
+    check_loop_names(&for_task, name, &for_path)?;
+    // `for.in` is read once at loop entry, so only the outer loop variables are in scope.
+    expr::check_condition_in(&for_task.in_, Site::TaskInput, extra)
+        .map_err(|e| bad_expression(&join(&for_path, "in"), name, "for.in", e))?;
+    // The loop variables are visible in `while` and in the body, at any depth. An inner loop
+    // may reuse a name: the later binding wins when the variables are bound.
+    let inner: Vec<String> = extra
+        .iter()
+        .cloned()
+        .chain([
+            format!("${}", for_task.each),
+            format!("${}", for_task.at_name()),
+        ])
+        .collect();
+    if let Some(text) = &for_task.while_ {
+        expr::check_condition_in(text, Site::LoopWhile, &inner)
+            .map_err(|e| bad_expression(&join(path, "while"), name, "while", e))?;
+    }
+    let body = required(obj, path, "do")?;
+    for_task.tasks = build_task_list(body, &join(path, "do"), &inner)?;
+    Ok(TaskKind::For(for_task))
 }
 
-fn build_switch(obj: &Obj, path: &str) -> Res<TaskKind> {
+/// Refuse a loop variable that hides a built-in variable, or two loop variables with one name.
+fn check_loop_names(for_task: &ForTask, task: &str, for_path: &str) -> Res<()> {
+    let refuse = |field: &str, name: &str, reason: &str| WorkflowError::LoopVariable {
+        path: join(for_path, field),
+        task: task.to_owned(),
+        name: name.to_owned(),
+        reason: reason.to_owned(),
+    };
+    for (field, name) in [("each", for_task.each.as_str()), ("at", for_task.at_name())] {
+        let mut chars = name.chars();
+        let plain = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !plain {
+            return Err(refuse(
+                field,
+                name,
+                "is not a plain identifier (a letter or underscore, then letters, digits or underscores)",
+            ));
+        }
+        if BUILTIN_VARS.contains(&name) {
+            return Err(refuse(field, name, "is a built-in variable name"));
+        }
+    }
+    if for_task.each == for_task.at_name() {
+        return Err(refuse("at", for_task.at_name(), "is also the `each` name"));
+    }
+    Ok(())
+}
+
+fn build_switch(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
     check_task_keys(obj, path, &["switch"], &[])?;
     let switch_path = join(path, "switch");
     let items = as_array(&obj["switch"], &switch_path)?;
@@ -688,7 +770,7 @@ fn build_switch(obj: &Obj, path: &str) -> Res<TaskKind> {
         check_keys(case, &case_path, &["when", "then"], &[])?;
         let when = optional_string(case, &case_path, "when")?;
         match &when {
-            Some(text) => expr::check_condition(text)
+            Some(text) => expr::check_condition_in(text, Site::Condition, extra)
                 .map_err(|e| bad_expression(&join(&case_path, "when"), name, "when", e))?,
             None if has_default => {
                 return Err(invalid(
@@ -712,16 +794,17 @@ fn build_switch(obj: &Obj, path: &str) -> Res<TaskKind> {
 
 /// `set`: a mapping, or one whole-string `${ }` expression. Strings inside a mapping are
 /// literals or whole-string expressions. Checked with the variables of a task definition.
-fn build_set(name: &str, obj: &Obj, path: &str) -> Res<TaskKind> {
+fn build_set(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
     check_task_keys(obj, path, &["set"], &[])?;
     let set_path = join(path, "set");
     let value = &obj["set"];
+    let vars = expr::scoped_vars(Site::TaskDefinition, extra);
     match value {
-        Value::Object(_) => expr::check_value(value, Site::TaskDefinition.vars())
+        Value::Object(_) => expr::check_value(value, &vars)
             .map_err(|e| bad_expression(&set_path, name, "set", e))?,
         Value::String(text) => {
             match expr::classify(text).map_err(|e| bad_expression(&set_path, name, "set", e))? {
-                Classified::Expression(source) => expr::check(source, Site::TaskDefinition.vars())
+                Classified::Expression(source) => expr::check(source, &vars)
                     .map_err(|e| bad_expression(&set_path, name, "set", e))?,
                 Classified::Literal => {
                     return Err(invalid(
@@ -762,7 +845,7 @@ fn build_listen(obj: &Obj, path: &str) -> Res<TaskKind> {
 }
 
 /// Check `P[nY][nM][nW][nD][T[nH][nM][n[.n]S]]` by hand. Returns what is wrong, or `None`.
-fn iso8601_duration_problem(text: &str) -> Option<&'static str> {
+pub(crate) fn iso8601_duration_problem(text: &str) -> Option<&'static str> {
     let Some(rest) = text.strip_prefix('P') else {
         return Some("it must start with `P`");
     };
@@ -876,9 +959,9 @@ fn build_duration(value: &Value, path: &str) -> Res<Duration> {
     }
 }
 
-fn build_try(obj: &Obj, path: &str) -> Res<TaskKind> {
+fn build_try(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
     check_task_keys(obj, path, &["try", "catch"], &[])?;
-    let tasks = build_task_list(&obj["try"], &join(path, "try"))?;
+    let tasks = build_task_list(&obj["try"], &join(path, "try"), extra)?;
     let catch_path = join(path, "catch");
     let catch = as_object(required(obj, path, "catch")?, &catch_path)?;
     check_keys(
@@ -891,9 +974,15 @@ fn build_try(obj: &Obj, path: &str) -> Res<TaskKind> {
         .get("retry")
         .map(|v| build_retry(v, &join(&catch_path, "retry")))
         .transpose()?;
+    // `$error` exists inside the handler, at any depth.
+    let handler_vars: Vec<String> = extra
+        .iter()
+        .cloned()
+        .chain(std::iter::once(ERROR_VAR.to_owned()))
+        .collect();
     let handler = catch
         .get("do")
-        .map(|v| build_task_list(v, &join(&catch_path, "do")))
+        .map(|v| build_task_list(v, &join(&catch_path, "do"), &handler_vars))
         .transpose()?;
     if retry.is_none() && handler.is_none() {
         return Err(invalid(

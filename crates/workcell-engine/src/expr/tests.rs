@@ -377,3 +377,24 @@ fn condition_site_has_no_input_variable() {
         Ok(())
     );
 }
+
+#[test]
+fn extra_variables_extend_a_site() {
+    let extra = vec!["$round".to_owned(), "$index".to_owned()];
+    assert_eq!(
+        check_condition_in("${ $round == $index }", Site::LoopWhile, &extra),
+        Ok(())
+    );
+    assert!(matches!(
+        check_condition_in("${ $round }", Site::LoopWhile, &[]),
+        Err(ExprError::Compile { .. })
+    ));
+    assert!(matches!(
+        check_condition_in("${ $other }", Site::Condition, &extra),
+        Err(ExprError::Compile { .. })
+    ));
+    assert_eq!(
+        scoped_vars(Site::WorkflowInput, &extra),
+        ["$workflow", "$round", "$index"]
+    );
+}

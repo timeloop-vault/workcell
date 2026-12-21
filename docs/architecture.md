@@ -47,8 +47,18 @@ walks the task tree at run time through a pluggable `StepExecutor`. It runs sequ
 steps, the task `if` (boolean only), `switch` with `when` and `then`, forward `then: <task name>`,
 `exit` and `end`, and the `set` task
 ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted). A task that does not run is recorded
-as `skipped` with a reason. The other constructs (`fork`, `for`, `listen`, `wait`, `try`/`catch`)
-and data-flow keys on a `do` or `switch` are parsed but fail up front as not executable yet.
+as `skipped` with a reason. It also runs `for` with `while`, `try` with `catch` and `retry`,
+`wait`, and data flow on `do`, `for` and `try`
+([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). Each loop pass and each retry
+attempt has its own step path. A loop whose list runs out while `while` is still true fails the
+run with a "loop cap reached" error that no `try` catches; this becomes a pause for a human once
+the `Waiting` state and the approval API exist. A `wait` and a retry delay are in-process timers,
+and a restart of `serve` starts them again in full until durable waits exist (roadmap N11). A
+retry delay is not waited again on a rerun when the next attempt already has events. The parser
+refuses the catch filters (`errors`, `as`, `when`, `exceptWhen`), retry `backoff`, `jitter`,
+`when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the subset.
+The engine refuses `fork`, `listen` and data-flow keys on a `switch` up front as not executable
+yet.
 
 Data moves between steps as the Serverless Workflow spec defines
 ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted; Figure 12). The engine
@@ -506,7 +516,7 @@ flowchart LR
     NXT["Next task in the list"]
     REC{"Recorded in the log?"}
     IF{"if is true or absent?"}
-    KIND["Execute by kind: agent step, set, switch"]
+    KIND["Execute by kind: agent step, set, switch, for, try, wait"]
     THEN["Apply then: continue, forward jump, exit, end"]
     SKP["Record skipped, with a reason"]
     EXE["StepExecutor trait"]
@@ -526,6 +536,7 @@ flowchart LR
     IF -->|"7b. true"| KIND
     KIND -->|"8. agent step"| EXE
     EXE -->|"9. implemented by"| ACP
+    KIND -->|"12. for and try: next pass or attempt"| KIND
     KIND --> THEN
     THEN -->|"10. passed over"| SKP
     THEN -->|"continue or jump"| NXT
@@ -541,14 +552,16 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
 2. Every key is checked against the accepted subset
    ([ADR-0014](adr/0014-workflow-engine-skeleton.md)). 2a: a valid document becomes the typed
    model. 2b: anything outside the subset, unknown or malformed gives a typed error with a path
-   into the document. Nothing is ignored.
+   into the document. Nothing is ignored. This includes the catch filters (`errors`, `as`, `when`,
+   `exceptWhen`), retry `backoff`, `jitter`, `when` and `exceptWhen`, `limit.attempt.duration`, a
+   retry `count` of 0, and a loop name (`each` or `at`) that is a built-in or repeats.
 3. The caller gives `LocalEngine` a run id, the workflow and an input. It decides the run id and
    whether to spawn the call. The input is any JSON and is not validated against a schema.
-4. Before it writes anything, the engine walks the whole tree. `fork`, `for`, `listen`, `wait`,
-   `try`, data-flow keys (`input`, `output`, `export`) on a `do` or `switch`, and a `then` that
-   jumps to the same or an earlier task fail with a typed error. `if`, `switch`, `set`, `exit`,
-   `end` and a forward `then` are allowed. It then asks the executor to validate the workflow,
-   still before anything is written.
+4. Before it writes anything, the engine walks the whole tree. `fork`, `listen`, data-flow keys
+   (`input`, `output`, `export`) on a `switch`, and a `then` that jumps to the same or an earlier
+   task fail with a typed error. `if`, `switch`, `set`, `for`, `try`,
+   `wait`, data flow on `do`, `for` and `try`, `exit`, `end` and a forward `then` are allowed. It
+   then asks the executor to validate the workflow, still before anything is written.
 5. The engine walks the tasks at run time, one at a time, depth first. There is no plan made up
    front.
 6. 6a: if the log already holds a completed result for the task's step path, the engine replays
@@ -575,21 +588,37 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
    as `AcpExecutor` ([ADR-0015](adr/0015-acp-step-executor.md)). Figure 5 shows it.
 10. `then` is `continue` (the next task), a later task name, `exit` or `end`. A jump to a later
     task records the tasks between as skipped with reason `jumped`. `exit` records the rest of the
-    current list as skipped with reason `exited`. `end` does the same for every enclosing list,
-    with reason `ended`, and finishes the run normally. A skipped `do` is one record, with no
-    records for its children.
+    current list as skipped with reason `exited`. Inside a `for` body it ends the current pass
+    only. `end` does the same for every enclosing list, with reason `ended`, and finishes the run
+    normally. A skipped `do` is one record, with no records for its children.
 11. The engine appends `run_started`, `step_started`, `step_completed`, `step_failed`,
-    `step_skipped`, `run_completed` and `run_failed` events, and writes the five ACP kinds that an
-    executor emits through its step sink. State is derived by folding a run's events, with no state
-    table. Calling `run` again with the same run id replays what is recorded and skips completed
-    steps. A step can run twice after a crash, so executors must tolerate it.
+    `step_skipped`, `error_caught`, `run_completed` and `run_failed` events, and writes the five
+    ACP kinds that an executor emits through its step sink. State is derived by folding a run's
+    events, with no state table. Calling `run` again with the same run id replays what is recorded
+    and skips completed steps. A step can run twice after a crash, so executors must tolerate it.
+12. A container (`do`, `for`, `try`) writes no step record of its own when it runs. A `for` runs
+    its body once for each item of `for.in`, after it checks `while`. Pass `k` is the list
+    `{path}/for/{k}/do`, and each pass gets the output of the one before. The loop variables
+    `$<each>` and `$<at>` (default `$index`) are visible inside the body. When the list runs out
+    while `while` is still true, the `for` step fails with `loop_cap_reached` and the run ends. A
+    `try` runs its body as attempt `k`, the list `{path}/try/{k}/do`. Any failed step inside it is
+    caught. While retries are left, the engine waits for `delay` and runs the whole body again as
+    attempt `k + 1`. When none are left, it runs `catch.do` at `{path}/catch/do`, where `$error`
+    is visible. With no `catch.do` the run fails at the failed step. Each caught failure is
+    written as an `error_caught` event on the `try` path, and a rerun replays it instead of
+    running the failed step again. A rerun waits the retry delay again, unless the next attempt
+    already has events. A `wait` records `step_started`, sleeps, and records
+    `step_completed` with its input passed through. A completed wait is not waited again.
 
 Renders: "Workflow engine" in this document
 ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
 [ADR-0015](adr/0015-acp-step-executor.md) and
-[ADR-0027](adr/0027-conditional-control-flow.md), Accepted). Non-normative: the text is
+[ADR-0027](adr/0027-conditional-control-flow.md), Accepted, and
+[ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). Non-normative: the text is
 authoritative. The [explainer](explainers/conditional-control-flow.html) tells the same story
-with a worked example.
+with a worked example. The
+[loops, retries and waits explainer](explainers/loops-retries-and-waits.html) does the same for
+step 12.
 
 ## Figure 5: one ACP agent step
 
@@ -949,7 +978,10 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
 10. The API asks the registry for the status.
 11. The registry reads the run's events and folds them into `running`, `completed`, `failed` or
     `interrupted`. Each step shows as `running`, `completed`, `failed` or `skipped`, and a skipped step
-    carries its reason ([ADR-0027](adr/0027-conditional-control-flow.md)). At start-up, before it
+    carries its reason ([ADR-0027](adr/0027-conditional-control-flow.md)). Every loop pass and
+    retry attempt is listed under its own path, and the failed steps of a caught attempt stay
+    listed as failed while the run can still complete
+    ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)). At start-up, before it
     listens, `serve` resumes interrupted runs through the
     same registry.
 
@@ -1264,6 +1296,14 @@ secrets, no environment and no clock: `$secrets`, `env`, `$ENV` and `now` do not
 ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). An expression that fails while running fails
 the step and so the run. The error names the expression, not the data.
 
+A `do`, `for` or `try` container takes `input.from`, `output.as` and `export.as` with the spec's
+meaning ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). `input.from` shapes
+what the first inner task receives. For a `for` that is the loop input, and each pass gets the
+output of the pass before. For a `try` it is the input of every attempt and of `catch.do`. The raw
+output of a container is the output of the last inner task that ran, and a container where
+nothing ran passes its input through. `output.as` and `export.as` then apply to it. Nothing is
+stored for them. A rerun evaluates them again. A `switch` still refuses these keys.
+
 On resume the engine does not read stored transforms. It replays `input.from`, `output.as` and
 `export.as` over the raw results in the log, which rebuilds `$context`. That is sound because the
 expressions are deterministic. The workflow author is trusted and the data is bounded: jaq has no
@@ -1429,8 +1469,16 @@ policy (ADR-0013).
   [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Accepted): jq expressions
   (jaq), the spec's data model, step results in the event log (Figure 12). Still open: validating
   the run input against a JSON Schema (`input.schema` is refused for now, so a bad input fails
-  the first step that reads it), a configurable result size limit, and the data flow of
-  container tasks (`do` and the other kinds that cannot run yet), which comes with control flow.
+  the first step that reads it) and a configurable result size limit. The data flow of
+  containers is settled for `do`, `for` and `try`
+  ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). `switch` still refuses it.
+- **Loops, retries and waits** ([ADR-0028](adr/0028-loops-error-handling-and-waits.md),
+  Proposed). A loop that hits its cap fails the run for now. It should become a pause for a human
+  once the `Waiting` state and the approval API exist. A `wait` and a retry delay are in-process
+  timers and start again in full after a restart of `serve`, until durable waits (roadmap N11).
+  A retry delay is skipped on a rerun when the next attempt already has events. A `try` catches
+  every failure and cannot filter by error. `listen` and `fork` are still
+  refused.
 - **ACP executor gaps** ([ADR-0015](adr/0015-acp-step-executor.md)). The approval API shape and
   timeouts (also ADR-0013). Cancel, including `session/cancel` for a held request. What the
   `session` field means; it is refused for now. On Windows only the harness child is killed, so a

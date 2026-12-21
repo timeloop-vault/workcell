@@ -38,8 +38,9 @@ in this design. Unmarked steps were in the description.
 | 13 | watch `[added]` | loop of wait and HTTP | API route | Polls checks (`poll-checks`) and reviews (`poll-reviews`) and sets a `verdict`. Failure or comments start the next work round. Capped and bounded by a time limit. |
 | 14 | mark-ready `[added]` | HTTP | API route | Draft becomes ready. The run completes. The result is the PR URL. |
 
-When a cap is hit, the run pauses for a human instead of failing `[added]`. The cell never
-merges the pull request.
+When a cap is hit, the run pauses for a human instead of failing `[added]`. This is the target.
+Today the engine fails the run with a "loop cap reached" error, because the `Waiting` state and
+the approval API do not exist yet. The cell never merges the pull request.
 
 ```mermaid
 flowchart TD
@@ -80,7 +81,7 @@ flowchart TD
 Figure: the step loop. Rounded boxes are agent steps (blue), plain boxes are command steps
 (grey), hexagons are HTTP steps (green), circles are human pauses (amber). Renders the pipeline
 table above, which is authoritative. Every loop has a cap; when a cap is hit the run pauses
-for a human.
+for a human (target; today the run fails, see below).
 
 ## The workflow sketch
 
@@ -95,8 +96,17 @@ whole string is `${ ... }`; text with values uses jq interpolation. The parser a
 engine now also runs the task `if` (boolean only), `switch` with `when` and `then`, the `set`
 task and a `then` that names a later task, and it records tasks that do not run as `skipped`
 ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted). A `then` to an earlier task is
-refused. The engine still refuses `for`, `wait`, `listen`, `try` and the `session` field at run
-start, and data-flow keys on `do` and `switch` tasks. The parser rejects top-level
+refused. It also runs `for` with `while`, `try` with `catch` and `retry`, `wait`, and data-flow
+keys on `do`, `for` and `try`
+([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). `while` is a sibling key of
+`for` on the task. Each loop pass and each retry attempt has its own step path. The list in
+`for.in` is the loop cap: when it runs out while `while` is still true, the run fails with a
+"loop cap reached" error, and no `try` catches it. The engine still refuses `listen`, `fork` and
+the `session` field at run start, and data-flow keys on `switch` tasks. The parser refuses the
+catch filters (`errors`, `as`, `when`, `exceptWhen`), retry `backoff`, `jitter`, `when` and
+`exceptWhen`, `limit.attempt.duration` and a retry `count` of 0. A `wait` and a retry delay
+restart in full after a restart of `serve`, until durable waits (N11). A rerun skips a retry
+delay when the next attempt already has events. The parser rejects top-level
 `input.schema` and `timeout`, `run: shell`, `call: http` and the `metadata` task key. The spelling
 of everything that does not run today is illustrative. The `profile` field on command steps is a
 proposal; it sits in `metadata`. The human pauses are shown as `listen`; the final form depends
@@ -119,19 +129,22 @@ No task jumps to a named task, so the counters are never restarted and the caps 
 The value `$context.verdict` is `green`, `needs-work` or `pending`. `start-watch` sets it to
 `pending` before each watch. The `judge` task sets it after each poll: `green` when checks pass
 and no review comment is open, `needs-work` on a failed check or an open comment, else
-`pending`. `judge` also sets `$context.feedback`, which the coder's prompt carries.
-A review finding, a failed test cap or a `needs-work` verdict sends the flow to the next round
-of `work-loop`. A `pending` verdict means the watch ran out of polls.
+`pending`. `judge` also sets `$context.feedback`, which the coder's prompt carries. A review
+finding, a failed test cap or a `needs-work` verdict sends the flow to the next round of
+`work-loop`. A `pending` verdict means the watch ran out of polls.
 
-Two pauses guard the caps. `tests-cap` runs when the last test still failed. `cap-pause` runs
-when `work-loop` ended without a `green` verdict: the rounds ran out, or checks were still
-pending when the watch ran out. A human decides at each. The answer `abort` ends the run, and
-`mark-ready` is not reached. Any other answer is a go-ahead: after `tests-cap` the next round
-starts and the coder's prompt carries the answer, and after `cap-pause` the pull request is
-marked ready. If no pull request exists at `cap-pause`, because the tests or the review never
-came clean, the run ends there whatever the answer is. Each round begins with `start-round`,
-which clears the last round's test and review results so that `build-loop` runs again. The pause
-`approve-plan` is optional: the run input `require_plan_approval` switches it, on by default.
+Two pauses guard the caps. This is the target design. Today a loop whose list runs out while
+its `while` is still true fails the run, so `tests-cap` and `cap-pause` are never reached in that
+case. The pauses need the `Waiting` state and the approval API. `tests-cap` runs when the last
+test still failed. `cap-pause` runs when `work-loop` ended without a `green` verdict: the rounds
+ran out, or checks were still pending when the watch ran out. A human decides at each. The answer
+`abort` ends the run, and `mark-ready` is not reached. Any other answer is a go-ahead: after
+`tests-cap` the next round starts and the coder's prompt carries the answer, and after
+`cap-pause` the pull request is marked ready. If no pull request exists at `cap-pause`, because
+the tests or the review never came clean, the run ends there whatever the answer is. Each round
+begins with `start-round`, which clears the last round's test and review results so that
+`build-loop` runs again. The pause `approve-plan` is optional: the run input
+`require_plan_approval` switches it, on by default.
 
 `push` runs every round, but `open-pr`, `intent-check` and `post-intent-comment` carry an `if`
 guard that is true only the first time, so the run opens one pull request and posts one comment.
@@ -141,12 +154,12 @@ regex functions. The run result is the pull request URL, set by the workflow `ou
 
 The step-result names (`plan`, `review`, `intent`) follow the decided data model (N4, done; see
 [ADR-0025](adr/0025-run-input-step-results-and-expressions.md)). Everything that depends on
-loops (the loops part of N3), the command step (N1) or the HTTP step (N2) stays illustrative: the
-meaning of `exit` inside `for`, data flow on container tasks, and the result shape of command and
+the command step (N1) or the HTTP step (N2) stays illustrative: the result shape of command and
 HTTP steps (`exitCode`, `stdout`, response bodies such as `pr.number`).
 
 ```yaml
-# Target sketch. The engine refuses this file today.
+# Target sketch. The engine refuses this file today. The loops, `wait` and `then: exit` run;
+# the human pauses (`listen`), the command and HTTP steps and `session` do not.
 document:
   dsl: 1.0.0
   namespace: example
@@ -207,7 +220,7 @@ do:
       for:
         each: round
         in: '${ [range($workflow.input.max_work_rounds // 5)] }'
-        while: '${ $context.verdict == null or $context.verdict == "needs-work" }'
+      while: '${ $context.verdict == null or $context.verdict == "needs-work" }'
       do:
         - start-round:
             set:                          # forget the last round's results
@@ -219,8 +232,8 @@ do:
             for:
               each: attempt
               in: '${ [range($workflow.input.max_test_loops // 5)] }'
-              # stops when tests pass
-              while: '${ $context.test == null or $context.test.exitCode != 0 }'
+            # stops when tests pass
+            while: '${ $context.test == null or $context.test.exitCode != 0 }'
             do:
               - implement:
                   call: agent-session:1.0.0@default
@@ -251,7 +264,8 @@ do:
                   export:
                     as: '${ $context + { test: ., test_output: .stdout } }'
         - tests-cap:
-            if: '${ $context.test.exitCode != 0 }'  # reached with a failing test: the cap ran out
+            # target: reached with a failing test, the cap ran out. Today the run fails at the loop
+            if: '${ $context.test.exitCode != 0 }'
             listen:                       # a human decides
               to:
                 one:
@@ -329,7 +343,7 @@ do:
             for:
               each: poll
               in: '${ [range($workflow.input.max_watch_rounds // 6)] }'
-              while: '${ $context.verdict == "pending" }'   # stops on green or needs-work
+            while: '${ $context.verdict == "pending" }'   # stops on green or needs-work
             do:
               - pause:
                   wait: PT5M
@@ -355,7 +369,8 @@ do:
                   export:
                     as: '${ $context + . }'
   - cap-pause:
-      # work rounds ran out, or checks were still pending when the watch ran out: a human decides
+      # target: work rounds ran out, or checks were still pending when the watch ran out: a human
+      # decides. Today the run fails at the loop, so this task is not reached in that case.
       if: '${ $context.verdict != "green" }'
       listen:
         to:
@@ -418,15 +433,15 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | plan | Runs as an agent step with `agent`, `prompt`, `cwd`, `permissions`. `result: json` gives a structured result, and `export.as` puts it into `$context`. The `session` field is refused (`SessionUnsupported`). | Session meaning, a way to ask the human. | The `session` step field, A2A server (N7); run input and step results (N4, done) |
 | approve-plan | `listen` parses but is refused (`NotExecutableYet`). Outcomes are `Completed` and `Failed` only. | The `Waiting` outcome, an approval path, a restart-safe wait. | Approval API and the `Waiting` outcome, control flow (N3), A2A server (N7), durable waits (N11) |
 | create-issue | `call` other than agent-session is rejected. | An HTTP step, an API route with injected Bearer auth. | HTTP step (N2), forge routes and profiles (N5) |
-| implement | Runs as an agent step. Data from earlier steps reaches the prompt through `$context` and `$workflow.input`. `if` gates it and `then: exit` works at top level, but there is no loop. | Loops with caps, a kept session, "needs input" versus "done". | control flow (N3, loops), the `session` step field; run input and step results (N4, done) |
+| implement | Runs as an agent step. Data from earlier steps reaches the prompt through `$context` and `$workflow.input`. `if` gates it, and `for` with `while` loops it; each pass has its own step path. | A kept session, "needs input" versus "done", a pause for a human at the cap (today the run fails). | the `session` step field, approval API and the `Waiting` outcome; control flow (N3, done); run input and step results (N4, done) |
 | commit | Nothing. `run` is rejected. | A command step with hardened git, `.git/config` and `.git/hooks` unwritable for agent steps. | command step (N1), workspace and git hardening (N10) |
-| test | Nothing. `run` is rejected. The result path exists (`output`, `export`, `$context`), but no command step produces a result. `if` and `switch` can branch on a result once one exists. | A command step, a cap on the retry loop. | command step (N1), control flow (N3, loops); run input and step results (N4, done) |
-| review | Read-only `permissions` work (they may only narrow). Sessions are not reused. The reply text is the step result; `export.as` keeps it in `$context`. A `switch` can branch on the result (N3, conditions, done). | A way to start the next work round, a cap. | control flow (N3, loops); run input and step results (N4, done) |
+| test | Nothing. `run` is rejected. The result path exists (`output`, `export`, `$context`), but no command step produces a result. `if`, `switch` and the `for` loop cap can act on a result once one exists. | A command step; a pause for a human at the cap. | command step (N1), approval API and the `Waiting` outcome; control flow (N3, done); run input and step results (N4, done) |
+| review | Read-only `permissions` work (they may only narrow). Sessions are not reused. The reply text is the step result; `export.as` keeps it in `$context`. A `switch` can branch on the result, and `then: exit` ends a loop pass (N3, done). | Nothing for the control flow. | control flow (N3, done); run input and step results (N4, done) |
 | push | Nothing. | A command step on the forge-git profile and a git route. The git-route spike showed the route works; config generation is N5. | command step (N1), forge routes and profiles (N5), git-route spike (N6) |
 | open-pr | Nothing. The result path exists (`output`, `export`, `$context`), but no HTTP step produces a result. | An HTTP step, an API route. | HTTP step (N2), forge routes and profiles (N5); run input and step results (N4, done) |
 | intent-check | Runs as an agent step with read-only permissions. The ask is passed in as `$workflow.input.ask`, and the comment text is the step result (`.text`). | Nothing for the data flow. | run input and step results (N4, done) |
 | post-intent-comment | Nothing. An earlier step's text can be read from `$context`, but there is no HTTP step to send it. | An HTTP step. | HTTP step (N2); run input and step results (N4, done) |
-| watch | `wait`, `for` and `try` parse but are refused. `switch`, `if`, `set` and `then: exit/end` run. No loop cap. | Execution of `wait`, `for` with `while`, a top-level `timeout`, a wait that survives a restart of serve. | control flow (N3, loops), durable waits (N11) |
+| watch | `wait`, `for` with `while`, `try`, `switch`, `if`, `set` and `then: exit/end` run. A loop that hits its cap fails the run. | A top-level `timeout`, a wait that survives a restart of serve (a wait restarts in full today), a pause for a human at the cap. | control flow (N3, done), durable waits (N11) |
 | mark-ready | Nothing. The run result can be set with the workflow `output.as`, but there is no HTTP step. | An HTTP step. | HTTP step (N2); run input and step results (N4, done) |
 | run as a whole | Many concurrent runs per serve. No cancel, no event stream, no auth, loopback only. | Cell end-of-life, a stream for launchers, a cancel path, authentication beyond loopback. | event stream (N8), one run per cell (N9), cancel API and `session/cancel`, REST auth |
 
@@ -436,7 +451,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 |---|---|
 | N1 | Command step (`run: shell`) in a secret-free sandbox |
 | N2 | HTTP step (`call: http`) through a gateway route |
-| N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps (conditions done: `if`, `switch`, `then`, `set`; loops, `try` and `wait` open) |
+| N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps (done: `if`, `switch`, `then`, `set`, `for` with `while`, `try` with `retry`, `wait`, container data flow; see ADR-0028, Proposed) |
 | N4 | Run input and structured step results (done) |
 | N5 | Forge routes and per-step network profiles |
 | N6 | Spike: git smart HTTP through agentgateway with injected auth (done: spikes/git-route/) |

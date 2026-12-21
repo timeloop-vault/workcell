@@ -12,10 +12,14 @@ use thiserror::Error;
 
 use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
 use crate::executor::{
-    EmitFuture, EventSink, StepError, StepEvents, StepEventsError, StepExecutor, StepRequest,
+    EmitFuture, EventSink, StepError, StepErrorKind, StepEvents, StepEventsError, StepExecutor,
+    StepRequest,
 };
 use crate::expr::{self, Site};
-use crate::model::{AgentSession, FlowDirective, SwitchCase, Task, TaskKind, Workflow};
+use crate::model::{
+    AgentSession, Duration, DurationError, FlowDirective, ForTask, SwitchCase, Task, TaskKind,
+    TryTask, Workflow,
+};
 
 /// How a run ended. A `Waiting` variant for human approval comes in a later slice.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +66,24 @@ pub enum EngineError {
         path: String,
         /// The named target.
         target: String,
+    },
+
+    /// A `wait` duration that cannot be turned into a time span the engine can sleep for.
+    #[error("{path}: `wait` duration: {source}")]
+    BadWaitDuration {
+        /// Path of the `wait` task.
+        path: String,
+        /// Why the duration cannot be used.
+        source: DurationError,
+    },
+
+    /// A `catch.retry.delay` that cannot be turned into a time span the engine can sleep for.
+    #[error("{path}: `catch.retry.delay`: {source}")]
+    BadRetryDelay {
+        /// Path of the `try` task.
+        path: String,
+        /// Why the duration cannot be used.
+        source: DurationError,
     },
 
     /// A switch step recorded a case the workflow does not have.
@@ -138,7 +160,7 @@ pub trait Engine: Send + Sync {
 /// An in-process engine that runs tasks through a [`StepExecutor`].
 ///
 /// It walks the task tree at run time, one task at a time, and executes agent steps, `set` and
-/// `switch` tasks and nested `do` lists, with `if` and `then`. See
+/// `switch` and `wait` tasks and nested `do` lists (with their data flow), with `if` and `then`. See
 /// docs/adr/0027-conditional-control-flow.md. Every other construct is rejected with
 /// [`EngineError::NotExecutableYet`] before anything is written.
 ///
@@ -226,6 +248,7 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
             context: Value::Null,
             input: Value::Null,
             output: Value::Null,
+            loop_vars: Vec::new(),
         };
         // The raw input of the next task: the transformed output of the one before.
         let mut flowing = input.clone();
@@ -293,18 +316,104 @@ struct Frame<'a> {
     path: String,
     /// The index of the next task to visit.
     next: usize,
-    /// The `do` task that owns the list. Its `then` applies when the list is finished.
-    owner: Option<&'a Task>,
+    /// The container task that owns the list. Its `output.as`, `export.as` and `then` apply when
+    /// the list is finished, see [`LocalEngine::finish_container`].
+    owner: Option<Container<'a>>,
+    /// Set when the list is one pass of a `for` loop: what to do when the pass is over.
+    pass_of: Option<LoopState<'a>>,
+    /// Set when the list is an attempt of a `try` body, or its `catch.do` list.
+    try_of: Option<TryState<'a>>,
+}
+
+/// A `try` task while one of its lists runs: the guarded body (attempt `attempt`) or `catch.do`.
+/// A failure that reaches [`LocalEngine::settle`] unwinds the stack to the nearest body frame.
+struct TryState<'a> {
+    /// The `try` task, its path and its transformed input (the input of every attempt and of
+    /// `catch.do`).
+    container: Container<'a>,
+    spec: &'a TryTask,
+    /// The number of the running attempt, 0 for the first try.
+    attempt: u32,
+    /// True while the list on the frame is `catch.do`; a failure there is not caught by this try.
+    in_catch: bool,
+    /// The loop variables in scope when the try began, restored when an attempt is abandoned.
+    saved: Vec<(String, Value)>,
+}
+
+/// A failed step on its way out of the walk: caught by a `try`, or ending the run.
+struct Failure {
+    /// The path of the failed step.
+    path: String,
+    kind: StepErrorKind,
+    message: String,
+}
+
+/// A failure a `try` caught, as `error_caught` records it.
+#[derive(Clone)]
+pub(crate) struct CaughtFailure {
+    /// What the `try` did: run the body again, or run `catch.do`.
+    pub(crate) action: CatchAction,
+    /// The `$error` object.
+    pub(crate) error: Value,
+    /// The path of the `try` that caught it.
+    pub(crate) try_path: String,
+}
+
+/// What a `try` did with a caught failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatchAction {
+    Retry,
+    Catch,
+}
+
+impl CatchAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Retry => "retry",
+            Self::Catch => "catch",
+        }
+    }
+}
+
+/// A `for` loop between its passes. The walk keeps it on the frame of the running pass; when the
+/// pass is over, [`LocalEngine::advance_loop`] starts the next one or ends the loop.
+struct LoopState<'a> {
+    /// The `for` task, its path and its transformed input.
+    container: Container<'a>,
+    spec: &'a ForTask,
+    /// The items of `for.in`, read once at loop entry.
+    items: Vec<Value>,
+    /// The index of the next item, that is the number of the next pass.
+    next: usize,
+    /// The loop variables in scope before the loop began, restored when it ends.
+    saved: Vec<(String, Value)>,
+}
+
+/// A container task (`do`, or `for`) whose list the walk is inside.
+struct Container<'a> {
+    task: &'a Task,
+    /// The container's own step path.
+    path: String,
+    /// The container's transformed input (`input.from` applied): what its first inner task
+    /// receives, and `$input` when its `output.as` and `export.as` run.
+    input: Value,
 }
 
 /// What a visited task asks the walk to do next.
 enum Next<'a> {
     /// The task is done (or passed over): apply this flow directive.
     Directive(FlowDirective),
-    /// Enter the task list of a `do` task.
-    Descend(&'a [Task]),
-    /// The run failed; this is its outcome.
-    Failed(RunOutcome),
+    /// Enter the task list of a container. `input` is the container's transformed input, which is
+    /// already the raw input of the first inner task.
+    Descend { tasks: &'a [Task], input: Value },
+    /// Enter a `for` loop: start its first pass, or end it at once.
+    Loop(LoopState<'a>),
+    /// Enter a `try` task: run its body as attempt 0.
+    Try(TryState<'a>),
+    /// A step failed. The nearest enclosing `try` may catch it; without one the run fails.
+    Failed(Failure),
+    /// A failure that nothing may catch: loop cap reached. The run fails.
+    Fatal(Failure),
 }
 
 impl<X: StepExecutor> LocalEngine<X> {
@@ -320,18 +429,43 @@ impl<X: StepExecutor> LocalEngine<X> {
             path: ROOT_LIST.to_owned(),
             next: 0,
             owner: None,
+            pass_of: None,
+            try_of: None,
         }];
         while let Some(top) = stack.last_mut() {
             let index = top.next;
             let list = top.tasks;
             let Some(task) = list.get(index) else {
-                // The list is finished: the owning `do`'s own `then` applies now.
+                // The list is finished: the owning container's data flow and `then` apply now.
                 let Some(done) = stack.pop() else { break };
-                if let Some(owner) = done.owner {
+                if let Some(state) = done.pass_of {
+                    // A pass is over: the next pass starts, or the loop ends.
+                    let next = self.advance_loop(cx, &mut stack, state).await?;
+                    if let Some(outcome) = self.settle(cx, &mut stack, next).await? {
+                        return Ok(Some(outcome));
+                    }
+                } else if let Some(owner) = done.owner.or_else(|| {
+                    // A guarded list or `catch.do` ran out: the try is done, and the variables
+                    // `catch.do` saw (`$error`) are gone.
+                    done.try_of.map(|state| {
+                        cx.scope.loop_vars.clone_from(&state.saved);
+                        state.container
+                    })
+                }) {
+                    let directive = match self.finish_container(cx, &owner).await? {
+                        Ok(directive) => directive,
+                        Err(failure) => {
+                            if let Some(outcome) =
+                                self.settle(cx, &mut stack, Next::Failed(failure)).await?
+                            {
+                                return Ok(Some(outcome));
+                            }
+                            continue;
+                        }
+                    };
                     let at = stack
                         .last()
                         .map_or(0, |parent| parent.next.saturating_sub(1));
-                    let directive = owner.then.clone().unwrap_or(FlowDirective::Continue);
                     self.apply_directive(cx, &mut stack, &directive, at).await?;
                 }
                 continue;
@@ -339,20 +473,209 @@ impl<X: StepExecutor> LocalEngine<X> {
             let path = task_path(&top.path, index, task);
             top.next = index + 1;
             match self.visit(cx, task, &path).await? {
-                Next::Failed(outcome) => return Ok(Some(outcome)),
-                Next::Descend(inner) => stack.push(Frame {
-                    tasks: inner,
+                Next::Descend { tasks, input } => stack.push(Frame {
+                    tasks,
                     path: nested_list_path(&path),
                     next: 0,
-                    owner: Some(task),
+                    owner: Some(Container { task, path, input }),
+                    pass_of: None,
+                    try_of: None,
+                }),
+                Next::Try(state) => stack.push(Frame {
+                    tasks: &state.spec.tasks,
+                    path: try_attempt_path(&state.container.path, 0),
+                    next: 0,
+                    owner: None,
+                    pass_of: None,
+                    try_of: Some(state),
                 }),
                 Next::Directive(directive) => {
                     self.apply_directive(cx, &mut stack, &directive, index)
                         .await?;
                 }
+                other => {
+                    if let Some(outcome) = self.settle(cx, &mut stack, other).await? {
+                        return Ok(Some(outcome));
+                    }
+                }
             }
         }
         Ok(None)
+    }
+
+    /// Act on what a loop step answered: start a loop, apply a directive of the loop's own, or
+    /// give up. Returns the outcome when the run failed. This is where a failed step leaves the
+    /// walk: the nearest `try` catches it, see [`Self::catch`]; [`Next::Fatal`] is never caught.
+    async fn settle<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        stack: &mut Vec<Frame<'a>>,
+        next: Next<'a>,
+    ) -> Result<Option<RunOutcome>, EngineError> {
+        let mut next = next;
+        loop {
+            match next {
+                Next::Fatal(failure) => return Ok(Some(self.end_run(cx, failure).await?)),
+                Next::Failed(failure) => return self.catch(cx, stack, failure).await,
+                Next::Loop(state) => next = self.advance_loop(cx, stack, state).await?,
+                Next::Directive(directive) => {
+                    // The loop task sits just before the next task of the list on top.
+                    let at = stack
+                        .last()
+                        .map_or(0, |parent| parent.next.saturating_sub(1));
+                    self.apply_directive(cx, stack, &directive, at).await?;
+                    return Ok(None);
+                }
+                Next::Descend { .. } | Next::Try(_) => {
+                    return Err(EngineError::NotExecutableYet {
+                        path: "/".to_owned(),
+                        construct: "a container that is not a loop".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// A step failed. The nearest `try` that is running its guarded list catches it (a failure in
+    /// `catch.do` goes to an outer `try`): the stack is unwound to that list, the loop variables
+    /// are restored to what they were at `try` entry, and then the guarded list runs again as the
+    /// next attempt, or `catch.do` runs with `$error` bound. `$context` is left as it is. Without
+    /// such a `try`, or when it has neither a retry left nor a `catch.do`, the run fails.
+    /// Returns the outcome when the run failed.
+    async fn catch(
+        &self,
+        cx: &mut RunCtx<'_>,
+        stack: &mut Vec<Frame<'_>>,
+        failure: Failure,
+    ) -> Result<Option<RunOutcome>, EngineError> {
+        // A replayed failure goes to the `try` that recorded it, on its own path.
+        let recorded = cx.state.caught.get(&failure.path).cloned();
+        let recorded_at = recorded.as_ref().and_then(|recorded| {
+            stack.iter().rposition(|frame| {
+                open_try(frame).is_some_and(|s| s.container.path == recorded.try_path)
+            })
+        });
+        let chosen = match (recorded_at, &recorded) {
+            (Some(at), Some(recorded)) => Some((at, recorded.action)),
+            _ => nearest_catching_try(stack),
+        };
+        let Some((at, action)) = chosen else {
+            return Ok(Some(self.end_run(cx, failure).await?));
+        };
+        let Some(state) = stack[at].try_of.as_ref() else {
+            return Ok(Some(self.end_run(cx, failure).await?));
+        };
+        let recorded = recorded.filter(|_| recorded_at.is_some());
+        let try_path = state.container.path.clone();
+        let attempt = state.attempt;
+        let error = match recorded {
+            // A replayed failure: the log has the record already.
+            Some(recorded) => recorded.error,
+            None => {
+                self.record_caught(cx, &try_path, attempt, &failure, action)
+                    .await?
+            }
+        };
+
+        // Unwind: the frames above the guarded list go, and the guarded list itself.
+        stack.truncate(at + 1);
+        let Some(Frame {
+            try_of: Some(mut state),
+            ..
+        }) = stack.pop()
+        else {
+            return Ok(Some(self.end_run(cx, failure).await?));
+        };
+        cx.scope.loop_vars.clone_from(&state.saved);
+        cx.flowing.clone_from(&state.container.input);
+        let spec = state.spec;
+        match action {
+            CatchAction::Retry => {
+                if let Some(delay) = spec.catch.retry.as_ref().and_then(|r| r.delay.as_ref()) {
+                    let next_list = format!("{}/", try_attempt_path(&try_path, attempt + 1));
+                    let begun = cx
+                        .state
+                        .steps
+                        .iter()
+                        .any(|s| s.path.starts_with(&next_list));
+                    if !begun {
+                        let sleep = std::time::Duration::try_from(delay).map_err(|source| {
+                            EngineError::BadRetryDelay {
+                                path: try_path.clone(),
+                                source,
+                            }
+                        })?;
+                        tokio::time::sleep(sleep).await;
+                    }
+                }
+                state.attempt += 1;
+                stack.push(Frame {
+                    tasks: &spec.tasks,
+                    path: try_attempt_path(&try_path, state.attempt),
+                    next: 0,
+                    owner: None,
+                    pass_of: None,
+                    try_of: Some(state),
+                });
+            }
+            CatchAction::Catch => {
+                let Some(tasks) = spec.catch.tasks.as_deref() else {
+                    return Ok(Some(self.end_run(cx, failure).await?));
+                };
+                state.in_catch = true;
+                cx.scope.bind_loop("error", error);
+                stack.push(Frame {
+                    tasks,
+                    path: catch_list_path(&try_path),
+                    next: 0,
+                    owner: None,
+                    pass_of: None,
+                    try_of: Some(state),
+                });
+            }
+        }
+        Ok(None)
+    }
+
+    /// Write `error_caught` on the `try` path for a failure caught in attempt `attempt`, remember
+    /// it, and return the `$error` object.
+    async fn record_caught(
+        &self,
+        cx: &mut RunCtx<'_>,
+        try_path: &str,
+        attempt: u32,
+        failure: &Failure,
+        action: CatchAction,
+    ) -> Result<Value, EngineError> {
+        let error = error_object(failure);
+        let payload = json!({
+            "step_path": failure.path,
+            "error": error,
+            "action": action.as_str(),
+        });
+        self.append(step_event(
+            cx.run_id,
+            try_path,
+            attempt,
+            EventKind::ErrorCaught,
+            payload,
+        ))
+        .await?;
+        cx.state.caught.insert(
+            failure.path.clone(),
+            CaughtFailure {
+                action,
+                error: error.clone(),
+                try_path: try_path.to_owned(),
+            },
+        );
+        Ok(error)
+    }
+
+    /// Log the failed run for `failure` and report the outcome.
+    async fn end_run(&self, cx: &RunCtx<'_>, failure: Failure) -> Result<RunOutcome, EngineError> {
+        self.fail_run(cx.run_id, Some(&failure.path), failure.message)
+            .await
     }
 
     /// Apply the flow directive of the task at `index` in the list on top of the stack. The walk
@@ -462,11 +785,31 @@ impl<X: StepExecutor> LocalEngine<X> {
         if let Some(next) = self.check_condition(cx, task, path).await? {
             return Ok(next);
         }
+        let leaf = matches!(
+            task.kind,
+            TaskKind::AgentSession(_) | TaskKind::Set(_) | TaskKind::Switch(_) | TaskKind::Wait(_)
+        );
+        if leaf
+            && !cx.state.completed.contains_key(path)
+            && let Some(caught) = cx.state.caught.get(path)
+        {
+            // A `try` caught this step's failure in an earlier call. Raise it again; the step
+            // does not run a second time.
+            let message = caught.error["detail"].as_str().unwrap_or_default();
+            return Ok(Next::Failed(Failure {
+                path: path.to_owned(),
+                kind: StepErrorKind::Failed,
+                message: message.to_owned(),
+            }));
+        }
         match &task.kind {
             TaskKind::AgentSession(call) => self.agent_step(cx, task, path, call).await,
             TaskKind::Set(value) => self.set_step(cx, task, path, value).await,
             TaskKind::Switch(cases) => self.switch_step(cx, task, path, cases).await,
-            TaskKind::Do(inner) => Ok(Next::Descend(inner)),
+            TaskKind::Do(inner) => self.enter_container(cx, task, path, inner).await,
+            TaskKind::For(spec) => self.enter_loop(cx, task, path, spec).await,
+            TaskKind::Wait(duration) => self.wait_step(cx, task, path, duration).await,
+            TaskKind::Try(spec) => self.enter_try(cx, task, path, spec).await,
             // `validate` rejected every other kind before the run started.
             _ => Err(EngineError::NotExecutableYet {
                 path: path.to_owned(),
@@ -499,18 +842,18 @@ impl<X: StepExecutor> LocalEngine<X> {
                 // The task never ran, but a broken `if` is listed as a failed step.
                 let message = format!("{path}: `if` {error}");
                 let attempt = next_attempt(cx, path);
-                self.append(step_event(
-                    cx.run_id,
-                    path,
-                    attempt,
-                    EventKind::StepStarted,
-                    json!({ "if": condition }),
-                ))
-                .await?;
-                let failure = StepError::failed(message);
-                Ok(Some(
-                    self.abort_step(cx.run_id, path, attempt, failure).await?,
-                ))
+                if !cx.state.caught.contains_key(path) {
+                    self.append(step_event(
+                        cx.run_id,
+                        path,
+                        attempt,
+                        EventKind::StepStarted,
+                        json!({ "if": condition }),
+                    ))
+                    .await?;
+                }
+                let failure = StepError::expression(message);
+                Ok(Some(self.abort_step(cx, path, attempt, failure).await?))
             }
         }
     }
@@ -543,7 +886,7 @@ impl<X: StepExecutor> LocalEngine<X> {
         let output = if let Some(output) = replayed {
             if let Err(message) = prepared {
                 let message = format!("{path}: {message}");
-                return self.abort_run(cx.run_id, path, message).await;
+                return Ok(abort_run(path, message));
             }
             output
         } else {
@@ -566,7 +909,7 @@ impl<X: StepExecutor> LocalEngine<X> {
             .await?;
             if let Err(message) = prepared {
                 return self
-                    .abort_step(cx.run_id, path, attempt, StepError::failed(message))
+                    .abort_step(cx, path, attempt, StepError::expression(message))
                     .await;
             }
             let request = StepRequest {
@@ -587,14 +930,321 @@ impl<X: StepExecutor> LocalEngine<X> {
             };
             let done = match self.executor.execute(request).await {
                 Ok(done) => done,
-                Err(failure) => return self.abort_step(cx.run_id, path, attempt, failure).await,
+                Err(failure) => return self.abort_step(cx, path, attempt, failure).await,
             };
             if let Some(failed) = self.store_result(cx, path, attempt, &done.output).await? {
                 return Ok(failed);
             }
             done.output
         };
-        self.flow_after(cx, task, path, &output).await
+        Ok(flow_after(cx, task, path, &output))
+    }
+
+    /// Enter a container task: apply its `input.from` to the raw input. The result is the raw
+    /// input of its first inner task and its own `$input`. Nothing is recorded on success; a
+    /// broken expression fails a step on the container's path, as a broken `if` does.
+    async fn enter_container<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &'a Task,
+        path: &str,
+        tasks: &'a [Task],
+    ) -> Result<Next<'a>, EngineError> {
+        match task_input(cx, task) {
+            Ok(input) => {
+                cx.flowing.clone_from(&input);
+                Ok(Next::Descend { tasks, input })
+            }
+            Err(message) => Ok(Next::Failed(
+                self.fail_container(cx, path, "input.from", &message)
+                    .await?,
+            )),
+        }
+    }
+
+    /// Finish a container whose task list is done (it ran out, or `then: exit` left it): its
+    /// `output.as` shapes the output of the last inner task that ran, or its own input when none
+    /// ran, its `export.as` updates `$context`, and then its own `then` is the answer. Nothing is
+    /// recorded on success. `Err` is the failure of a broken expression.
+    async fn finish_container(
+        &self,
+        cx: &mut RunCtx<'_>,
+        container: &Container<'_>,
+    ) -> Result<Result<FlowDirective, Failure>, EngineError> {
+        cx.scope.task = json!({ "name": container.task.name, "reference": container.path });
+        cx.scope.input.clone_from(&container.input);
+        // The data that flows out of the list: the last inner output, or the container's input
+        // when nothing ran, because the walk set `flowing` to that input on entry.
+        let raw_output = cx.flowing.clone();
+        match apply_flow(cx, container.task, &raw_output) {
+            Ok(directive) => Ok(Ok(directive)),
+            Err(message) => Ok(Err(self
+                .fail_container(cx, &container.path, "output.as or export.as", &message)
+                .await?)),
+        }
+    }
+
+    /// Fail a container on its own path: a started step and a failed one.
+    async fn fail_container(
+        &self,
+        cx: &mut RunCtx<'_>,
+        path: &str,
+        what: &str,
+        message: &str,
+    ) -> Result<Failure, EngineError> {
+        let failure = StepError::expression(format!("{path}: {message}"));
+        self.fail_with(cx, path, json!({ "do": what }), failure)
+            .await
+    }
+
+    /// Fail a container on its own path with the given started payload and failure. A failure a
+    /// `try` caught in an earlier call has its events in the log already and writes none.
+    async fn fail_with(
+        &self,
+        cx: &mut RunCtx<'_>,
+        path: &str,
+        started: Value,
+        failure: StepError,
+    ) -> Result<Failure, EngineError> {
+        let attempt = next_attempt(cx, path);
+        if !cx.state.caught.contains_key(path) {
+            self.append(step_event(
+                cx.run_id,
+                path,
+                attempt,
+                EventKind::StepStarted,
+                started,
+            ))
+            .await?;
+        }
+        self.fail_step(cx, path, attempt, failure).await
+    }
+
+    /// Enter a `try` task: apply its `input.from`, which is the input of every attempt and of
+    /// `catch.do`, and hand the guarded list to the walk as attempt 0. Nothing is recorded on
+    /// success; a broken `input.from` fails a step on the `try`'s path.
+    async fn enter_try<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &'a Task,
+        path: &str,
+        spec: &'a TryTask,
+    ) -> Result<Next<'a>, EngineError> {
+        match task_input(cx, task) {
+            Ok(input) => {
+                cx.flowing.clone_from(&input);
+                Ok(Next::Try(TryState {
+                    container: Container {
+                        task,
+                        path: path.to_owned(),
+                        input,
+                    },
+                    spec,
+                    attempt: 0,
+                    in_catch: false,
+                    saved: cx.scope.loop_vars.clone(),
+                }))
+            }
+            Err(message) => Ok(Next::Failed(
+                self.fail_container(cx, path, "input.from", &message)
+                    .await?,
+            )),
+        }
+    }
+
+    /// Enter a `for` task: apply its `input.from`, read `for.in` once, and hand the loop to the
+    /// walk. Nothing is recorded on success; a broken `input.from` or `for.in` (or one that is not
+    /// an array) fails a step on the loop's path.
+    async fn enter_loop<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &'a Task,
+        path: &str,
+        spec: &'a ForTask,
+    ) -> Result<Next<'a>, EngineError> {
+        let input = match task_input(cx, task) {
+            Ok(input) => input,
+            Err(message) => {
+                return Ok(Next::Failed(
+                    self.fail_container(cx, path, "input.from", &message)
+                        .await?,
+                ));
+            }
+        };
+        cx.flowing.clone_from(&input);
+        let items = {
+            let vars = cx.scope.vars(Site::TaskInput);
+            expr::evaluate_whole(&spec.in_, &cx.flowing, &vars)
+        };
+        let items = match items {
+            Ok(Value::Array(items)) => items,
+            Ok(_) => {
+                return self
+                    .fail_loop(cx, path, spec, "`for.in` must yield an array")
+                    .await;
+            }
+            Err(error) => {
+                let message = format!("expression in `for.in`: {error}");
+                return self.fail_loop(cx, path, spec, &message).await;
+            }
+        };
+        Ok(Next::Loop(LoopState {
+            container: Container {
+                task,
+                path: path.to_owned(),
+                input,
+            },
+            spec,
+            items,
+            next: 0,
+            saved: cx.scope.loop_vars.clone(),
+        }))
+    }
+
+    /// Start the next pass of a loop, or end the loop. `state.next` is the number of the next pass
+    /// and the index of its item. Before every pass, and once more when the items ran out, the
+    /// loop's `while` is evaluated with the loop variables bound to that item (or the last one).
+    async fn advance_loop<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        stack: &mut Vec<Frame<'a>>,
+        mut state: LoopState<'a>,
+    ) -> Result<Next<'a>, EngineError> {
+        let at = state.next;
+        let ran_out = at >= state.items.len();
+        // The last pass's item stays bound for the final `while` check.
+        let bound = if ran_out { at.checked_sub(1) } else { Some(at) };
+        if let Some(bound) = bound {
+            cx.scope.loop_vars.clone_from(&state.saved);
+            cx.scope
+                .bind_loop(&state.spec.each, state.items[bound].clone());
+            cx.scope.bind_loop(state.spec.at_name(), Value::from(bound));
+        }
+        let path = state.container.path.clone();
+        cx.scope.task = json!({ "name": state.container.task.name, "reference": path });
+        let truthy = match &state.spec.while_ {
+            // Without `while` the pass runs, and the end of the items ends the loop.
+            None => !ran_out,
+            // An empty list never reaches the check: nothing is bound and nothing ran.
+            Some(_) if bound.is_none() => false,
+            Some(condition) => {
+                let vars = cx.scope.vars(Site::LoopWhile);
+                match expr::evaluate_condition(condition, &cx.flowing, &vars) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let message = format!("{path}: `while` {error}");
+                        return self.fail_loop(cx, &path, state.spec, &message).await;
+                    }
+                }
+            }
+        };
+        if truthy && ran_out {
+            // The list ran out while `while` still holds: the loop cap.
+            let message =
+                format!("loop cap reached: {path} ran {at} passes and `while` is still true");
+            let failure = StepError::loop_cap_reached(message);
+            let started = json!({ "for": for_payload(state.spec) });
+            let outcome = self.fail_with(cx, &path, started, failure).await?;
+            return Ok(Next::Fatal(outcome));
+        }
+        if truthy {
+            state.next = at + 1;
+            let list = Frame {
+                tasks: &state.spec.tasks,
+                path: for_pass_path(&path, at),
+                next: 0,
+                owner: None,
+                pass_of: Some(state),
+                try_of: None,
+            };
+            stack.push(list);
+            return Ok(Next::Directive(FlowDirective::Continue));
+        }
+        // The loop ends normally: its variables are gone, and its own data flow applies.
+        cx.scope.loop_vars = state.saved;
+        match self.finish_container(cx, &state.container).await? {
+            Ok(directive) => Ok(Next::Directive(directive)),
+            Err(outcome) => Ok(Next::Failed(outcome)),
+        }
+    }
+
+    /// Fail a `for` task on its own path (a broken `in` or `while`), leaving no loop variables.
+    async fn fail_loop<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        path: &str,
+        spec: &ForTask,
+        message: &str,
+    ) -> Result<Next<'a>, EngineError> {
+        let failure = StepError::expression(if message.starts_with(path) {
+            message.to_owned()
+        } else {
+            format!("{path}: {message}")
+        });
+        let started = json!({ "for": for_payload(spec) });
+        Ok(Next::Failed(
+            self.fail_with(cx, path, started, failure).await?,
+        ))
+    }
+
+    /// Run (or replay) a `wait` task. It sleeps for its duration and passes its input through.
+    /// A completed wait is replayed without sleeping; an unfinished one starts over.
+    async fn wait_step<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &'a Task,
+        path: &str,
+        duration: &Duration,
+    ) -> Result<Next<'a>, EngineError> {
+        let replayed = cx.state.completed.get(path).cloned();
+        let attempt = if replayed.is_some() {
+            0
+        } else {
+            next_attempt(cx, path)
+        };
+        let transformed = task_input(cx, task);
+
+        let output = if let Some(output) = replayed {
+            match transformed {
+                Ok(input) => cx.scope.input = input,
+                Err(message) => {
+                    let message = format!("{path}: {message}");
+                    return Ok(abort_run(path, message));
+                }
+            }
+            output
+        } else {
+            // `validate` converted this duration before the run started.
+            let sleep = std::time::Duration::try_from(duration).map_err(|source| {
+                EngineError::BadWaitDuration {
+                    path: path.to_owned(),
+                    source,
+                }
+            })?;
+            self.append(step_event(
+                cx.run_id,
+                path,
+                attempt,
+                EventKind::StepStarted,
+                json!({ "wait": duration_as_written(duration) }),
+            ))
+            .await?;
+            let input = match transformed {
+                Ok(input) => input,
+                Err(message) => {
+                    return self
+                        .abort_step(cx, path, attempt, StepError::expression(message))
+                        .await;
+                }
+            };
+            cx.scope.input.clone_from(&input);
+            tokio::time::sleep(sleep).await;
+            if let Some(failed) = self.store_result(cx, path, attempt, &input).await? {
+                return Ok(failed);
+            }
+            input
+        };
+        Ok(flow_after(cx, task, path, &output))
     }
 
     /// Run (or replay) a `set` task. Its evaluated value is its raw output.
@@ -618,7 +1268,7 @@ impl<X: StepExecutor> LocalEngine<X> {
                 Ok(input) => cx.scope.input = input,
                 Err(message) => {
                     let message = format!("{path}: {message}");
-                    return self.abort_run(cx.run_id, path, message).await;
+                    return Ok(abort_run(path, message));
                 }
             }
             output
@@ -645,7 +1295,7 @@ impl<X: StepExecutor> LocalEngine<X> {
                 Ok(output) => output,
                 Err(message) => {
                     return self
-                        .abort_step(cx.run_id, path, attempt, StepError::failed(message))
+                        .abort_step(cx, path, attempt, StepError::expression(message))
                         .await;
                 }
             };
@@ -654,7 +1304,7 @@ impl<X: StepExecutor> LocalEngine<X> {
             }
             output
         };
-        self.flow_after(cx, task, path, &output).await
+        Ok(flow_after(cx, task, path, &output))
     }
 
     /// Run (or replay) a `switch` task. It records its decision and changes no data.
@@ -683,7 +1333,7 @@ impl<X: StepExecutor> LocalEngine<X> {
             Ok(chosen) => chosen,
             Err(message) => {
                 return self
-                    .abort_step(cx.run_id, path, attempt, StepError::failed(message))
+                    .abort_step(cx, path, attempt, StepError::expression(message))
                     .await;
             }
         };
@@ -716,9 +1366,7 @@ impl<X: StepExecutor> LocalEngine<X> {
                 "the step result is {size} bytes, over the limit of {MAX_STEP_RESULT_BYTES} bytes"
             );
             let failure = StepError::failed(message);
-            return Ok(Some(
-                self.abort_step(cx.run_id, path, attempt, failure).await?,
-            ));
+            return Ok(Some(self.abort_step(cx, path, attempt, failure).await?));
         }
         self.append(step_event(
             cx.run_id,
@@ -732,76 +1380,44 @@ impl<X: StepExecutor> LocalEngine<X> {
         Ok(None)
     }
 
-    /// After a step: `output.as`, then `export.as`, then the task's own `then`.
-    async fn flow_after<'a>(
-        &self,
-        cx: &mut RunCtx<'_>,
-        task: &Task,
-        path: &str,
-        output: &Value,
-    ) -> Result<Next<'a>, EngineError> {
-        match cx
-            .scope
-            .output_flow(task.output_as.as_ref(), task.export_as.as_ref(), output)
-        {
-            Ok((next, context)) => {
-                cx.flowing = next;
-                if let Some(context) = context {
-                    cx.scope.context = context;
-                }
-                let directive = task.then.clone().unwrap_or(FlowDirective::Continue);
-                Ok(Next::Directive(directive))
-            }
-            Err(message) => {
-                let message = format!("{path}: {message}");
-                self.abort_run(cx.run_id, path, message).await
-            }
-        }
-    }
-
     /// [`Self::fail_step`] as the walk's answer.
     async fn abort_step<'a>(
         &self,
-        run_id: &str,
+        cx: &RunCtx<'_>,
         path: &str,
         attempt: u32,
         failure: StepError,
     ) -> Result<Next<'a>, EngineError> {
         Ok(Next::Failed(
-            self.fail_step(run_id, path, attempt, failure).await?,
+            self.fail_step(cx, path, attempt, failure).await?,
         ))
     }
 
-    /// [`Self::fail_run`] at a step, as the walk's answer.
-    async fn abort_run<'a>(
-        &self,
-        run_id: &str,
-        path: &str,
-        message: String,
-    ) -> Result<Next<'a>, EngineError> {
-        Ok(Next::Failed(
-            self.fail_run(run_id, Some(path), message).await?,
-        ))
-    }
-
-    /// Log a failed step and the failed run, and report the outcome.
+    /// Log a failed step. The run is not failed yet: a `try` may catch the failure, see
+    /// [`Self::catch`]. A failure a `try` caught in an earlier call is in the log already.
     async fn fail_step(
         &self,
-        run_id: &str,
+        cx: &RunCtx<'_>,
         path: &str,
         attempt: u32,
         failure: StepError,
-    ) -> Result<RunOutcome, EngineError> {
+    ) -> Result<Failure, EngineError> {
         let StepError { kind, message } = failure;
-        self.append(step_event(
-            run_id,
-            path,
-            attempt,
-            EventKind::StepFailed,
-            json!({ "kind": kind, "message": message }),
-        ))
-        .await?;
-        self.fail_run(run_id, Some(path), message).await
+        if !cx.state.caught.contains_key(path) {
+            self.append(step_event(
+                cx.run_id,
+                path,
+                attempt,
+                EventKind::StepFailed,
+                json!({ "kind": kind, "message": message }),
+            ))
+            .await?;
+        }
+        Ok(Failure {
+            path: path.to_owned(),
+            kind,
+            message,
+        })
     }
 
     /// Log a failed run. `path` is the step that caused it, if a step did; otherwise the failure is
@@ -834,6 +1450,93 @@ fn task_path(list_path: &str, index: usize, task: &Task) -> String {
     format!("{list_path}/{index}/{}", task.name)
 }
 
+/// After a step: `output.as`, then `export.as`, then the task's own `then`.
+fn flow_after<'a>(cx: &mut RunCtx<'_>, task: &Task, path: &str, output: &Value) -> Next<'a> {
+    match apply_flow(cx, task, output) {
+        Ok(directive) => Next::Directive(directive),
+        Err(message) => abort_run(path, format!("{path}: {message}")),
+    }
+}
+
+/// A failure at a step that has no failed step event: its output was recorded and a later
+/// `output.as` or `export.as` broke. The walk's answer; the run is not failed yet, because a
+/// `try` may catch it.
+fn abort_run<'a>(path: &str, message: String) -> Next<'a> {
+    Next::Failed(Failure {
+        path: path.to_owned(),
+        kind: StepErrorKind::Expression,
+        message,
+    })
+}
+
+/// The list path of attempt `attempt` (0-based) of the guarded list of the `try` task at `path`.
+fn try_attempt_path(path: &str, attempt: u32) -> String {
+    format!("{path}/try/{attempt}/do")
+}
+
+/// The `try` a frame runs the guarded list of, unless it runs `catch.do`: a failure in `catch.do`
+/// is not caught by the same `try`.
+fn open_try<'f, 'a>(frame: &'f Frame<'a>) -> Option<&'f TryState<'a>> {
+    frame.try_of.as_ref().filter(|state| !state.in_catch)
+}
+
+/// The nearest `try` with a retry left or a `catch.do`, with what it does. A `try` with neither
+/// does not catch, and the failure passes to the next `try` further out.
+fn nearest_catching_try(stack: &[Frame<'_>]) -> Option<(usize, CatchAction)> {
+    stack.iter().enumerate().rev().find_map(|(at, frame)| {
+        let state = open_try(frame)?;
+        let catch = &state.spec.catch;
+        let retries_left = catch
+            .retry
+            .as_ref()
+            .is_some_and(|retry| u64::from(state.attempt) < retry.attempts);
+        if retries_left {
+            Some((at, CatchAction::Retry))
+        } else if catch.tasks.is_some() {
+            Some((at, CatchAction::Catch))
+        } else {
+            None
+        }
+    })
+}
+
+/// The list path of the `catch.do` tasks of the `try` task at `path`.
+fn catch_list_path(path: &str) -> String {
+    format!("{path}/catch/do")
+}
+
+/// The `$error` object of a failure: a Serverless Workflow error with a standard type URI where the
+/// engine can tell the failure apart, and the failed step as the instance.
+fn error_object(failure: &Failure) -> Value {
+    let (kind, title) = match failure.kind {
+        StepErrorKind::PermissionDenied => ("authorization", "Authorization Error"),
+        StepErrorKind::Expression => ("expression", "Expression Error"),
+        StepErrorKind::Failed | StepErrorKind::Cancelled | StepErrorKind::LoopCapReached => {
+            ("runtime", "Runtime Error")
+        }
+    };
+    json!({
+        "type": format!("https://serverlessworkflow.io/spec/1.0.0/errors/{kind}"),
+        "title": title,
+        "detail": failure.message,
+        "instance": failure.path,
+    })
+}
+
+/// The list path of pass `pass` (0-based) of the `for` task at `path`.
+fn for_pass_path(path: &str, pass: usize) -> String {
+    format!("{path}/for/{pass}/do")
+}
+
+/// What a `for` step records when it starts: its `for` mapping and its `while`, as written.
+fn for_payload(spec: &ForTask) -> Value {
+    let mut payload = json!({ "each": spec.each, "in": spec.in_, "at": spec.at_name() });
+    if let (Some(text), Some(map)) = (&spec.while_, payload.as_object_mut()) {
+        map.insert("while".to_owned(), Value::String(text.clone()));
+    }
+    payload
+}
+
 /// The list path of the tasks inside the `do` task at `path`.
 fn nested_list_path(path: &str) -> String {
     format!("{path}/do")
@@ -844,6 +1547,44 @@ fn next_attempt(cx: &mut RunCtx<'_>, path: &str) -> u32 {
     let attempt = cx.state.attempts.get(path).copied().unwrap_or(0) + 1;
     cx.state.attempts.insert(path.to_owned(), attempt);
     attempt
+}
+
+/// A `wait` duration as the workflow wrote it: the ISO 8601 text, or an object of the set parts.
+fn duration_as_written(duration: &Duration) -> Value {
+    match duration {
+        Duration::Iso8601(text) => Value::String(text.clone()),
+        Duration::Parts(parts) => {
+            let named = [
+                ("days", parts.days),
+                ("hours", parts.hours),
+                ("minutes", parts.minutes),
+                ("seconds", parts.seconds),
+                ("milliseconds", parts.milliseconds),
+            ];
+            let set = named
+                .into_iter()
+                .filter_map(|(name, count)| count.map(|count| (name.to_owned(), json!(count))));
+            Value::Object(set.collect())
+        }
+    }
+}
+
+/// Apply the task's `output.as` and `export.as` to its raw output: the transformed output becomes
+/// the raw input of the next task, `$context` is replaced when the task exports, and the answer is
+/// the task's own `then`. Used by leaf tasks and by finished containers alike.
+fn apply_flow(
+    cx: &mut RunCtx<'_>,
+    task: &Task,
+    raw_output: &Value,
+) -> Result<FlowDirective, String> {
+    let (next, context) =
+        cx.scope
+            .output_flow(task.output_as.as_ref(), task.export_as.as_ref(), raw_output)?;
+    cx.flowing = next;
+    if let Some(context) = context {
+        cx.scope.context = context;
+    }
+    Ok(task.then.clone().unwrap_or(FlowDirective::Continue))
 }
 
 /// The task's input: `input.from` over the raw input.
@@ -924,11 +1665,15 @@ struct Scope {
     input: Value,
     /// `$output`: the current task's transformed output.
     output: Value,
+    /// The loop variables in scope, each name with its leading `$`. An inner loop's variable of
+    /// the same name replaces the outer one until the inner loop ends.
+    loop_vars: Vec<(String, Value)>,
 }
 
 impl Scope {
     /// The variables that exist at `site`, with their values.
-    fn vars(&self, site: Site) -> Vec<(&'static str, Value)> {
+    fn vars(&self, site: Site) -> Vec<(&str, Value)> {
+        let loops = self.loop_vars.iter().map(|(n, v)| (n.as_str(), v.clone()));
         site.vars()
             .iter()
             .map(|name| {
@@ -942,7 +1687,15 @@ impl Scope {
                 };
                 (*name, value.clone())
             })
+            .chain(loops)
             .collect()
+    }
+
+    /// Bind a loop variable, hiding an outer one of the same name.
+    fn bind_loop(&mut self, name: &str, value: Value) {
+        let name = format!("${name}");
+        self.loop_vars.retain(|(known, _)| *known != name);
+        self.loop_vars.push((name, value));
     }
 
     /// Apply a step's `output.as` and `export.as` to its raw output. Returns the transformed
@@ -1047,6 +1800,9 @@ pub(crate) struct RunState {
     pub(crate) skipped: BTreeMap<String, SkipReason>,
     /// Number of `step_started` events per step path.
     pub(crate) attempts: BTreeMap<String, u32>,
+    /// The failures a `try` caught, by the path of the failed step. A rerun raises them again
+    /// instead of running the step.
+    pub(crate) caught: BTreeMap<String, CaughtFailure>,
     /// The workflow name stored in `run_started`, when there is one.
     pub(crate) workflow_name: Option<String>,
     /// When `run_started` was logged.
@@ -1154,6 +1910,37 @@ fn skip_reason_of(event: &Event) -> Result<SkipReason, EngineError> {
         })
 }
 
+/// The failed step path and the record of an `error_caught` event.
+fn caught_failure(event: &Event) -> Result<(String, CaughtFailure), EngineError> {
+    let corrupt = |field| EngineError::CorruptLog {
+        seq: event.seq,
+        kind: event.kind,
+        field,
+    };
+    let failed = field(event, "step_path")?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| corrupt("step_path"))?;
+    let action = match field(event, "action")?.as_str() {
+        Some("retry") => CatchAction::Retry,
+        Some("catch") => CatchAction::Catch,
+        _ => return Err(corrupt("action")),
+    };
+    let error = field(event, "error")?;
+    let try_path = event
+        .step_path
+        .clone()
+        .ok_or_else(|| corrupt("step_path"))?;
+    Ok((
+        failed,
+        CaughtFailure {
+            action,
+            error,
+            try_path,
+        },
+    ))
+}
+
 pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
     let mut state = RunState::default();
     for event in events {
@@ -1243,6 +2030,11 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                     }
                 }
             }
+            EventKind::ErrorCaught => {
+                // Keyed on the `try` path, which has no step of its own, so it adds no step.
+                let (failed, caught) = caught_failure(event)?;
+                state.caught.insert(failed, caught);
+            }
             // ACP activity is audit data; it does not change run or step state.
             EventKind::SessionStarted
             | EventKind::PromptSent
@@ -1255,7 +2047,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
 }
 
 /// Reject, anywhere in the tree, what this slice cannot execute: unsupported constructs, data flow
-/// on containers and switches, and a `then` that does not jump forward.
+/// on switches, a `wait` duration that cannot be slept, and a `then` that does not jump forward.
 fn validate(tasks: &[Task], list_path: &str) -> Result<(), EngineError> {
     for (index, task) in tasks.iter().enumerate() {
         let path = task_path(list_path, index, task);
@@ -1268,21 +2060,30 @@ fn validate(tasks: &[Task], list_path: &str) -> Result<(), EngineError> {
         }
         let has_data_flow =
             task.input_from.is_some() || task.output_as.is_some() || task.export_as.is_some();
-        let flow_refused = || {
-            unsupported("`input`, `output` or `export` on a container or switch task".to_owned())
-        };
         let construct = match &task.kind {
             TaskKind::AgentSession(_) | TaskKind::Set(_) => continue,
             TaskKind::Do(inner) => {
-                if has_data_flow {
-                    return Err(flow_refused());
-                }
                 validate(inner, &nested_list_path(&path))?;
+                continue;
+            }
+            TaskKind::For(spec) => {
+                validate(&spec.tasks, &for_pass_path(&path, 0))?;
+                continue;
+            }
+            TaskKind::Wait(duration) => {
+                std::time::Duration::try_from(duration).map_err(|source| {
+                    EngineError::BadWaitDuration {
+                        path: path.clone(),
+                        source,
+                    }
+                })?;
                 continue;
             }
             TaskKind::Switch(cases) => {
                 if has_data_flow {
-                    return Err(flow_refused());
+                    return Err(unsupported(
+                        "`input`, `output` or `export` on a switch task".to_owned(),
+                    ));
                 }
                 for case in cases {
                     if let FlowDirective::Task(target) = &case.then {
@@ -1291,11 +2092,23 @@ fn validate(tasks: &[Task], list_path: &str) -> Result<(), EngineError> {
                 }
                 continue;
             }
+            TaskKind::Try(spec) => {
+                validate(&spec.tasks, &try_attempt_path(&path, 0))?;
+                if let Some(tasks) = &spec.catch.tasks {
+                    validate(tasks, &catch_list_path(&path))?;
+                }
+                if let Some(delay) = spec.catch.retry.as_ref().and_then(|r| r.delay.as_ref()) {
+                    std::time::Duration::try_from(delay).map_err(|source| {
+                        EngineError::BadRetryDelay {
+                            path: path.clone(),
+                            source,
+                        }
+                    })?;
+                }
+                continue;
+            }
             TaskKind::Fork(_) => "fork",
-            TaskKind::For(_) => "for",
             TaskKind::Listen(_) => "listen",
-            TaskKind::Wait(_) => "wait",
-            TaskKind::Try(_) => "try",
         };
         return Err(unsupported(format!("`{construct}`")));
     }
@@ -1512,7 +2325,11 @@ mod tests {
 
     #[tokio::test]
     async fn unexecutable_construct_is_rejected_without_writing() {
-        let yaml = format!("{HEAD}{}  - w:\n      wait: PT1S\n", agent("one"));
+        let yaml = format!(
+            "{HEAD}{}  - w:\n      listen:\n        to:\n          one:\n            with:\n              \
+             type: example.com.approval\n",
+            agent("one")
+        );
         let workflow = parse_workflow(&yaml).unwrap();
         let log = EventLog::open_in_memory().unwrap();
         let fake = Fake::default();
@@ -1812,7 +2629,7 @@ mod tests {
         let events = log.events("r").unwrap();
         // The call is logged as written.
         assert_eq!(events[1].payload["prompt"], json!(r#"${ error("bad") }"#));
-        assert_eq!(events[2].payload["kind"], json!("failed"));
+        assert_eq!(events[2].payload["kind"], json!("expression"));
     }
 
     #[tokio::test]
@@ -1960,10 +2777,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn data_flow_keys_on_a_do_task_are_refused() {
+    async fn data_flow_keys_on_a_switch_task_are_refused() {
         let w = parse_workflow(&format!(
-            "{HEAD}  - group:\n      do:\n        - one:\n            call: \
-             agent-session:1.0.0@default\n            with: {{ agent: a, prompt: p, cwd: /work }}\n\
+            "{HEAD}  - group:\n      switch:\n        - c:\n            then: continue\n\
              \x20     export:\n        as: '${{ . }}'\n"
         ))
         .unwrap();

@@ -104,6 +104,20 @@ pub enum Site {
     WorkflowOutput,
     /// A condition: a task's `if` or a switch case's `when`.
     Condition,
+    /// A `for` loop's `while` condition. Same variables as [`Site::Condition`]; the loop's own
+    /// variables are added by the caller (see [`scoped_vars`]).
+    LoopWhile,
+}
+
+/// The variables of `site` plus `extra` ones in scope (loop variables, `$error`), each with the
+/// leading `$`. Pass the result to [`check`] or [`check_value`].
+#[must_use]
+pub fn scoped_vars(site: Site, extra: &[String]) -> Vec<&str> {
+    site.vars()
+        .iter()
+        .copied()
+        .chain(extra.iter().map(String::as_str))
+        .collect()
 }
 
 impl Site {
@@ -112,7 +126,9 @@ impl Site {
     pub fn vars(self) -> &'static [&'static str] {
         match self {
             Site::WorkflowInput => &["$workflow"],
-            Site::TaskInput | Site::Condition => &["$context", "$task", "$workflow"],
+            Site::TaskInput | Site::Condition | Site::LoopWhile => {
+                &["$context", "$task", "$workflow"]
+            }
             Site::TaskDefinition | Site::TaskOutput => {
                 &["$context", "$input", "$task", "$workflow"]
             }
@@ -208,7 +224,17 @@ fn condition_source(text: &str) -> Result<&str, ExprError> {
 /// [`ExprError::NotAnExpression`] for a plain string, [`ExprError::Embedded`] for an embedded
 /// `${`, [`ExprError::Compile`] when it does not compile (including an undeclared variable).
 pub fn check_condition(text: &str) -> Result<(), ExprError> {
-    check(condition_source(text)?, Site::Condition.vars())
+    check_condition_in(text, Site::Condition, &[])
+}
+
+/// Like [`check_condition`], for the condition `site` ([`Site::Condition`] or
+/// [`Site::LoopWhile`]) with `extra` variables in scope (each with the leading `$`).
+///
+/// # Errors
+///
+/// The same as [`check_condition`].
+pub fn check_condition_in(text: &str, site: Site, extra: &[String]) -> Result<(), ExprError> {
+    check(condition_source(text)?, &scoped_vars(site, extra))
 }
 
 /// Evaluate a condition (a task `if`, a switch case `when`) to a boolean.
@@ -235,6 +261,15 @@ pub fn evaluate_condition(
             got: json_type(&other),
         }),
     }
+}
+
+/// Evaluate a whole-string `${ ... }` expression (the `in` of a `for`) to its first value.
+///
+/// # Errors
+///
+/// [`ExprError::NotAnExpression`] for a plain string, and any error of [`evaluate`].
+pub fn evaluate_whole(text: &str, dot: &Value, vars: &[(&str, Value)]) -> Result<Value, ExprError> {
+    evaluate(condition_source(text)?, dot, vars)
 }
 
 fn json_type(value: &Value) -> &'static str {

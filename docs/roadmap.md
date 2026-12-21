@@ -105,6 +105,8 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
 
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - Authentication for the REST API, before it may listen beyond loopback.
+  - Mark caught failures in the run status
+    ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
   - Built, verified live in pod mode, both harness modes: `serve` starts and supervises
     agentgateway, checks that the proxy hostname resolves only to `127.0.0.1`, refuses to start
     if the readiness port already answers, owns a fresh `SESSION_KEY` in the gateway's
@@ -147,7 +149,8 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     [ADR-0017](adr/0017-harness-environment-contract.md)).
   - Approval API and the `Waiting` outcome
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
-    [ADR-0015](adr/0015-acp-step-executor.md)).
+    [ADR-0015](adr/0015-acp-step-executor.md)). It also turns a loop cap into a pause for a
+    human, which fails the run today ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
   - The `session` step field: what it means
     ([ADR-0015](adr/0015-acp-step-executor.md)).
   - A time limit for ACP `initialize` ([ADR-0017](adr/0017-harness-environment-contract.md)).
@@ -161,9 +164,9 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     [ADR-0014](adr/0014-workflow-engine-skeleton.md)). Follow-ups:
     - `input.schema` validation of the run input with JSON Schema. Today the run input is untyped
       and a bad input fails the first step that reads it.
-    - Data flow for container tasks (`input`, `output`, `export` on a `do` or `switch`). `set` is
-      done ([ADR-0027](adr/0027-conditional-control-flow.md)). Container data flow stays
-      refused and moves with the loops part of N3.
+    - Data flow for container tasks. Done for `do`, `for` and `try`
+      ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). `set` is done
+      ([ADR-0027](adr/0027-conditional-control-flow.md)). `switch` still refuses the keys.
     - A configurable step-result size limit. It is fixed at 1 MiB now.
 - One cell, one task ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The gap
   analysis, step by step, is in [`reference-workflow.md`](reference-workflow.md). None of it is
@@ -177,9 +180,17 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - **Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop
     caps** (N3). Done: the conditions part. `if` (boolean only), `switch` with `when` and `then`,
     forward `then: <task>`, `exit`, `end` and the `set` task run, and tasks that do not run are
-    recorded as `skipped`, see [ADR-0027](adr/0027-conditional-control-flow.md) (Accepted). Open:
-    loops (`for` with caps), `try` and retry, `wait`. They are still parsed and refused at run
-    start.
+    recorded as `skipped`, see [ADR-0027](adr/0027-conditional-control-flow.md) (Accepted). Done:
+    loops, error handling and waits. `for` with `while` and a loop cap, `try`/`catch` with
+    `retry`, `wait`, and data flow on `do`, `for` and `try` run, and each loop pass and retry
+    attempt has its own step path, see
+    [ADR-0028](adr/0028-loops-error-handling-and-waits.md) (Proposed). Until the `Waiting`
+    state and the approval API exist, a loop that hits its cap fails the run. Then it becomes a
+    pause for a human. The engine still refuses `listen`, `fork` and data-flow keys on `switch` at
+    run start. The parser refuses catch filters, retry `backoff`, `jitter`, `when` and
+    `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the subset. Waits
+    and retry delays are in-process timers and start again in full after a restart of `serve`,
+    until N11. A rerun skips a retry delay when the next attempt already has events.
   - **Run input and structured step results** (N4). Done: parameters at run start read through
     `$workflow.input`, and an agent step result a later step can read (`with.result: json`),
     see [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Accepted). Follow-ups are
@@ -200,7 +211,9 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     end of its life.
   - **Workspace provisioning and git hardening** (N10). Who creates the workspace, and how
     `.git/config` and `.git/hooks` are kept out of reach of agent steps.
-  - **Durable waits** (N11). A `wait` or a `Waiting` run must survive a restart of `serve`.
+  - **Durable waits** (N11). A `wait` or a `Waiting` run must survive a restart of `serve`. Open.
+    Until then, a `wait` and a retry delay start again in full after a restart, unless the next
+    attempt already has events ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
 - Test what ADR-0012 leaves untested: arm64, SELinux hosts, and a comparison against containerd's
   own default profile. (A model round trip in a harness was done in the live run of 2026-12-20,
   and a Docker-only host in the plain-container run of the same day.)

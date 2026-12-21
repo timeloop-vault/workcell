@@ -33,9 +33,9 @@ pub use executor::{
     StepOutput, StepRequest,
 };
 pub use model::{
-    AgentSession, Catch, Document, Duration, DurationParts, FlowDirective, ForTask, Listen,
-    PermissionAction, PermissionKind, ResultFormat, Retry, SemVer, SwitchCase, Task, TaskKind,
-    TryTask, Workflow,
+    AgentSession, Catch, Document, Duration, DurationError, DurationParts, FlowDirective, ForTask,
+    Listen, PermissionAction, PermissionKind, ResultFormat, Retry, SemVer, SwitchCase, Task,
+    TaskKind, TryTask, Workflow,
 };
 pub use parse::parse_workflow;
 pub use policy::{Decision, PolicyError, SetBy, check_narrowing, effective};

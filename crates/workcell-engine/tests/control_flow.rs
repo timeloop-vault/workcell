@@ -636,20 +636,13 @@ async fn backward_and_self_jumps_are_refused_for_a_task_then_and_a_case_then() {
 }
 
 #[tokio::test]
-async fn data_flow_on_a_do_and_on_a_switch_is_refused() {
+async fn data_flow_on_a_switch_is_refused() {
     let keys = [
         "input:\n  from: '${ . }'",
         "output:\n  as: '${ . }'",
         "export:\n  as: '${ . }'",
     ];
     for key in keys {
-        let children = agent_at(10, "g0", "");
-        let on_do = workflow(&[do_at(2, "grp", &children, key)]);
-        let err = refused(&on_do).await;
-        assert!(
-            matches!(&err, EngineError::NotExecutableYet { path, .. } if path == "/do/0/grp"),
-            "{key}: {err:?}"
-        );
         let body = format!("switch:\n  - c:\n      then: continue\n{key}");
         let on_switch = workflow(&[task_at(2, "route", &body)]);
         let err = refused(&on_switch).await;
@@ -661,18 +654,9 @@ async fn data_flow_on_a_do_and_on_a_switch_is_refused() {
 }
 
 #[tokio::test]
-async fn for_wait_try_listen_and_fork_are_still_refused() {
+async fn listen_and_fork_are_still_refused() {
     let agent_body = "call: agent-session:1.0.0@default\nwith: { agent: a, prompt: p, cwd: /work }";
     let bodies = [
-        "wait: PT1S".to_owned(),
-        format!(
-            "for:\n  each: file\n  in: '${{ .files }}'\ndo:\n  - check:\n      {}",
-            agent_body.replace('\n', "\n      ")
-        ),
-        format!(
-            "try:\n  - flaky:\n      {}\ncatch:\n  retry:\n    limit:\n      attempt:\n        count: 3\n    delay: PT5S\n  do:\n    - give-up:\n        wait: {{ milliseconds: 10 }}",
-            agent_body.replace('\n', "\n      ")
-        ),
         "listen:\n  to:\n    one:\n      with:\n        type: example.com.approval".to_owned(),
         format!(
             "fork:\n  branches:\n    - left:\n        {}",

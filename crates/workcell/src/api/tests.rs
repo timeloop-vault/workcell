@@ -1,6 +1,7 @@
 //! Tests of the REST API router, driven in process with `tower::ServiceExt::oneshot`, a stub step
 //! executor and an in-memory event log. No socket is opened.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use workcell_engine::{
 use super::{WorkflowMap, is_valid_run_id, openapi, router};
 
 /// A step executor the test controls. A step named `block` waits for the test to release it, a
-/// step named `fail` fails, any other step outputs `out:<name>`. Every run input is recorded.
+/// step named `fail` fails, a step named `flaky` fails the first time it runs, any other step outputs `out:<name>`. Every run input is recorded.
 #[derive(Clone, Default)]
 struct Stub {
     inner: Arc<StubInner>,
@@ -29,6 +30,7 @@ struct StubInner {
     entered: Semaphore,
     inputs: Mutex<Vec<Value>>,
     prompts: Mutex<Vec<String>>,
+    flaked: AtomicBool,
 }
 
 impl Default for StubInner {
@@ -38,6 +40,7 @@ impl Default for StubInner {
             entered: Semaphore::new(0),
             inputs: Mutex::default(),
             prompts: Mutex::default(),
+            flaked: AtomicBool::new(false),
         }
     }
 }
@@ -76,6 +79,9 @@ impl StepExecutor for Stub {
                 self.inner.gate.acquire().await.unwrap().forget();
             }
             "fail" => return Err(StepError::failed("step broke".to_owned())),
+            "flaky" if !self.inner.flaked.swap(true, Ordering::SeqCst) => {
+                return Err(StepError::failed("flaked".to_owned()));
+            }
             _ => {}
         }
         Ok(StepOutput {
@@ -107,6 +113,20 @@ fn workflow(name: &str, steps: &[&str]) -> Workflow {
     parse_workflow(&text).unwrap()
 }
 
+const HEAD: &str =
+    "document:\n  dsl: 1.0.0\n  namespace: example\n  name: w\n  version: 0.1.0\ndo:\n";
+const CALL: &str = "            call: agent-session:1.0.0@default\n            \
+                    with: { agent: a, prompt: p, cwd: /work }\n";
+
+/// A `for` loop over two items whose body is the step `a`; `extra` are task-level lines.
+fn looped(extra: &str) -> Workflow {
+    parse_workflow(&format!(
+        "{HEAD}  - loop:\n      for: {{ each: round, in: '${{ [1, 2] }}' }}\n{extra}      do:\n        - a:\n\
+         {CALL}"
+    ))
+    .unwrap()
+}
+
 type Registry = RunRegistry<LocalEngine<Stub>>;
 
 /// A router over a stub executor with three workflows: `quick` (steps a, b), `slow` (one step that
@@ -128,11 +148,22 @@ impl Rig {
         workflows.insert("quick".to_owned(), workflow("quick", &["a", "b"]));
         workflows.insert("slow".to_owned(), workflow("slow", &["block"]));
         workflows.insert("broken".to_owned(), workflow("broken", &["fail"]));
+        workflows.insert("loop".to_owned(), looped(""));
+        workflows.insert("capped".to_owned(), looped("      while: '${ true }'\n"));
+        workflows.insert(
+            "guarded".to_owned(),
+            parse_workflow(&format!(
+                "{HEAD}  - guarded:\n      try:\n        - flaky:\n{CALL}      catch:\n        \
+                 retry:\n          limit:\n            attempt:\n              count: 1\n"
+            ))
+            .unwrap(),
+        );
         workflows.insert(
             "unrunnable".to_owned(),
             parse_workflow(
                 "document:\n  dsl: 1.0.0\n  namespace: example\n  name: unrunnable\n  \
-                 version: 0.1.0\ndo:\n  - pause:\n      wait: PT1S\n",
+                 version: 0.1.0\ndo:\n  - pause:\n      listen:\n        to:\n          one:\n            \
+                 with:\n              type: example.com.approval\n",
             )
             .unwrap(),
         );
@@ -464,6 +495,61 @@ async fn a_failed_run_shows_the_error() {
     assert_eq!(failed["steps"][0]["state"], "failed");
     assert_eq!(failed["steps"][0]["error"], "step broke");
     assert!(failed["output"].is_null());
+}
+
+#[tokio::test]
+async fn a_for_loop_lists_one_step_per_pass() {
+    let rig = Rig::new();
+    rig.start("loop", "r").await;
+    let done = rig.finished("r").await;
+    assert_eq!(done["state"], "completed", "{done}");
+    let steps = done["steps"].as_array().unwrap();
+    let paths: Vec<_> = steps
+        .iter()
+        .map(|s| s["step_path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"/do/0/loop/for/0/do/0/a"), "{paths:?}");
+    assert!(paths.contains(&"/do/0/loop/for/1/do/0/a"), "{paths:?}");
+    for step in steps.iter().filter(|s| s["name"] == "a") {
+        assert_eq!(step["state"], "completed");
+        assert_eq!(step["attempts"], 1);
+    }
+}
+
+#[tokio::test]
+async fn hitting_the_loop_cap_fails_the_run() {
+    let rig = Rig::new();
+    rig.start("capped", "r").await;
+    let failed = rig.finished("r").await;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["error"]["step_path"], "/do/0/loop");
+    let message = failed["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("loop cap reached:"), "{message}");
+    assert!(message.contains("/do/0/loop"), "{message}");
+    assert!(failed["output"].is_null());
+}
+
+#[tokio::test]
+async fn a_retried_try_lists_the_failed_and_the_completed_attempt() {
+    let rig = Rig::new();
+    rig.start("guarded", "r").await;
+    let done = rig.finished("r").await;
+    assert_eq!(done["state"], "completed", "{done}");
+    assert!(done["error"].is_null());
+    let step = |path: &str| {
+        done["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["step_path"] == path)
+            .unwrap_or_else(|| panic!("no step {path}: {done}"))
+            .clone()
+    };
+    let first = step("/do/0/guarded/try/0/do/0/flaky");
+    assert_eq!(first["state"], "failed");
+    assert_eq!(first["error"], "flaked");
+    assert_eq!(first["name"], "flaky");
+    assert_eq!(step("/do/0/guarded/try/1/do/0/flaky")["state"], "completed");
 }
 
 #[tokio::test]

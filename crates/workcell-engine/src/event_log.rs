@@ -55,6 +55,9 @@ pub enum EventKind {
     ToolCallUnasked,
     /// The harness turn ended. Emitted by an executor.
     TurnEnded,
+    /// A `try` caught a failed step. Written by the engine on the `try` task's path, with the
+    /// attempt number of the guarded list that failed.
+    ErrorCaught,
 }
 
 impl EventKind {
@@ -74,6 +77,7 @@ impl EventKind {
             Self::PermissionDecided => "permission_decided",
             Self::ToolCallUnasked => "tool_call_unasked",
             Self::TurnEnded => "turn_ended",
+            Self::ErrorCaught => "error_caught",
         }
     }
 
@@ -96,6 +100,7 @@ impl EventKind {
             "permission_decided" => Self::PermissionDecided,
             "tool_call_unasked" => Self::ToolCallUnasked,
             "turn_ended" => Self::TurnEnded,
+            "error_caught" => Self::ErrorCaught,
             other => return Err(EventLogError::UnknownKind(other.to_owned())),
         })
     }
@@ -118,7 +123,11 @@ impl EventKind {
     pub fn is_step_event(self) -> bool {
         matches!(
             self,
-            Self::StepStarted | Self::StepCompleted | Self::StepFailed | Self::StepSkipped
+            Self::StepStarted
+                | Self::StepCompleted
+                | Self::StepFailed
+                | Self::StepSkipped
+                | Self::ErrorCaught
         ) || self.is_acp_activity()
     }
 }

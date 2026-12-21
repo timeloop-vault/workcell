@@ -554,7 +554,9 @@ async fn full_fixture_parses_but_is_not_executable_yet() {
 
 #[tokio::test]
 async fn an_unsupported_task_with_an_if_is_still_not_executable_yet() {
-    let yaml = format!("{HEAD}  - gated:\n      if: ${{ .go }}\n      wait: PT1S\n");
+    let yaml = format!(
+        "{HEAD}  - gated:\n      if: ${{ .go }}\n      listen:\n        to:\n          one:\n            with:\n              type: example.com.approval\n"
+    );
     let workflow = workcell_engine::parse_workflow(&yaml).unwrap();
     assert_not_executable(&workflow, "/do/0/gated").await;
 }
@@ -584,7 +586,7 @@ async fn then_to_an_earlier_task_is_refused_at_run_start() {
 #[tokio::test]
 async fn an_unsupported_task_inside_a_do_is_still_not_executable_yet() {
     let yaml = format!(
-        "{HEAD}  - group:\n      if: ${{ .go }}\n      do:\n        - inner:\n            wait: PT1S\n"
+        "{HEAD}  - group:\n      if: ${{ .go }}\n      do:\n        - inner:\n            listen:\n              to:\n                one:\n                  with:\n                    type: example.com.approval\n"
     );
     let workflow = workcell_engine::parse_workflow(&yaml).unwrap();
     assert_not_executable(&workflow, "/do/0/group/do/0/inner").await;
