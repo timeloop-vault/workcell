@@ -19,6 +19,9 @@ the design is in [`architecture.md`](architecture.md).
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
 - ADR-0001 to ADR-0023 (see the [index](adr/README.md)). All are Accepted.
+- Run input, structured step results and runtime expressions (jq through jaq), proposed in
+  [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (roadmap N4). Implemented in
+  the engine; the ADR is not yet Accepted.
 - Six spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -153,8 +156,13 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     killed by stopping `serve` leaves its directory behind, and nothing was checked on restart.
   - opencode with `auth: subscription` is untested. opencode with provider `anthropic` also
     gets no model settings yet ([ADR-0021](adr/0021-openai-compatible-model-provider.md)).
-  - Data flow between steps and the expression language
-    ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
+  - Done: data flow between steps and the expression language, jq through jaq
+    ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Proposed; deferred by
+    [ADR-0014](adr/0014-workflow-engine-skeleton.md)). Follow-ups:
+    - `input.schema` validation of the run input with JSON Schema. Today the run input is untyped
+      and a bad input fails the first step that reads it.
+    - Data flow for container tasks and `set`, together with control flow (N3).
+    - A configurable step-result size limit. It is fixed at 1 MiB now.
 - One cell, one task ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The gap
   analysis, step by step, is in [`reference-workflow.md`](reference-workflow.md). None of it is
   built.
@@ -166,8 +174,10 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     the parser rejects any `call` other than `agent-session`.
   - **Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop
     caps** (N3). Today they are parsed and refused at run start.
-  - **Run input and structured step results** (N4). Parameters at run start and a result that a
-    later step can read. Extends "Data flow between steps and the expression language" above.
+  - **Run input and structured step results** (N4). Done: parameters at run start read through
+    `$workflow.input`, and an agent step result a later step can read (`with.result: json`),
+    see [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Proposed). Follow-ups are
+    listed under "Data flow between steps" above.
   - **Forge routes and per-step network profiles** (N5). The generator and the srt settings give
     each step kind its own network profile: agent, workspace and forge-git. Relates to
     [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) and to edge egress above.

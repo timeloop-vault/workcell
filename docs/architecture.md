@@ -47,6 +47,15 @@ executes sequential `do` and agent steps through a pluggable `StepExecutor`. The
 (`fork`, `for`, `switch`, `listen`, `wait`, `try`/`catch`) are parsed but fail up front as not
 executable yet.
 
+Data moves between steps as the Serverless Workflow spec defines
+([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Proposed; Figure 12). The engine
+evaluates jq runtime expressions with jaq in `with.prompt`, `with.cwd`, `input.from`, `output.as`
+and `export.as`. Each task's output is the next task's input, and `export.as` updates the shared
+`$context`. An agent step's result is `text`, `stop_reason` and `denied`, plus `json` when the step
+sets `result: json`. A result is stored in the event log and is limited to 1 MiB. On resume the
+engine replays the transforms over the stored results. Expressions see no secrets, no environment
+and no clock.
+
 A run registry sits on top of the engine
 ([ADR-0019](adr/0019-control-plane-rest-api.md)). It guards each run id: a start is refused (409)
 when the id is active or already in the log. Different runs may run together. The status of a run
@@ -514,12 +523,15 @@ runs agent steps through a pluggable executor, and records everything in the eve
    model. 2b: anything outside the subset, unknown or malformed gives a typed error with a path
    into the document. Nothing is ignored.
 3. The caller gives `LocalEngine` a run id, the workflow and an input. It decides the run id and
-   whether to spawn the call.
+   whether to spawn the call. The input is any JSON and is not validated against a schema.
 4. Before it writes anything, the engine walks the whole tree. `fork`, `for`, `switch`, `listen`,
-   `wait`, `try`, an `if`, and a `then` that names a task fail with a typed "not executable yet"
-   error. It then asks the executor to validate the workflow, still before anything is written.
+   `wait`, `try`, an `if`, a `then` that names a task, and data-flow keys (`input`, `output`,
+   `export`) on a container task fail with a typed "not executable yet" error. It then asks the
+   executor to validate the workflow, still before anything is written.
 5. The engine runs each agent step in order, through the `StepExecutor` trait. Tests also use a
-   fake. A failed step ends the run as `Failed`; the caller gets an outcome, not an error.
+   fake. Before a step runs, the engine evaluates its expressions over the previous task's output
+   and `$context` (Figure 12). A failed step, including a failed expression, ends the run as
+   `Failed`; the caller gets an outcome, not an error.
 6. The real executor is the ACP driver of [ADR-0010](adr/0010-drive-harnesses-over-acp.md), built
    as `AcpExecutor` ([ADR-0015](adr/0015-acp-step-executor.md)). Figure 5 shows it.
 7. The engine appends `run_started`, `step_started`, `step_completed`, `step_failed`,
@@ -631,7 +643,8 @@ logs the turn; the engine then records the step result.*
 23. It returns the step output, or a step error whose kind is `failed`, `permission_denied` or
     `cancelled`. A `cancelled` turn after a deny is `permission_denied`. Its message names only
     the count and the tool kinds, never titles.
-24. The engine logs `step_completed` with the output, or `step_failed` with the kind and message.
+24. The engine logs `step_completed` with the output (the raw result, at most 1 MiB; Figure 12),
+    or `step_failed` with the kind and message.
 
 The diagram shows the permission request after the update for brevity. Messages 11 to 19 can
 interleave in any order. The harnesses were observed to ask one request at a time
@@ -898,6 +911,8 @@ Renders: "Control plane" and "Workflow engine" in this document, and
 `crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md)).
 Non-normative: the text is authoritative.
 
+Data between the steps of a run is shown in Figure 12.
+
 ## Figure 9: three uids and the start step
 
 ```mermaid
@@ -1131,6 +1146,82 @@ and hands it to git through a credential helper outside the sandbox) is not need
 Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) and
 [reference-workflow.md](reference-workflow.md). Non-normative: the text is authoritative.
 
+## Figure 12: data flow between steps
+
+```mermaid
+flowchart TD
+    IN["Run input: POST body, any JSON"]
+    WIN["Workflow input.from"]
+    subgraph TASK["For each task, in order"]
+        TIN["Task input.from"]
+        RUN["Task runs: expressions in with.prompt and with.cwd"]
+        LOG["Event log: step_completed holds the raw result"]
+        TOUT["Task output.as"]
+        EXP["Task export.as"]
+    end
+    CTX["Context: $context"]
+    WOUT["Workflow output.as"]
+    OUT["Run output"]
+    IN -->|"1. raw input"| WIN
+    WIN -->|"2. first task input"| TIN
+    WIN -.->|"3. initial context"| CTX
+    TIN -->|"4. transformed input"| RUN
+    RUN -->|"5. result, 1 MiB at most"| LOG
+    LOG -->|"6. raw output"| TOUT
+    TOUT -->|"7. next task input"| TIN
+    TOUT -->|"8. transformed output"| EXP
+    EXP -.->|"9. replaces"| CTX
+    CTX -.->|"10. read by later expressions"| TIN
+    TOUT -->|"11. last task"| WOUT
+    WOUT -->|"12. result"| OUT
+```
+
+*Figure 12: the run input passes through the workflow `input.from`, then each task transforms its
+input, runs, stores its raw result in the event log and passes a transformed output on. `export.as`
+replaces the shared `$context`. The last output becomes the run output.*
+
+Data between steps follows the Serverless Workflow data model
+([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Proposed). Values in
+`with.prompt`, `with.cwd`, `input.from`, `output.as` and `export.as` can be jq expressions,
+evaluated by the engine with jaq. `agent`, `session` and `permissions` stay literals.
+
+1. The caller's `input` (any JSON, default null) is the raw run input. It is also `$workflow.input`
+   for the whole run. The input is not typed or validated.
+2. The workflow `input.from` (default: identity) gives the first task's raw input.
+3. Its result is also the initial `$context`.
+4. A task's `input.from` (default: identity) gives the transformed input. It is `.` and `$input` in
+   the task definition, so `with.prompt` and `with.cwd` read it.
+5. The task runs. An agent step's raw result is `{ stop_reason, text, denied }`, where `text` is
+   all the agent's message text. With `with.result: json` the engine also takes the last fenced
+   `json` block of the text (or all of it when there is none), parses it and adds it as `json`.
+   If it does not parse, the step fails. A result over 1 MiB (1,048,576 bytes) fails the step.
+   Nothing is cut short or moved to a file.
+6. The raw result lives in the `step_completed` event. Nothing else is stored.
+7. `output.as` (default: identity) gives the transformed output. It is the next task's raw input.
+8. `export.as` sees the transformed output as `.`, and `$output`.
+9. Its result replaces `$context`. The default keeps it. A step that wants to be read later must
+   export, for example `${ $context + { plan: .json } }`. Nothing is kept by step name.
+10. Later expressions read `$context`, so a task can use what an earlier one exported.
+11. After the last task, the workflow `output.as` runs over its transformed output.
+12. Its result is the run output, which a status read returns.
+
+An expression is a string that is wholly `${ ... }`. A string with `${` anywhere else is refused
+when the workflow is parsed, as are bad syntax, unknown functions and unknown variables. Text with
+values uses jq interpolation: `${ "Refine: \(.ask)" }`. Expressions are deterministic and see no
+secrets, no environment and no clock: `$secrets`, `env`, `$ENV` and `now` do not exist
+([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). An expression that fails while running fails
+the step and so the run. The error names the expression, not the data.
+
+On resume the engine does not read stored transforms. It replays `input.from`, `output.as` and
+`export.as` over the raw results in the log, which rebuilds `$context`. That is sound because the
+expressions are deterministic. The workflow author is trusted and the data is bounded: jaq has no
+CPU or stack limit, so an expression that loops forever hangs its run, and there is no cancel API
+yet.
+
+Renders: "Workflow engine" in this document and
+[ADR-0025](adr/0025-run-input-step-results-and-expressions.md). Non-normative: the text is
+authoritative.
+
 ## Security model in brief
 
 - "Sandbox" means one srt (sandbox-runtime) instance and everything inside it: the harness, the
@@ -1282,9 +1373,12 @@ policy (ADR-0013).
 - **Who holds the session key.** Answered by
   [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md) (Accepted): `serve` generates a
   fresh key per gateway start and holds it only in the gateway's environment.
-- **Engine data flow.** The first engine slice stores expressions as opaque strings and rejects
-  `input`, `output` and `export`. How data moves between steps, and the expression language, are
-  open ([ADR-0014](adr/0014-workflow-engine-skeleton.md)).
+- **Engine data flow.** Settled in
+  [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Proposed): jq expressions
+  (jaq), the spec's data model, step results in the event log (Figure 12). Still open: validating
+  the run input against a JSON Schema (`input.schema` is refused for now, so a bad input fails
+  the first step that reads it), a configurable result size limit, and the data flow of
+  container tasks (`do` and the other kinds that cannot run yet), which comes with control flow.
 - **ACP executor gaps** ([ADR-0015](adr/0015-acp-step-executor.md)). The approval API shape and
   timeouts (also ADR-0013). Cancel, including `session/cancel` for a held request. What the
   `session` field means; it is refused for now. On Windows only the harness child is killed, so a
