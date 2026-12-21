@@ -63,6 +63,7 @@ pub struct AcpExecutor {
 impl AcpExecutor {
     /// An executor over `agents`, launching harnesses as `environment` says (there is no
     /// default: the caller states the sandbox). With no approver, `ask` is a deny at once.
+    #[must_use]
     pub fn new(
         agents: AgentTable,
         environment: HarnessEnvironment,
@@ -78,6 +79,7 @@ impl AcpExecutor {
     }
 
     /// An executor with no approver and the default ask timeout.
+    #[must_use]
     pub fn from_agents(agents: AgentTable, environment: HarnessEnvironment) -> Self {
         Self::new(agents, environment, None, DEFAULT_ASK_TIMEOUT)
     }
@@ -293,7 +295,9 @@ struct TurnState {
 impl Shared {
     fn state(&self) -> MutexGuard<'_, TurnState> {
         // A poisoned lock means a callback panicked; the data is still usable.
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     async fn emit(&self, kind: EventKind, payload: Value) -> Result<(), AcpError> {
@@ -399,6 +403,8 @@ async fn run_session(plan: &Plan, shared: &Arc<Shared>) -> Result<TurnRecord, Ac
     }
 }
 
+// One linear sequence of protocol calls; splitting it would scatter the turn flow.
+#[allow(clippy::too_many_lines)]
 async fn drive(
     conn: &ConnectionTo<Agent>,
     shared: &Shared,

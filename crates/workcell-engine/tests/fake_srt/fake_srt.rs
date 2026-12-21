@@ -58,17 +58,21 @@ fn main() {
     if rest[0] == "env" {
         rest = &rest[1..];
         while let Some((first, tail)) = rest.split_first() {
-            let Some((name, value)) = first.split_once('=') else {
+            let Some((key, value)) = first.split_once('=') else {
                 break;
             };
-            assignments.push((name.to_owned(), value.to_owned()));
+            assignments.push((key.to_owned(), value.to_owned()));
             rest = tail;
         }
     }
-    let Some((command, args)) = rest.split_first() else {
+    let Some((command, command_args)) = rest.split_first() else {
         die("no command to run");
     };
-    match Command::new(command).args(args).envs(assignments).status() {
+    match Command::new(command)
+        .args(command_args)
+        .envs(assignments)
+        .status()
+    {
         Ok(status) => exit(status.code().unwrap_or(1)),
         Err(e) => die(&format!("cannot run {command}: {e}")),
     }

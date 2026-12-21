@@ -15,6 +15,7 @@ use crate::event_log::{Event, EventKind};
 use crate::model::PermissionKind;
 
 /// The lower-case name of a permission kind, as logged.
+#[must_use]
 pub fn kind_name(kind: PermissionKind) -> &'static str {
     match kind {
         PermissionKind::Read => "read",
@@ -33,6 +34,7 @@ pub fn kind_name(kind: PermissionKind) -> &'static str {
 /// (such as `switch_mode`) map to `None`, which the policy denies. An unknown wire kind is
 /// deserialized by the protocol crate into its `Other` variant, so it follows the policy's `other`
 /// rule.
+#[must_use]
 pub fn permission_kind(kind: Option<&ToolKind>) -> Option<PermissionKind> {
     Some(match kind? {
         ToolKind::Read => PermissionKind::Read,
@@ -48,7 +50,8 @@ pub fn permission_kind(kind: Option<&ToolKind>) -> Option<PermissionKind> {
     })
 }
 
-/// The snake_case name of a stop reason, as logged.
+/// The `snake_case` name of a stop reason, as logged.
+#[must_use]
 pub fn stop_reason_name(stop_reason: &StopReason) -> String {
     match serde_json::to_value(stop_reason) {
         Ok(Value::String(name)) => name,
@@ -68,7 +71,7 @@ pub struct DeniedRequest {
 /// What a finished turn produced. It is both the `turn_ended` payload and the step output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnRecord {
-    /// The ACP stop reason, snake_case.
+    /// The ACP stop reason, `snake_case`.
     pub stop_reason: String,
     /// The agent's message text.
     pub text: String,
@@ -78,6 +81,7 @@ pub struct TurnRecord {
 
 impl TurnRecord {
     /// The record as JSON.
+    #[must_use]
     pub fn to_value(&self) -> Value {
         // A plain struct of strings always serializes.
         serde_json::to_value(self).unwrap_or(Value::Null)
@@ -152,6 +156,7 @@ pub enum TurnOutcome {
 }
 
 /// The default classification of a finished turn.
+#[must_use]
 pub fn classify_turn(stop_reason: &str, denied: &[DeniedRequest]) -> TurnOutcome {
     match stop_reason {
         "end_turn" => TurnOutcome::Completed,
@@ -185,6 +190,7 @@ pub struct Capabilities {
 }
 
 /// The attach methods to try, in order. A new session is always the last resort.
+#[must_use]
 pub fn attach_order(has_stored_session: bool, caps: Capabilities) -> Vec<Attach> {
     let mut order = Vec::new();
     if has_stored_session {
@@ -218,6 +224,10 @@ pub enum ResumePlan {
 /// only when its stop reason is `end_turn`. Any other stop reason (cancelled, refusal, max
 /// tokens, ...) means the work is unfinished, so the plan reattaches to the latest
 /// `session_started` that carries a session id.
+///
+/// # Errors
+///
+/// [`AcpError::History`] when a stored `turn_ended` event cannot be read back as a turn record.
 pub fn resume_plan(prior: &[Event]) -> Result<ResumePlan, AcpError> {
     let mut session_id = None;
     let mut turn = None;
@@ -271,6 +281,7 @@ pub struct Selection {
 
 impl Selection {
     /// The ACP outcome to send.
+    #[must_use]
     pub fn outcome(&self) -> RequestPermissionOutcome {
         match &self.option_id {
             Some(id) => {
@@ -281,6 +292,7 @@ impl Selection {
     }
 
     /// True when the request was not allowed.
+    #[must_use]
     pub fn is_denied(&self) -> bool {
         self.answer != Answer::AllowOnce
     }
@@ -301,6 +313,7 @@ fn option_of(options: &[PermissionOption], kind: PermissionOptionKind) -> Option
 /// Choose the answer to a permission request. The option is picked by its kind, never by id or
 /// position. An "always" option is never chosen. Approval wants allow-once; if the request has
 /// none, or when denying, it falls back to reject-once, then to a cancelled answer.
+#[must_use]
 pub fn select_option(options: &[PermissionOption], approve: bool) -> Selection {
     approve
         .then(|| option_of(options, PermissionOptionKind::AllowOnce))

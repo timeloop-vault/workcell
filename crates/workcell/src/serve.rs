@@ -270,6 +270,8 @@ pub fn load_workflows(dir: &Path) -> Result<WorkflowMap> {
 }
 
 /// Wires the control plane and serves until Ctrl-C or SIGTERM.
+// One linear start-up sequence; splitting it would scatter the ordering its comments explain.
+#[allow(clippy::too_many_lines)]
 fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     check_listen(args.listen, args.allow_non_loopback)?;
     let text = std::fs::read_to_string(&args.config)

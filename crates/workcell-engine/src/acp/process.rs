@@ -169,7 +169,9 @@ pub fn spawn(
 /// Keep the last [`STDERR_TAIL_BYTES`] bytes.
 fn push_tail(tail: &Mutex<Vec<u8>>, bytes: &[u8]) {
     // A poisoned lock means the other side panicked; the bytes are still usable.
-    let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tail = tail
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     tail.extend_from_slice(bytes);
     if tail.len() > STDERR_TAIL_BYTES {
         let excess = tail.len() - STDERR_TAIL_BYTES;
@@ -454,7 +456,10 @@ impl HarnessProcess {
                 let _ = tokio::time::timeout(DRAIN_WAIT, &mut drain).await;
                 drain.abort();
             }
-            let tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
+            let tail = self
+                .tail
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             stderr_tail = String::from_utf8_lossy(&tail).into_owned();
         }
         if let Some(drain) = &self.drain {
@@ -786,7 +791,7 @@ mod tests {
         let script = "trap '' TERM; sleep 60 & echo $!; wait";
         let (process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
         // Ends the helper by its pid on any exit, also when an assert below fails.
-        let _helper_guard = KillOnDrop(helper);
+        let helper_guard = KillOnDrop(helper);
         let leader = i32::try_from(process.child.id()).expect("a pid");
         let group = process.group.expect("a group");
         assert!(
@@ -801,7 +806,7 @@ mod tests {
         let calls = stub_calls(&dir);
         // The group kill never arrived, so the helper is still there: end it by its pid.
         let helper_left = is_alive(helper);
-        drop(_helper_guard);
+        drop(helper_guard);
         assert!(
             elapsed < EXIT_GRACE + TERM_GRACE + KILL_GRACE + Duration::from_secs(3),
             "{elapsed:?}"

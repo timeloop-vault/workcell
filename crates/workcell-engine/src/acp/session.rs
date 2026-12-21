@@ -250,6 +250,10 @@ pub struct SessionDir {
 impl SessionDir {
     /// The layout for a run and agent. Touches no file. Refuses a run id or agent name that is
     /// not plain.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::UnsafeName`] when `run_id` or `agent` is not a plain path component.
     pub fn locate(sessions_root: &Path, run_id: &str, agent: &str) -> Result<Self, SessionError> {
         check_component(NameKind::RunId, run_id)?;
         check_component(NameKind::Agent, agent)?;
@@ -272,6 +276,10 @@ impl SessionDir {
     /// directory, and a final file is removed and created anew.
     ///
     /// Also puts the [`RUN_MARKER`] file in the run directory, which [`remove_run`] requires.
+    ///
+    /// # Errors
+    ///
+    /// As [`SessionDir::prepare_as`] with no user.
     pub fn prepare(&self, files: &[SessionFile]) -> Result<(), SessionError> {
         self.prepare_as(files, None)
     }
@@ -282,6 +290,14 @@ impl SessionDir {
     /// With a user, the group of what the harness needs is set to `user.gid`: the run directory
     /// and the agent root get mode 0750, `home`, `tmp` and the directories below `home` get mode
     /// 2770 (setgid), and the files get mode 0660. The engine's user must be in that group.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::HarnessUserUnsupported`] for a user on a non-Unix platform;
+    /// [`SessionError::UnsafeName`] for a file path that is not plain;
+    /// [`SessionError::NotADirectory`] when `home` or `tmp` is a symlink or not a directory;
+    /// [`SessionError::Io`], [`SessionError::NotPlainEntry`] or [`SessionError::GroupChown`] when
+    /// a path cannot be created, written, checked or given to the harness group.
     pub fn prepare_as(
         &self,
         files: &[SessionFile],
@@ -351,6 +367,10 @@ impl SessionDir {
     }
 
     /// Write the srt settings file, overwriting. Call after [`SessionDir::prepare`].
+    ///
+    /// # Errors
+    ///
+    /// As [`SessionDir::write_srt_settings_as`] with no user.
     pub fn write_srt_settings(
         &self,
         sandbox: &SandboxConfig,
@@ -361,6 +381,13 @@ impl SessionDir {
 
     /// [`SessionDir::write_srt_settings`] for a harness that runs as `user`: the file gets group
     /// `user.gid` and mode 0640 (readable, not replaceable: the agent root is 0750).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::HarnessUserUnsupported`] for a user on a non-Unix platform;
+    /// [`SessionError::NonUtf8Path`] when a path in the settings is not valid UTF-8;
+    /// [`SessionError::Io`] or [`SessionError::GroupChown`] when the file cannot be written or
+    /// given to the harness group.
     pub fn write_srt_settings_as(
         &self,
         sandbox: &SandboxConfig,
@@ -431,6 +458,8 @@ impl GroupAccess {
         self.apply_handle(&handle, path)
     }
 
+    // The non-Unix stub mirrors the Unix method so callers are the same on both.
+    #[allow(clippy::unused_self)]
     #[cfg(not(unix))]
     fn apply(self, _path: &Path, _kind: EntryKind) -> Result<(), SessionError> {
         Err(SessionError::HarnessUserUnsupported)
@@ -452,6 +481,8 @@ impl GroupAccess {
             .map_err(io_err("set permissions of", path))
     }
 
+    // The non-Unix stub mirrors the Unix method so callers are the same on both.
+    #[allow(clippy::unused_self)]
     #[cfg(not(unix))]
     fn apply_handle(self, _handle: &fs::File, _path: &Path) -> Result<(), SessionError> {
         Err(SessionError::HarnessUserUnsupported)
@@ -489,7 +520,7 @@ fn open_engine_entry(path: &Path, kind: EntryKind) -> Result<fs::File, SessionEr
     };
     let handle = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(flags.bits() as i32)
+        .custom_flags(flags.bits().cast_signed())
         .open(path)
         .map_err(|source| match Errno::from_io_error(&source) {
             // O_NOFOLLOW on a symlink; O_DIRECTORY on anything that is not a directory.
@@ -610,6 +641,10 @@ fn remove_entry(path: &Path) -> Result<(), SessionError> {
 ///
 /// Unix: `HOME`, `TMPDIR`. Windows (development only): `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`,
 /// `TEMP`, `TMP`. Plus whatever the harness adds ([`Harness::session_env`]).
+///
+/// # Errors
+///
+/// [`SessionError::NonUtf8Path`] when a session path is not valid UTF-8.
 pub fn owned_env(
     dir: &SessionDir,
     harness: &dyn Harness,
@@ -696,6 +731,11 @@ struct SrtFilesystem<'a> {
 
 /// The srt settings for a session, pretty-printed with a trailing newline. Writable: the step's
 /// working directory `cwd`, the session home and tmp. Nothing else is writable.
+///
+/// # Errors
+///
+/// [`SessionError::NonUtf8Path`] when `cwd` or a session path is not valid UTF-8;
+/// [`SessionError::Render`] when the settings cannot be serialized.
 pub fn srt_settings_json(
     weaker_nested: bool,
     allowed_domains: &[String],
@@ -725,6 +765,7 @@ pub fn srt_settings_json(
 /// `TMPDIR`, so the wrapped command sets ours again). Without a sandbox: the harness command and
 /// arguments unchanged. A path that is not valid UTF-8 is written lossily here;
 /// [`SessionDir::write_srt_settings`] and [`owned_env`] refuse such paths first.
+#[must_use]
 pub fn wrap_command(
     sandbox: &SandboxConfig,
     spec: &LaunchSpec,
@@ -750,7 +791,7 @@ pub fn wrap_command(
 /// The program and arguments that run `program args...` as `user` with no supplementary groups
 /// and no capabilities: `setpriv --reuid U --regid G --clear-groups --inh-caps=-all
 /// --ambient-caps=-all -- <program> <args...>`. `setpriv` is found through `PATH`. The caller
-/// must hold CAP_SETUID and CAP_SETGID.
+/// must hold `CAP_SETUID` and `CAP_SETGID`.
 pub(crate) fn harness_user_command(
     user: HarnessUser,
     program: &str,
@@ -775,6 +816,10 @@ pub(crate) fn harness_user_command(
 /// [`RUN_MARKER`] that [`SessionDir::prepare`] creates. A directory that is not there is success.
 /// A symlink, a plain file or a directory without the marker is refused with
 /// [`SessionError::NotARunDirectory`] and nothing is deleted.
+///
+/// # Errors
+///
+/// As [`remove_run_as`] with no user.
 pub fn remove_run(sessions_root: &Path, run_id: &str) -> Result<(), SessionError> {
     remove_run_as(sessions_root, run_id, None)
 }
@@ -1047,8 +1092,7 @@ mod tests {
             "LANG" => Some("C".to_owned()),
             "SystemRoot" => Some("C:\\Windows".to_owned()),
             "HOME" | "TMPDIR" | "TEMP" | "TMP" | "USERPROFILE" => Some("from-engine".to_owned()),
-            "PASSED" => Some("passed".to_owned()),
-            "CLASH" => Some("passed".to_owned()),
+            "PASSED" | "CLASH" => Some("passed".to_owned()),
             "UNLISTED_SECRET" => Some(CANARY.to_owned()),
             _ => None,
         }
@@ -1300,8 +1344,8 @@ mod tests {
 
     #[test]
     fn harness_user_command_has_the_exact_argv() {
-        let args = ["--a".to_owned(), "b c".to_owned()];
-        let (program, argv) = harness_user_command(USER, "prog", &args);
+        let extra = ["--a".to_owned(), "b c".to_owned()];
+        let (program, argv) = harness_user_command(USER, "prog", &extra);
         assert_eq!(program, "setpriv");
         let mut want = drop_flags();
         want.extend(["prog", "--a", "b c"].map(str::to_owned));
@@ -1488,19 +1532,18 @@ mod tests {
                 status
                     .lines()
                     .find_map(|l| l.strip_prefix(name))
-                    .map(|v| {
+                    .map_or_else(Vec::new, |v| {
                         v.split_whitespace()
                             .filter_map(|n| n.parse().ok())
                             .collect()
                     })
-                    .unwrap_or_default()
             };
             if field("Uid:").contains(&0) {
                 return None;
             }
             let mut known = field("Groups:");
             known.extend(field("Gid:"));
-            (54321..).find(|g| !known.contains(g))
+            (54321..=u32::MAX).find(|g| !known.contains(g))
         }
 
         #[test]

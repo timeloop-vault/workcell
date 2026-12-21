@@ -81,6 +81,10 @@ pub struct RunStatus {
 
 impl RunStatus {
     /// Derive the status of `run_id` from its events, in log order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EngineError`] when the events do not form a valid run history.
     pub fn from_events(run_id: &str, events: &[Event]) -> Result<Self, EngineError> {
         Ok(Self::from_state(run_id, &fold(events)?))
     }

@@ -53,6 +53,12 @@ pub struct GeneratedFile {
 
 /// Generate the output tree for the harness the config selects, sorted by path. The result
 /// depends only on `config`.
+///
+/// # Errors
+///
+/// Returns [`GenerateError`] when the model proxy URL or gateway section is not usable, when
+/// Claude Code is combined with an `openai-compatible` gateway, or when a document cannot be
+/// serialised.
 pub fn generate(config: &WorkcellConfig) -> Result<Vec<GeneratedFile>, GenerateError> {
     generate_for(config, config.harness)
 }
@@ -60,6 +66,10 @@ pub fn generate(config: &WorkcellConfig) -> Result<Vec<GeneratedFile>, GenerateE
 /// Generate the output tree with `harness` in place of the one the config selects (the
 /// command-line override). Every agent is bound to `harness`, using that harness's entry in
 /// `harnesses` or the defaults. Only that harness's permissions file is written.
+///
+/// # Errors
+///
+/// The same as [`generate`].
 pub fn generate_for(
     config: &WorkcellConfig,
     harness: HarnessKind,
@@ -282,9 +292,8 @@ fn agent_config(
         HarnessKind::ClaudeCode => ("claude-agent-acp", Vec::new()),
         HarnessKind::Opencode => ("opencode", vec!["acp".to_string()]),
     };
-    let mut passthrough: BTreeSet<String> = settings
-        .map(|s| s.env.iter().cloned().collect())
-        .unwrap_or_default();
+    let mut passthrough: BTreeSet<String> =
+        settings.map_or_else(BTreeSet::new, |s| s.env.iter().cloned().collect());
     let mut env_fixed = BTreeMap::new();
     match harness {
         HarnessKind::ClaudeCode => {
@@ -326,6 +335,11 @@ fn agent_config(
 ///
 /// An I/O error part way through can leave a partial tree behind. Files from an earlier run that
 /// are no longer generated are not removed.
+///
+/// # Errors
+///
+/// Returns [`WriteError`] when a path is unsafe (checked before anything is written) or an I/O
+/// operation fails.
 pub fn write_tree(files: &[GeneratedFile], out_dir: &Path) -> Result<(), WriteError> {
     for file in files {
         check_path(&file.path)?;
@@ -533,7 +547,7 @@ mod tests {
         for agent in engine.agents.values() {
             assert_eq!(agent.harness, CLAUDE);
             assert_eq!(agent.command, "claude-agent-acp");
-            assert!(agent.args.is_empty());
+            assert_eq!(agent.args, Vec::<String>::new());
             assert_eq!(
                 agent.env_passthrough,
                 ["CLAUDE_CODE_EXECUTABLE", "EXAMPLE_FLAG"]
@@ -559,7 +573,7 @@ mod tests {
             assert_eq!(agent.harness, OPENCODE);
             assert_eq!(agent.command, "opencode");
             assert_eq!(agent.args, ["acp"]);
-            assert!(agent.env_passthrough.is_empty());
+            assert_eq!(agent.env_passthrough, Vec::<String>::new());
             assert_eq!(agent.env_fixed[OPENCODE_CONFIG_ENV], OPENCODE_ASK_ALL_JSON);
         }
         let from_env: serde_json::Value =
@@ -784,7 +798,7 @@ mod tests {
             (b.command.as_str(), b.args.as_slice()),
             ("opencode", ["acp".to_string()].as_slice())
         );
-        assert!(b.env_passthrough.is_empty());
+        assert_eq!(b.env_passthrough, Vec::<String>::new());
     }
 
     #[test]
@@ -941,7 +955,10 @@ mod tests {
 
     #[test]
     fn opencode_gets_neither_the_host_nor_the_literal() {
-        assert!(domains(&files_for(&gateway_yaml(""), OPENCODE)).is_empty());
+        assert_eq!(
+            domains(&files_for(&gateway_yaml(""), OPENCODE)),
+            Vec::<String>::new()
+        );
         let yaml = gateway_yaml("sandbox:\n  kind: srt\n  allowed_domains: [z.example.com]\n");
         assert_eq!(domains(&files_for(&yaml, OPENCODE)), ["z.example.com"]);
     }
@@ -966,12 +983,15 @@ mod tests {
             "http://model-proxy.example.com:4000",
             "anthropic",
         );
-        assert!(domains(&files_for(&yaml, OPENCODE)).is_empty());
+        assert_eq!(domains(&files_for(&yaml, OPENCODE)), Vec::<String>::new());
     }
 
     #[test]
     fn opencode_with_a_proxy_but_no_gateway_opens_nothing() {
-        assert!(domains(&files_for(&with_proxy(""), OPENCODE)).is_empty());
+        assert_eq!(
+            domains(&files_for(&with_proxy(""), OPENCODE)),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -1044,7 +1064,7 @@ mod tests {
         let yaml = gateway_yaml("").replace("secret: k\n", "secret: e\n");
         for harness in [CLAUDE, OPENCODE] {
             let out = files_for(&yaml, harness);
-            assert!(srt_lists(&out).1.is_empty());
+            assert_eq!(srt_lists(&out).1, Vec::<String>::new());
             let text = &find(&out, AGENTGATEWAY_CONFIG_PATH).contents;
             assert!(
                 text.contains("      apiKey: $EXAMPLE_MODEL_KEY\n"),

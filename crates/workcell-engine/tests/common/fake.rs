@@ -70,7 +70,7 @@ impl FakeHarness {
 }
 
 impl Harness for FakeHarness {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "fake"
     }
 
@@ -292,7 +292,10 @@ impl Rig {
             .filter(|path| {
                 path.file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("alive-") && n.ends_with(".lock"))
+                    .is_some_and(|n| n.starts_with("alive-"))
+                    && path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("lock"))
             })
             .collect();
         assert_eq!(locks.len(), expected, "fake agent launches: {locks:?}");

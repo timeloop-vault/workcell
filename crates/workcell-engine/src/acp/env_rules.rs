@@ -60,6 +60,7 @@ fn listed(list: &[&str], name: &str) -> bool {
 }
 
 /// Whether `name` is a credential name: listed, or ending in a credential suffix.
+#[must_use]
 pub fn is_credential_name(name: &str) -> bool {
     if listed(CREDENTIAL_NAMES, name) {
         return true;
@@ -69,11 +70,13 @@ pub fn is_credential_name(name: &str) -> bool {
 }
 
 /// Whether the engine owns `name` (it sets it to a session path).
+#[must_use]
 pub fn is_engine_owned_name(name: &str) -> bool {
     listed(ENGINE_OWNED_NAMES, name)
 }
 
 /// Whether `name` is a proxy variable that srt sets.
+#[must_use]
 pub fn is_proxy_name(name: &str) -> bool {
     listed(PROXY_NAMES, name)
 }

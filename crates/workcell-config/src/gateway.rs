@@ -185,7 +185,7 @@ impl GatewayPlan {
 /// and `anthropic-beta`. In `subscription` mode every entry also carries the `anthropic-beta`
 /// `set` (OAuth flag); `set` runs after `replace`.
 ///
-/// The Anthropic shapes were measured against a real agentgateway 1.8.1. The OpenAI variant
+/// The Anthropic shapes were measured against a real `agentgateway` 1.8.1. The `OpenAI` variant
 /// (the `openai-compatible` provider, ADR-0021) uses the same mechanism and was not measured
 /// against a real binary.
 fn header_allowlist(anthropic: bool, subscription: bool) -> Vec<Conditional<'static>> {
@@ -324,6 +324,8 @@ struct Dynamic<'a> {
 /// readiness listeners.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+// The fields mirror the agentgateway config keys (adminAddr, readinessAddr, statsAddr).
+#[allow(clippy::struct_field_names)]
 struct Management<'a> {
     admin_addr: &'a str,
     readiness_addr: &'a str,

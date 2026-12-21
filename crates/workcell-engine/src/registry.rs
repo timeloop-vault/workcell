@@ -105,7 +105,7 @@ impl<E> Inner<E> {
             payload: json!({ "message": message }),
         };
         let log = self.log.clone();
-        let written = tokio::task::spawn_blocking(move || log.append(event)).await;
+        let written = tokio::task::spawn_blocking(move || log.append(&event)).await;
         if !matches!(written, Ok(Ok(_))) {
             self.shared().failures.insert(run_id.to_owned(), message);
         }
@@ -168,6 +168,11 @@ impl<E: Engine + 'static> RunRegistry<E> {
     /// nothing is written and the id stays free. Refused with [`StartError::AlreadyExists`] when
     /// `run_id` is active or has any event.
     /// Different run ids run at the same time.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StartError`] when the workflow is not runnable, the run id already exists, or
+    /// the log cannot be read.
     pub async fn start(
         &self,
         run_id: String,
@@ -236,6 +241,10 @@ impl<E: Engine + 'static> RunRegistry<E> {
     }
 
     /// The status of one run, or `None` when it is neither active nor in the log.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EngineError`] when the log cannot be read or its events cannot be folded.
     pub async fn status(&self, run_id: &str) -> Result<Option<RunStatus>, EngineError> {
         let log = self.inner.log.clone();
         let id = run_id.to_owned();
@@ -251,6 +260,10 @@ impl<E: Engine + 'static> RunRegistry<E> {
 
     /// The status of every run in the log, ordered by first event, then active runs that have no
     /// events yet. This is the full status, steps included.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EngineError`] when the log cannot be read or its events cannot be folded.
     pub async fn list(&self) -> Result<Vec<RunStatus>, EngineError> {
         let log = self.inner.log.clone();
         let before = self.inner.shared().active.clone();
@@ -312,6 +325,11 @@ impl<E: Engine + 'static> RunRegistry<E> {
     /// log. A run whose workflow is not found, or differs from the stored one, is marked failed
     /// with a "could not resume" message so the next start leaves it alone. Runs that are active
     /// already are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EngineError`] when the run ids or events cannot be read from the log, or the
+    /// blocking task that reads them fails to join.
     pub async fn resume_interrupted<F>(&self, lookup: F) -> Result<ResumeReport, EngineError>
     where
         F: Fn(&str) -> Option<Workflow>,

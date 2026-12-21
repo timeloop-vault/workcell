@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use workcell_engine::{
-    EventKind, EventLog, LocalEngine, NewEvent, RunRegistry, StepError, StepExecutor, StepOutput,
-    StepRequest, Workflow, parse_workflow,
+    Event, EventKind, EventLog, LocalEngine, NewEvent, RunRegistry, RunStatus, StepError,
+    StepExecutor, StepOutput, StepRequest, Workflow, parse_workflow,
 };
 
 use super::{WorkflowMap, is_valid_run_id, openapi, router};
@@ -92,14 +92,17 @@ async fn within<F: std::future::Future>(future: F) -> F::Output {
 }
 
 fn workflow(name: &str, steps: &[&str]) -> Workflow {
+    use std::fmt::Write as _;
     let mut text = format!(
         "document:\n  dsl: 1.0.0\n  namespace: example\n  name: {name}\n  version: 0.1.0\ndo:\n"
     );
     for step in steps {
-        text.push_str(&format!(
+        write!(
+            text,
             "  - {step}:\n      call: agent-session:1.0.0@default\n      \
              with: {{ agent: a, prompt: p, cwd: /work }}\n"
-        ));
+        )
+        .unwrap();
     }
     parse_workflow(&text).unwrap()
 }
@@ -334,7 +337,7 @@ async fn a_workflow_the_engine_cannot_run_is_422_and_starts_nothing() {
     reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "workflow_not_runnable");
     assert!(reply.text.contains("not executable yet"), "{}", reply.text);
     assert!(rig.registry.status("r").await.unwrap().is_none());
-    assert!(rig.log.events("r").unwrap().is_empty());
+    assert_eq!(rig.log.events("r").unwrap(), Vec::<Event>::new());
     // The run id is still free.
     let reply = rig.post(r#"{"workflow":"quick","run_id":"r"}"#).await;
     assert_eq!(reply.status, StatusCode::ACCEPTED);
@@ -379,7 +382,7 @@ async fn invalid_run_ids_are_400() {
     rig.post(r#"{"workflow":"quick","run_id":7}"#)
         .await
         .assert_error(StatusCode::BAD_REQUEST, "invalid_request");
-    assert!(rig.registry.list().await.unwrap().is_empty());
+    assert_eq!(rig.registry.list().await.unwrap(), Vec::<RunStatus>::new());
 }
 
 #[tokio::test]
@@ -391,7 +394,7 @@ async fn bad_request_bodies_are_400_invalid_request() {
         "{",
         "[]",
         "null",
-        r#"{}"#,
+        r"{}",
         r#"{"input":{}}"#,
         r#"{"workflow":5}"#,
         r#"{"workflow":"quick","surprise":true}"#,
@@ -406,7 +409,7 @@ async fn bad_request_bodies_are_400_invalid_request() {
         );
         reply.assert_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    assert!(rig.registry.list().await.unwrap().is_empty());
+    assert_eq!(rig.registry.list().await.unwrap(), Vec::<RunStatus>::new());
 }
 
 // GET /v1/runs/{id} -----------------------------------------------------------------------------
@@ -475,7 +478,7 @@ async fn a_corrupt_log_is_a_500_that_leaks_nothing() {
     let rig = Rig::new();
     // A run_started event without its workflow: the status cannot be read.
     rig.log
-        .append(NewEvent {
+        .append(&NewEvent {
             run_id: "bad".to_owned(),
             step_path: None,
             attempt: None,

@@ -12,8 +12,9 @@ use common::{steps, workflow};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use workcell_engine::{
-    Engine, EngineError, EventKind, EventLog, LocalEngine, RunOutcome, RunPhase, RunRegistry,
-    RunStatus, StartError, StepError, StepExecutor, StepOutput, StepPhase, StepRequest, Workflow,
+    Engine, EngineError, Event, EventKind, EventLog, LocalEngine, ResumeFailure, ResumeReport,
+    RunOutcome, RunPhase, RunRegistry, RunStatus, StartError, StepError, StepExecutor, StepOutput,
+    StepPhase, StepRequest, Workflow,
 };
 
 /// A step executor the test controls. Steps named in `blocking` wait until the test releases them;
@@ -282,7 +283,7 @@ async fn unknown_id_has_no_status_and_list_returns_every_run() {
     let exec = Gated::blocking(&["a"]);
     let (_log, registry) = setup(&exec);
     assert!(registry.status("nope").await.unwrap().is_none());
-    assert!(registry.list().await.unwrap().is_empty());
+    assert_eq!(registry.list().await.unwrap(), Vec::<RunStatus>::new());
     // Waiting for an id that is not active returns at once.
     within(registry.wait("nope")).await;
 
@@ -306,7 +307,7 @@ async fn list_reports_an_unreadable_run_as_failed_and_keeps_the_others() {
     let (log, registry) = setup(&exec);
     let workflow_json: Value = serde_json::to_value(steps(&["a"])).unwrap();
     let append = |run_id: &str, kind: EventKind, payload: Value| {
-        log.append(workcell_engine::NewEvent {
+        log.append(&workcell_engine::NewEvent {
             run_id: run_id.to_owned(),
             step_path: None,
             attempt: None,
@@ -394,7 +395,7 @@ fn a_restarted_process_sees_the_run_interrupted_and_resumes_it() {
             .await
             .unwrap();
         assert_eq!(report.resumed, ["r"]);
-        assert!(report.failed.is_empty());
+        assert_eq!(report.failed, Vec::<ResumeFailure>::new());
         second.entered(1).await;
         assert_eq!(state_of(&registry, "r").await, RunPhase::Running);
 
@@ -410,9 +411,9 @@ fn a_restarted_process_sees_the_run_interrupted_and_resumes_it() {
 
 #[tokio::test]
 async fn resume_with_an_unknown_workflow_fails_the_run_once() {
-    let (log, registry) = interrupted_run("r").await;
+    let (log, registry) = interrupted_run("r");
     let report = registry.resume_interrupted(|_| None).await.unwrap();
-    assert!(report.resumed.is_empty());
+    assert_eq!(report.resumed, Vec::<String>::new());
     assert_eq!(report.failed.len(), 1);
     assert_eq!(report.failed[0].run_id, "r");
     assert!(report.failed[0].message.contains("could not resume"));
@@ -428,18 +429,18 @@ async fn resume_with_an_unknown_workflow_fails_the_run_once() {
     );
 
     let again = registry.resume_interrupted(|_| None).await.unwrap();
-    assert!(again.resumed.is_empty());
-    assert!(again.failed.is_empty());
+    assert_eq!(again.resumed, Vec::<String>::new());
+    assert_eq!(again.failed, Vec::<ResumeFailure>::new());
 }
 
 #[tokio::test]
 async fn resume_with_a_changed_workflow_fails_the_run() {
-    let (_log, registry) = interrupted_run("r").await;
+    let (_log, registry) = interrupted_run("r");
     let report = registry
         .resume_interrupted(|_| Some(steps(&["a", "other"])))
         .await
         .unwrap();
-    assert!(report.resumed.is_empty());
+    assert_eq!(report.resumed, Vec::<String>::new());
     assert_eq!(report.failed.len(), 1);
     assert!(report.failed[0].message.contains("could not resume"));
     assert!(report.failed[0].message.contains("changed"));
@@ -449,7 +450,7 @@ async fn resume_with_a_changed_workflow_fails_the_run() {
         .resume_interrupted(|_| Some(steps(&["a", "other"])))
         .await
         .unwrap();
-    assert_eq!(again, Default::default());
+    assert_eq!(again, ResumeReport::default());
 }
 
 #[tokio::test]
@@ -470,7 +471,7 @@ async fn completed_and_failed_runs_are_not_resumed() {
         .resume_interrupted(|_| Some(steps(&["a"])))
         .await
         .unwrap();
-    assert_eq!(report, Default::default());
+    assert_eq!(report, ResumeReport::default());
     assert_eq!(fresh.count("a"), 0);
     assert_eq!(fresh.count("bad"), 0);
     assert_eq!(state_of(&restarted, "good").await, RunPhase::Completed);
@@ -485,6 +486,8 @@ impl Engine for FailingEngine {
         Ok(())
     }
 
+    // The trait method is async; this stub has nothing to await.
+    #[allow(clippy::unused_async_trait_impl)]
     async fn run(
         &self,
         run_id: &str,
@@ -538,7 +541,7 @@ async fn an_executor_rejection_is_refused_at_start_and_writes_nothing() {
         }
         other => panic!("expected NotRunnable, got {other:?}"),
     }
-    assert!(log.events("r").unwrap().is_empty());
+    assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
     assert!(registry.status("r").await.unwrap().is_none());
     assert_eq!(exec.count("a"), 0);
 }
@@ -555,14 +558,14 @@ async fn an_unsupported_workflow_is_refused_and_the_id_stays_free() {
         }
         other => panic!("expected NotRunnable, got {other:?}"),
     }
-    assert!(log.events("r").unwrap().is_empty());
+    assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
     // The same id starts a valid workflow afterwards.
     start(&registry, "r", steps(&["a"])).await;
     assert_eq!(finish(&registry, "r").await.state, RunPhase::Completed);
 }
 
 /// A registry whose log holds run `run_id` interrupted after step `a` completed.
-async fn interrupted_run(run_id: &str) -> (EventLog, Registry) {
+fn interrupted_run(run_id: &str) -> (EventLog, Registry) {
     let log = EventLog::open_in_memory().unwrap();
     let workflow_json: Value = serde_json::to_value(steps(&["a", "b"])).unwrap();
     let events = [
@@ -582,7 +585,7 @@ async fn interrupted_run(run_id: &str) -> (EventLog, Registry) {
         (Some("/do/1/b"), Some(1), EventKind::StepStarted, json!({})),
     ];
     for (path, attempt, kind, payload) in events {
-        log.append(workcell_engine::NewEvent {
+        log.append(&workcell_engine::NewEvent {
             run_id: run_id.to_owned(),
             step_path: path.map(str::to_owned),
             attempt,

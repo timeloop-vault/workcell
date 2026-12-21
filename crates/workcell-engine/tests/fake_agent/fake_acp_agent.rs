@@ -33,6 +33,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// What the agent does. Every field is optional.
+// The scenario is a bag of independent on/off switches read from JSON; a state enum would not
+// fit them.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Scenario {
@@ -118,7 +121,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn journal(&self, entry: Value) {
+    fn journal(&self, entry: &Value) {
         let mut line = entry.to_string();
         line.push('\n');
         let written = OpenOptions::new()
@@ -254,7 +257,7 @@ async fn run_turn(
         } = step
         else {
             if matches!(step, Step::Notification { .. } | Step::UnknownUpdate) {
-                fake.journal(json!({"ev": "sent_raw", "step": format!("{step:?}")}));
+                fake.journal(&json!({"ev": "sent_raw", "step": format!("{step:?}")}));
             }
             notification_step(conn, session, step)?;
             continue;
@@ -297,7 +300,7 @@ async fn run_turn(
             }
             _ => (json!({"outcome": "cancelled"}), true),
         };
-        fake.journal(json!({"ev": "permission_answer", "tool_call_id": id, "answer": answer}));
+        fake.journal(&json!({"ev": "permission_answer", "tool_call_id": id, "answer": answer}));
         if rejected && matches!(fake.scenario.on_reject, OnReject::Cancel) {
             return Ok(StopReason::Cancelled);
         }
@@ -319,6 +322,8 @@ fn capabilities(scenario: &Scenario) -> AgentCapabilities {
         .session_capabilities(session)
 }
 
+// The handler registrations read best in one place, in protocol order.
+#[allow(clippy::too_many_lines)]
 fn run(scenario_path: &Path, dir: &Path) -> Result<(), Error> {
     let text = fs::read_to_string(scenario_path)
         .map_err(|e| Error::internal_error().data(format!("cannot read the scenario: {e}")))?;
@@ -347,7 +352,7 @@ fn run(scenario_path: &Path, dir: &Path) -> Result<(), Error> {
             .name("fake-acp-agent")
             .on_receive_request(
                 async move |request: InitializeRequest, responder, _conn| {
-                    on_init.journal(json!({"ev": "initialize"}));
+                    on_init.journal(&json!({"ev": "initialize"}));
                     responder.respond(
                         InitializeResponse::new(request.protocol_version)
                             .agent_capabilities(capabilities(&on_init.scenario)),
@@ -358,14 +363,14 @@ fn run(scenario_path: &Path, dir: &Path) -> Result<(), Error> {
             .on_receive_request(
                 async move |_request: NewSessionRequest, responder, _conn| {
                     let id = on_new.new_session_id();
-                    on_new.journal(json!({"ev": "new_session", "id": id}));
+                    on_new.journal(&json!({"ev": "new_session", "id": id}));
                     responder.respond(NewSessionResponse::new(id))
                 },
                 agent_client_protocol::on_receive_request!(),
             )
             .on_receive_request(
                 async move |request: ResumeSessionRequest, responder, _conn| {
-                    on_resume.journal(json!({"ev": "resume", "id": &*request.session_id.0}));
+                    on_resume.journal(&json!({"ev": "resume", "id": &*request.session_id.0}));
                     if on_resume.scenario.resume_fails || !on_resume.knows(&request.session_id) {
                         return responder.respond_with_error(Error::invalid_params());
                     }
@@ -375,7 +380,7 @@ fn run(scenario_path: &Path, dir: &Path) -> Result<(), Error> {
             )
             .on_receive_request(
                 async move |request: LoadSessionRequest, responder, conn| {
-                    on_load.journal(json!({"ev": "load", "id": &*request.session_id.0}));
+                    on_load.journal(&json!({"ev": "load", "id": &*request.session_id.0}));
                     if on_load.scenario.load_fails || !on_load.knows(&request.session_id) {
                         return responder.respond_with_error(Error::invalid_params());
                     }
@@ -398,7 +403,7 @@ fn run(scenario_path: &Path, dir: &Path) -> Result<(), Error> {
                         })
                         .collect::<Vec<_>>()
                         .join("");
-                    on_prompt.journal(json!({
+                    on_prompt.journal(&json!({
                         "ev": "prompt",
                         "session": &*request.session_id.0,
                         "text": text,
@@ -424,14 +429,14 @@ fn run(scenario_path: &Path, dir: &Path) -> Result<(), Error> {
             )
             .on_receive_notification(
                 async move |_cancel: CancelNotification, _conn| {
-                    on_cancel.journal(json!({"ev": "cancel"}));
+                    on_cancel.journal(&json!({"ev": "cancel"}));
                     Ok(())
                 },
                 agent_client_protocol::on_receive_notification!(),
             )
             .on_receive_request(
                 async move |request: CloseSessionRequest, responder, _conn| {
-                    on_close.journal(json!({"ev": "close", "id": &*request.session_id.0}));
+                    on_close.journal(&json!({"ev": "close", "id": &*request.session_id.0}));
                     responder.respond(CloseSessionResponse::new())
                 },
                 agent_client_protocol::on_receive_request!(),
@@ -479,7 +484,7 @@ fn main() {
     let cwd = std::env::current_dir()
         .ok()
         .map(|cwd| cwd.to_string_lossy().into_owned());
-    fake.journal(json!({
+    fake.journal(&json!({
         "ev": "start",
         "env": env,
         "home": home,
@@ -489,7 +494,7 @@ fn main() {
         "settings": settings,
     }));
     let result = run(Path::new(&scenario), &dir);
-    fake.journal(json!({"ev": "exit", "ok": result.is_ok()}));
+    fake.journal(&json!({"ev": "exit", "ok": result.is_ok()}));
     if let Err(error) = result {
         eprintln!("fake agent: {error}");
         std::process::exit(1);

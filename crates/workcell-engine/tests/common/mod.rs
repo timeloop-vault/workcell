@@ -4,6 +4,7 @@
 pub mod fake;
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -154,7 +155,8 @@ pub fn agent_at(indent: usize, name: &str, extra: &str) -> String {
          {pad}    with: {{ agent: a, prompt: p, cwd: /work }}\n"
     );
     for line in extra.lines() {
-        text.push_str(&format!("{pad}    {line}\n"));
+        // Writing to a `String` cannot fail.
+        writeln!(text, "{pad}    {line}").unwrap();
     }
     text
 }

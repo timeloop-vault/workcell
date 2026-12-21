@@ -83,6 +83,8 @@ fn minimal_two_step_workflow() {
     assert!(second.permissions.is_empty());
 }
 
+// One long expected-model literal; splitting it would hide the whole-document comparison.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn full_workflow_parses_to_expected_model() {
     let wf = parse_workflow(FULL).unwrap();
@@ -377,7 +379,7 @@ fn missing_required_fields() {
     assert_eq!(
         err(no_do),
         WorkflowError::MissingField {
-            path: "".into(),
+            path: String::new(),
             field: "do".into()
         }
     );

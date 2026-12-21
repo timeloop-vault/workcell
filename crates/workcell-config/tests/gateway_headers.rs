@@ -156,17 +156,20 @@ fn start_stub() -> (u16, Arc<Mutex<Vec<Headers>>>) {
 
 /// Sends one request with `headers` and returns the raw answer.
 fn send(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> String {
+    use std::fmt::Write as _;
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
     let mut req = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
     for (n, v) in headers {
-        req.push_str(&format!("{n}: {v}\r\n"));
+        write!(req, "{n}: {v}\r\n").unwrap();
     }
-    req.push_str(&format!(
+    write!(
+        req,
         "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
-    ));
+    )
+    .unwrap();
     stream.write_all(req.as_bytes()).unwrap();
     let mut out = Vec::new();
     stream.read_to_end(&mut out).ok();

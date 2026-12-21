@@ -15,6 +15,7 @@
 //! running, and the next `serve` start refuses because the readiness address still answers. In a
 //! deployment `serve` is the container's main process, so its death ends the container.
 
+use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream as StdTcpStream};
 use std::process::{Child, Command, Stdio};
@@ -140,7 +141,7 @@ fn launch_command(config: &GatewayConfig) -> (String, Vec<String>) {
 /// `setpriv` to `user` around `program`.
 ///
 /// `serve` does not ask for a parent-death signal (`--pdeathsig`). Measured in the pod (kernel
-/// 6.8.0-117, util-linux setpriv 2.38.1, AppArmor), 3 of 3 times: the gateway survives a SIGKILL
+/// 6.8.0-117, util-linux setpriv 2.38.1, `AppArmor`), 3 of 3 times: the gateway survives a SIGKILL
 /// of `serve` with `--pdeathsig=TERM` on the same `setpriv` and with a second `setpriv` after the
 /// uid change. The signal is lost whenever a uid change is anywhere in the exec chain. The
 /// mechanism was not confirmed. The accepted residual: a SIGKILL of `serve` leaves the gateway
@@ -166,7 +167,11 @@ fn drop_to(user: HarnessUser, program: &str, args: &[String]) -> (String, Vec<St
 fn session_key() -> Result<String, GatewayError> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(GatewayError::Random)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(bytes.iter().fold(String::with_capacity(64), |mut key, b| {
+        // Writing to a `String` cannot fail.
+        let _ = write!(key, "{b:02x}");
+        key
+    }))
 }
 
 /// Copies the child's lines to serve's stderr with a prefix. Ends when the pipe closes.

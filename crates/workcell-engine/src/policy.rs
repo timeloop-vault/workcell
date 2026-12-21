@@ -47,6 +47,7 @@ pub struct PolicyError {
 }
 
 /// The action for a tool call of `kind`: the lower of the agent ceiling and the step entry.
+#[must_use]
 pub fn effective(
     ceiling: &BTreeMap<PermissionKind, PermissionAction>,
     step: &BTreeMap<PermissionKind, PermissionAction>,
@@ -76,6 +77,10 @@ pub fn effective(
 
 /// Reject the first step entry (in map order) that is higher than the agent ceiling. A kind the
 /// ceiling does not list counts as `Deny`.
+///
+/// # Errors
+///
+/// Returns a [`PolicyError`] for the first step entry above the ceiling.
 pub fn check_narrowing(
     ceiling: &BTreeMap<PermissionKind, PermissionAction>,
     step: &BTreeMap<PermissionKind, PermissionAction>,
@@ -109,7 +114,7 @@ mod tests {
     }
 
     fn decide(ceiling: PermissionAction, step: Option<PermissionAction>) -> Decision {
-        let step = step.map(|a| map(&[(Edit, a)])).unwrap_or_default();
+        let step = step.map_or_else(Map::default, |a| map(&[(Edit, a)]));
         effective(&map(&[(Edit, ceiling)]), &step, Some(&Edit))
     }
 

@@ -142,7 +142,7 @@ mod tests {
     use super::*;
 
     fn run_args(args: &[&str]) -> (ExitCode, String, String) {
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(&args, &mut out, &mut err);
         (
@@ -164,19 +164,19 @@ mod tests {
         let (code, out, err) = run_args(&[]);
         assert_eq!(code, ExitCode::SUCCESS);
         assert!(out.starts_with("workcell "));
-        assert!(err.is_empty());
+        assert_eq!(err, "");
     }
 
     #[test]
     fn unknown_subcommand_is_a_usage_error() {
         let (code, out, err) = run_args(&["frobnicate"]);
         assert_eq!(code, ExitCode::from(2));
-        assert!(out.is_empty());
+        assert_eq!(out, "");
         assert!(err.contains("usage:"));
     }
 
     fn strings(args: &[&str]) -> Vec<String> {
-        args.iter().map(|a| a.to_string()).collect()
+        args.iter().map(ToString::to_string).collect()
     }
 
     #[test]
@@ -189,7 +189,7 @@ mod tests {
         ] {
             let (code, out, err) = run_args(args);
             assert_eq!(code, ExitCode::from(2));
-            assert!(out.is_empty());
+            assert_eq!(out, "");
             assert!(err.contains("usage:"));
         }
     }
@@ -252,7 +252,7 @@ mod tests {
     fn unknown_harness_names_the_valid_ones_and_exits_2() {
         let (code, out, err) = run_args(&["generate", "--harness", "nope", "a", "b"]);
         assert_eq!(code, ExitCode::from(2));
-        assert!(out.is_empty());
+        assert_eq!(out, "");
         assert!(err.contains("claude-code") && err.contains("opencode"));
         assert!(err.contains("usage:"));
     }
@@ -261,7 +261,7 @@ mod tests {
     fn missing_config_is_a_failure_with_an_error_line() {
         let (code, out, err) = run_args(&["generate", "no-such-config-dir-xyz", "no-such-out-xyz"]);
         assert_eq!(code, ExitCode::from(1));
-        assert!(out.is_empty());
+        assert_eq!(out, "");
         assert!(err.starts_with("error: "));
     }
 }

@@ -93,6 +93,11 @@ pub trait Engine: Send + Sync {
     /// The checks `run` makes before it writes anything: constructs the engine cannot execute and
     /// workflows the step executor rejects. Writes nothing. [`Engine::run`] calls it first, so a
     /// caller can use it to refuse a workflow before it admits a run.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EngineError`] when the workflow uses a construct the engine cannot execute or
+    /// the step executor rejects it.
     fn preflight(&self, workflow: &Workflow) -> Result<(), EngineError>;
 
     /// Drive the run until it reaches an outcome. Calling again with the same `run_id` resumes
@@ -132,7 +137,7 @@ impl<X: StepExecutor> LocalEngine<X> {
 
     async fn append(&self, event: NewEvent) -> Result<(), EngineError> {
         let log = self.log.clone();
-        tokio::task::spawn_blocking(move || log.append(event)).await??;
+        tokio::task::spawn_blocking(move || log.append(&event)).await??;
         Ok(())
     }
 
@@ -152,6 +157,8 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
             .map_err(EngineError::ExecutorRejected)
     }
 
+    // One sequential drive loop; splitting it would scatter the resume and event-ordering logic.
+    #[allow(clippy::too_many_lines)]
     async fn run(
         &self,
         run_id: &str,
@@ -484,7 +491,7 @@ impl EventSink for LogSink {
         let event = step_event(&self.run_id, &self.step_path, self.attempt, kind, payload);
         Box::pin(async move {
             // EventLog is blocking rusqlite, so keep it off the async threads.
-            tokio::task::spawn_blocking(move || log.append(event)).await??;
+            tokio::task::spawn_blocking(move || log.append(&event)).await??;
             Ok::<(), StepEventsError>(())
         })
     }
@@ -612,17 +619,16 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                     kind: event.kind,
                     field: "step_path",
                 })?;
-                let index = match state.steps.iter().position(|s| s.path == path) {
-                    Some(index) => index,
-                    None => {
-                        state.steps.push(StepTrace {
-                            path: path.clone(),
-                            phase: StepOutcome::Started,
-                            attempts: 0,
-                            error: None,
-                        });
-                        state.steps.len() - 1
-                    }
+                let index = if let Some(index) = state.steps.iter().position(|s| s.path == path) {
+                    index
+                } else {
+                    state.steps.push(StepTrace {
+                        path: path.clone(),
+                        phase: StepOutcome::Started,
+                        attempts: 0,
+                        error: None,
+                    });
+                    state.steps.len() - 1
                 };
                 let trace = &mut state.steps[index];
                 match event.kind {
@@ -769,6 +775,8 @@ mod tests {
     }
 
     impl StepExecutor for &Fake {
+        // The trait method is async; this fake has nothing to await.
+        #[allow(clippy::unused_async_trait_impl)]
         async fn run_finished(&self, run_id: &str) -> Result<(), StepError> {
             self.finished.lock().unwrap().push(run_id.to_owned());
             if self.finish_fails.load(std::sync::atomic::Ordering::Relaxed) {
@@ -777,6 +785,8 @@ mod tests {
             Ok(())
         }
 
+        // The trait method is async; this fake has nothing to await.
+        #[allow(clippy::unused_async_trait_impl)]
         async fn execute(&self, request: StepRequest) -> Result<StepOutput, StepError> {
             let key = (request.step_path.clone(), request.attempt);
             self.calls.lock().unwrap().push(key.clone());
@@ -810,6 +820,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_steps_complete_and_are_logged() {
+        use EventKind::*;
         let log = EventLog::open_in_memory().unwrap();
         let fake = Fake::default();
         let engine = LocalEngine::new(log.clone(), &fake);
@@ -820,7 +831,6 @@ mod tests {
                 output: json!("out:two")
             }
         );
-        use EventKind::*;
         assert_eq!(
             kinds(&log),
             [
@@ -846,7 +856,7 @@ mod tests {
             matches!(&err, EngineError::NotExecutableYet { path, .. } if path == "/do/1/w"),
             "{err:?}"
         );
-        assert!(log.events("r").unwrap().is_empty());
+        assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
         assert!(fake.calls.lock().unwrap().is_empty());
     }
 
@@ -1300,6 +1310,6 @@ mod tests {
             matches!(&err, EngineError::NotExecutableYet { path, .. } if path == "/do/0/group"),
             "{err:?}"
         );
-        assert_eq!(log.events("r").unwrap(), []);
+        assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
     }
 }

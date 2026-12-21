@@ -531,14 +531,18 @@ fn an_interrupted_run_is_resumed_at_the_next_start() {
         kind,
         payload,
     };
-    log.append(event(
+    log.append(&event(
         None,
         EventKind::RunStarted,
         json!({"workflow": serde_json::to_value(&workflow).unwrap(), "input": {"task": "demo"}}),
     ))
     .unwrap();
-    log.append(event(Some("/do/0/work"), EventKind::StepStarted, json!({})))
-        .unwrap();
+    log.append(&event(
+        Some("/do/0/work"),
+        EventKind::StepStarted,
+        json!({}),
+    ))
+    .unwrap();
     drop(log);
 
     let server = world.serve();
@@ -589,7 +593,7 @@ fn a_run_of_a_changed_workflow_is_failed_not_resumed() {
         parse_workflow(&workflow_text(&world.dir).replace("do the thing", "do another thing"))
             .unwrap();
     let log = EventLog::open(world.db()).unwrap();
-    log.append(NewEvent {
+    log.append(&NewEvent {
         run_id: "old".to_owned(),
         step_path: None,
         attempt: None,
@@ -655,12 +659,12 @@ fn an_unusable_workflows_directory_fails_at_start_up() {
     };
     let broken = run(world.workflows());
     assert_eq!(broken.status.code(), Some(1));
-    assert!(broken.stdout.is_empty());
+    assert_eq!(broken.stdout, Vec::<u8>::new());
     assert!(String::from_utf8_lossy(&broken.stderr).contains("broken.yaml"));
 
     let missing = run(world.dir.path("no-such-dir"));
     assert_eq!(missing.status.code(), Some(1));
-    assert!(missing.stdout.is_empty());
+    assert_eq!(missing.stdout, Vec::<u8>::new());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("workflows directory"));
 }
 
@@ -739,14 +743,16 @@ impl Gw {
 }
 
 fn add_gateway(world: &World, proxy_host: &str) -> Gw {
-    add_gateway_with(world, proxy_host, json!({}))
+    add_gateway_with(world, proxy_host, &json!({}))
 }
 
 /// Adds a `gateway` section for the fake gateway to the world's engine config and writes its
 /// behaviour file, with `extra` keys laid over the defaults. A stray fake from a killed `serve`
 /// ends by itself after thirty seconds.
-fn add_gateway_with(world: &World, proxy_host: &str, extra: Value) -> Gw {
-    let serial = GATEWAY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+fn add_gateway_with(world: &World, proxy_host: &str, extra: &Value) -> Gw {
+    let serial = GATEWAY_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let ready_addr = free_readiness_port();
     let readiness = ready_addr.to_string();
     let dump = world.dir.path("gateway-env.json");
@@ -866,7 +872,7 @@ fn the_session_key_does_not_reach_the_harness() {
 #[test]
 fn serve_listens_only_once_the_gateway_is_ready() {
     let world = World::new("gatewayready", &hello());
-    let gateway = add_gateway_with(&world, "127.0.0.1", json!({"ready_after_ms": 1500}));
+    let gateway = add_gateway_with(&world, "127.0.0.1", &json!({"ready_after_ms": 1500}));
     let spawned = Instant::now();
     let server = world.serve();
     // The fake starts after serve does, so its 1.5 s of not-ready begin after `spawned`. A serve
@@ -886,7 +892,7 @@ fn a_gateway_that_exits_before_it_is_ready_stops_serve_before_listening() {
     let gateway = add_gateway_with(
         &world,
         "127.0.0.1",
-        json!({"ready_after_ms": 60_000, "exit_after_ms": 300}),
+        &json!({"ready_after_ms": 60_000, "exit_after_ms": 300}),
     );
     let output = run_serve(&world);
     assert_eq!(output.status.code(), Some(1));
@@ -907,7 +913,7 @@ fn a_gateway_that_dies_while_serving_stops_serve_with_status_1() {
     let gateway = add_gateway_with(
         &world,
         "127.0.0.1",
-        json!({"ready_after_ms": 0, "exit_after_ms": 4000}),
+        &json!({"ready_after_ms": 0, "exit_after_ms": 4000}),
     );
     let mut server = world.serve();
     assert_eq!(server.get("/v1/runs").status, 200);
@@ -947,7 +953,7 @@ fn a_terminated_serve_stops_the_gateway_and_exits_cleanly() {
 #[test]
 fn a_terminated_serve_that_is_still_waiting_for_the_gateway_stops_it_and_exits_cleanly() {
     let world = World::new("gatewaytermearly", &hello());
-    let gateway = add_gateway_with(&world, "127.0.0.1", json!({"ready_after_ms": 25_000}));
+    let gateway = add_gateway_with(&world, "127.0.0.1", &json!({"ready_after_ms": 25_000}));
     let mut child = Command::new(env!("CARGO_BIN_EXE_workcell"))
         .args(["serve", "--config"])
         .arg(world.config())

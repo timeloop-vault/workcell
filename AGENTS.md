@@ -75,7 +75,14 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 ## Rust conventions
 
 - Edition 2024, stable toolchain.
-- `cargo fmt` clean. Clippy with warnings denied.
+- `cargo fmt` clean. Clippy with warnings denied, and `clippy::pedantic` denied workspace-wide
+  (`[workspace.lints.clippy]` in the root `Cargo.toml`,
+  `pedantic = { level = "deny", priority = -1 }`). Every crate inherits workspace lints with
+  `[lints] workspace = true`.
+- Fix the code rather than allow a lint. No crate-, module- or workspace-level allows of pedantic
+  lints. When an allow is truly needed, put `#[allow(clippy::<lint>)]` on the one item, with a
+  comment saying the specific reason. This includes `too_many_lines`: use an item-level allow with
+  a reason, not a `clippy.toml` threshold.
 - `unsafe` is forbidden by workspace lint (`unsafe_code = "forbid"`). Lifting it needs an ADR.
 - Libraries return typed errors (`thiserror` once the first real error type is added). Use
   `anyhow` only in the binary crate.

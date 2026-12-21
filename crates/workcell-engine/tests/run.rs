@@ -5,8 +5,8 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 use workcell_engine::{
-    Engine, EngineError, EventKind, EventKind::*, EventLog, LocalEngine, NewEvent, RunOutcome,
-    StepErrorKind, StepEvents, StepEventsError, TaskKind,
+    Engine, EngineError, Event, EventKind, EventKind::*, EventLog, LocalEngine, NewEvent,
+    RunOutcome, StepErrorKind, StepEvents, StepEventsError, StepRequest, TaskKind,
 };
 
 fn engine(log: &EventLog, exec: &FakeExecutor) -> LocalEngine<FakeExecutor> {
@@ -91,7 +91,7 @@ async fn rerun_of_completed_run_does_nothing() {
 
     let second = eng.run("r", &workflow, json!({})).await.unwrap();
     assert_eq!(first, second);
-    assert!(exec.calls().is_empty());
+    assert_eq!(exec.calls(), Vec::<StepRequest>::new());
     assert_eq!(events(&log, "r"), before);
 }
 
@@ -184,7 +184,7 @@ async fn interrupted_step_is_run_again_as_next_attempt() {
     let TaskKind::AgentSession(call) = &workflow.tasks[0].kind else {
         panic!("first task is an agent step");
     };
-    log.append(NewEvent {
+    log.append(&NewEvent {
         run_id: "r".to_owned(),
         step_path: None,
         attempt: None,
@@ -192,7 +192,7 @@ async fn interrupted_step_is_run_again_as_next_attempt() {
         payload: json!({ "workflow": serde_json::to_value(&workflow).unwrap(), "input": input }),
     })
     .unwrap();
-    log.append(NewEvent {
+    log.append(&NewEvent {
         run_id: "r".to_owned(),
         step_path: Some("/do/0/one".to_owned()),
         attempt: Some(1),
@@ -217,7 +217,7 @@ async fn interrupted_step_is_run_again_as_next_attempt() {
 
 /// Append `run_started` the way the engine writes it.
 fn seed_run_started(log: &EventLog, workflow: &workcell_engine::Workflow, input: &Value) {
-    log.append(NewEvent {
+    log.append(&NewEvent {
         run_id: "r".to_owned(),
         step_path: None,
         attempt: None,
@@ -244,7 +244,7 @@ fn seed_step(
     } else {
         payload
     };
-    log.append(NewEvent {
+    log.append(&NewEvent {
         run_id: "r".to_owned(),
         step_path: Some(format!("/do/{index}/{}", task.name)),
         attempt: Some(1),
@@ -345,7 +345,7 @@ async fn resume_with_all_steps_completed_only_appends_run_completed() {
             output: json!("rec:two")
         }
     );
-    assert!(exec.calls().is_empty());
+    assert_eq!(exec.calls(), Vec::<StepRequest>::new());
     let events = events(&log, "r");
     let completed: Vec<_> = events.iter().filter(|e| e.kind == RunCompleted).collect();
     assert_eq!(completed.len(), 1);
@@ -394,7 +394,7 @@ async fn different_workflow_for_same_run_id_is_rejected() {
         "{err:?}"
     );
     assert_eq!(events(&log, "r"), before);
-    assert!(exec.calls().is_empty());
+    assert_eq!(exec.calls(), Vec::<StepRequest>::new());
 }
 
 #[tokio::test]
@@ -412,7 +412,7 @@ async fn different_input_for_same_run_id_is_rejected() {
         "{err:?}"
     );
     assert_eq!(events(&log, "r"), before);
-    assert!(exec.calls().is_empty());
+    assert_eq!(exec.calls(), Vec::<StepRequest>::new());
 }
 
 #[tokio::test]
@@ -532,8 +532,8 @@ async fn assert_not_executable(workflow: &workcell_engine::Workflow, path: &str)
         matches!(&err, EngineError::NotExecutableYet { path: p, .. } if p == path),
         "{err:?}"
     );
-    assert!(events(&log, "r").is_empty());
-    assert!(exec.calls().is_empty());
+    assert_eq!(events(&log, "r"), Vec::<Event>::new());
+    assert_eq!(exec.calls(), Vec::<StepRequest>::new());
 }
 
 #[tokio::test]
@@ -548,8 +548,8 @@ async fn full_fixture_parses_but_is_not_executable_yet() {
         matches!(err, EngineError::NotExecutableYet { .. }),
         "{err:?}"
     );
-    assert!(events(&log, "r").is_empty());
-    assert!(exec.calls().is_empty());
+    assert_eq!(events(&log, "r"), Vec::<Event>::new());
+    assert_eq!(exec.calls(), Vec::<StepRequest>::new());
 }
 
 #[tokio::test]
@@ -652,8 +652,8 @@ async fn rerun_hands_earlier_attempt_events_to_the_executor() {
     let eng = engine(&log, &exec);
     eng.run("r", &workflow, json!({})).await.unwrap();
     let first = exec.calls();
-    assert!(first[0].prior_events.is_empty());
-    assert!(first[1].prior_events.is_empty());
+    assert_eq!(first[0].prior_events, Vec::<Event>::new());
+    assert_eq!(first[1].prior_events, Vec::<Event>::new());
     exec.clear_calls();
 
     eng.run("r", &workflow, json!({})).await.unwrap();
@@ -693,8 +693,8 @@ async fn executor_validation_failure_stops_the_run_with_nothing_logged() {
             if e.message == "unknown agent `a`" && e.kind == StepErrorKind::Failed),
         "{err:?}"
     );
-    assert!(events(&log, "r").is_empty());
-    assert!(exec.calls().is_empty());
+    assert_eq!(events(&log, "r"), Vec::<Event>::new());
+    assert_eq!(exec.calls(), Vec::<StepRequest>::new());
 }
 
 #[tokio::test]
@@ -731,7 +731,7 @@ async fn engine_owned_kinds_cannot_be_emitted() {
         let err = events.emit(kind, json!({})).await.unwrap_err();
         assert!(matches!(err, StepEventsError::EngineOwnedKind(k) if k == kind));
     }
-    assert!(recorder.events().is_empty());
+    assert_eq!(recorder.events(), Vec::<(EventKind, Value)>::new());
     events.emit(TurnEnded, json!({"a": 1})).await.unwrap();
     assert_eq!(recorder.events(), [(TurnEnded, json!({"a": 1}))]);
     StepEvents::discard()

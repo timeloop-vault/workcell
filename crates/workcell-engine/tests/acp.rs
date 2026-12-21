@@ -9,7 +9,7 @@ use common::fake::*;
 use serde_json::{Value, json};
 use workcell_engine::executor::EmitFuture;
 use workcell_engine::{
-    Engine, EngineError, EventKind, EventKind::*, EventLog, EventSink, NewEvent,
+    Engine, EngineError, Event, EventKind, EventKind::*, EventLog, EventSink, NewEvent,
     PermissionAction::*, PermissionKind::*, RunOutcome, StepError, StepEvents, StepEventsError,
     StepExecutor, StepRequest, TaskKind,
 };
@@ -133,7 +133,11 @@ async fn every_streamed_chunk_is_in_the_output_when_the_turn_ends() {
             .await
             .unwrap(),
     );
-    let expected: String = (0..300).map(|n| format!("{n},")).collect();
+    let expected = (0..300).fold(String::new(), |mut text, n| {
+        use std::fmt::Write as _;
+        write!(text, "{n},").unwrap();
+        text
+    });
     assert_eq!(output["text"], expected);
     rig.assert_all_exited(1).await;
 }
@@ -565,7 +569,7 @@ async fn a_deny_where_the_agent_continues_completes_and_lists_the_denial() {
             "denied": [{"kind": "edit", "title": "Edit a"}],
         })
     );
-    assert!(rig.of_kind(RUN, StepFailed).is_empty());
+    assert_eq!(rig.of_kind(RUN, StepFailed), Vec::<Event>::new());
     rig.assert_all_exited(1).await;
 }
 
@@ -646,7 +650,7 @@ async fn run_with_failing_sink(rig: &Rig) -> StepError {
         attempt: 1,
         call,
         run_input: json!({}),
-        prior_outputs: Default::default(),
+        prior_outputs: std::collections::BTreeMap::default(),
         prior_events: Vec::new(),
         events: StepEvents::new(std::sync::Arc::new(FailingSink)),
     };
@@ -860,7 +864,7 @@ fn copy_events_until(from: &Rig, run: &str, last: EventKind) -> EventLog {
     let log = EventLog::open_in_memory().unwrap();
     for event in from.events(run) {
         let stop = event.kind == last;
-        log.append(NewEvent {
+        log.append(&NewEvent {
             run_id: event.run_id,
             step_path: event.step_path,
             attempt: event.attempt,

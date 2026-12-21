@@ -89,7 +89,7 @@ pub enum AcpError {
     #[error(
         "the harness process group {pid} could not be stopped ({}){}",
         if *signal_failed { "the kill signal was not delivered" } else { "it did not exit after the kill signal" },
-        cause.as_deref().map(|c| format!("; the turn had already failed: {c}")).unwrap_or_default()
+        cause.as_deref().map_or_else(String::new, |c| format!("; the turn had already failed: {c}"))
     )]
     HarnessStuck {
         /// The leader's process id, which is also the group id.
@@ -118,6 +118,7 @@ pub enum AcpError {
 impl AcpError {
     /// The harness's last stderr output, when it exited abnormally. For a human to read; keep it
     /// out of the event log.
+    #[must_use]
     pub fn stderr_tail(&self) -> Option<&str> {
         match self {
             Self::HarnessExited { stderr_tail, .. } => Some(stderr_tail),
@@ -126,6 +127,8 @@ impl AcpError {
     }
 
     /// Wrap an error from the protocol crate.
+    // Used as a `map_err` function pointer, which hands the error over by value.
+    #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn protocol(error: agent_client_protocol::Error) -> Self {
         Self::Protocol(error.to_string())
     }

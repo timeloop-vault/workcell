@@ -34,17 +34,23 @@ const TASK_KIND_KEYS: &[&str] = &[
 ///
 /// Anything outside the Workcell subset of Serverless Workflow, and anything unknown, is an error
 /// that carries a path into the document. Nothing is ignored.
+///
+/// # Errors
+///
+/// Returns a [`WorkflowError`] when the text is not valid YAML, or is not a valid Workcell
+/// workflow.
 pub fn parse_workflow(yaml: &str) -> Result<Workflow, WorkflowError> {
     let mut options = serde_saphyr::Options::default();
     // YAML 1.2 behaviour: only true/false are booleans, so an unquoted `no` or `on` stays a string.
     options.strict_booleans = true;
     // A repeated mapping key is an error, never "last one wins".
     options.duplicate_keys = serde_saphyr::options::DuplicateKeyPolicy::Error;
-    let value: Value = serde_saphyr::from_str_with_options(yaml, options).map_err(yaml_error)?;
+    let value: Value =
+        serde_saphyr::from_str_with_options(yaml, options).map_err(|err| yaml_error(&err))?;
     build_workflow(&value)
 }
 
-fn yaml_error(err: serde_saphyr::Error) -> WorkflowError {
+fn yaml_error(err: &serde_saphyr::Error) -> WorkflowError {
     let location = err.location();
     WorkflowError::Yaml {
         message: err.without_snippet().to_string(),

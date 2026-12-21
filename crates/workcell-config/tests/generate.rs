@@ -309,7 +309,7 @@ fn the_engine_loads_the_claude_code_config() {
         assert_eq!(agent.harness.name(), "claude-code");
         let spec = agent.harness.launch();
         assert_eq!(spec.command, "claude-agent-acp");
-        assert!(spec.args.is_empty());
+        assert_eq!(spec.args, Vec::<String>::new());
         assert_eq!(
             spec.env_passthrough,
             ["CLAUDE_CODE_EXECUTABLE", "EXAMPLE_FLAG"]
@@ -353,7 +353,7 @@ fn the_engine_loads_the_opencode_config() {
         let spec = agent.harness.launch();
         assert_eq!(spec.command, "opencode");
         assert_eq!(spec.args, ["acp"]);
-        assert!(spec.env_passthrough.is_empty());
+        assert_eq!(spec.env_passthrough, Vec::<String>::new());
         assert_eq!(
             json(&spec.env_fixed[OPENCODE_CONFIG_ENV]),
             json(&find(&files, OPENCODE_CONFIG_PATH).contents)

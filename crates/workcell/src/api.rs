@@ -1,4 +1,4 @@
-//! The control plane REST API: the router, its handlers, the JSON types and the OpenAPI document.
+//! The control plane REST API: the router, its handlers, the JSON types and the `OpenAPI` document.
 //!
 //! The router is generic over the engine, so a test can drive it with a stub executor and
 //! `tower::ServiceExt::oneshot`, without a socket or a real harness.
@@ -125,7 +125,7 @@ pub struct RunListBody {
 /// The inside of every error response.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ErrorDetail {
-    /// A stable snake_case code.
+    /// A stable `snake_case` code.
     pub code: String,
     /// A human-readable message. It never carries file paths or configuration.
     pub message: String,
@@ -268,7 +268,7 @@ impl<E> Clone for AppState<E> {
     }
 }
 
-/// The OpenAPI document of this API.
+/// The `OpenAPI` document of this API.
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -291,7 +291,7 @@ impl<E> Clone for AppState<E> {
 )]
 struct ApiDoc;
 
-/// The OpenAPI document, as served at `GET /openapi.json`.
+/// The `OpenAPI` document, as served at `GET /openapi.json`.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     ApiDoc::openapi()
 }

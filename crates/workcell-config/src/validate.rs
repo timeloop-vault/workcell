@@ -14,18 +14,23 @@ pub const CONFIG_VERSION: u32 = 1;
 ///
 /// Unknown fields, repeated keys and every rule in [`ConfigError`] are refused; nothing is
 /// ignored and no later value replaces an earlier one.
+///
+/// # Errors
+///
+/// Returns [`ConfigError`] when the text is not valid YAML, repeats a key, has an unknown
+/// field, or breaks a validation rule.
 pub fn load(yaml: &str) -> Result<WorkcellConfig, ConfigError> {
     let mut options = serde_saphyr::Options::default();
     // YAML 1.2 booleans, and a repeated mapping key is an error, never "last one wins".
     options.strict_booleans = true;
     options.duplicate_keys = DuplicateKeyPolicy::Error;
     let config: WorkcellConfig =
-        serde_saphyr::from_str_with_options(yaml, options).map_err(yaml_error)?;
+        serde_saphyr::from_str_with_options(yaml, options).map_err(|err| yaml_error(&err))?;
     validate(&config)?;
     Ok(config)
 }
 
-fn yaml_error(err: serde_saphyr::Error) -> ConfigError {
+fn yaml_error(err: &serde_saphyr::Error) -> ConfigError {
     if let serde_saphyr::Error::DuplicateMappingKey { key, .. } = err.original_error() {
         return ConfigError::DuplicateKey { key: key.clone() };
     }
@@ -261,7 +266,7 @@ pub(crate) fn host_of_url(url: &str) -> Result<String, ModelProxyUrlError> {
 }
 
 #[cfg(test)]
-pub(crate) const SAMPLE: &str = r#"
+pub(crate) const SAMPLE: &str = r"
 version: 1
 harness: claude-code
 harnesses:
@@ -288,7 +293,7 @@ secrets:
     file: /run/secrets/example-model-key
   example-git-token:
     env: EXAMPLE_GIT_TOKEN
-"#;
+";
 
 #[cfg(test)]
 mod tests {

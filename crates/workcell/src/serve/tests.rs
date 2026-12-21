@@ -142,7 +142,7 @@ fn run_reports_usage_and_listen_errors_with_exit_code_2() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = run(&strings(&["--config", "x"]), &mut out, &mut err);
     assert_eq!(code, ExitCode::from(2));
-    assert!(out.is_empty());
+    assert_eq!(out, Vec::<u8>::new());
     assert!(String::from_utf8_lossy(&err).contains("usage: workcell serve"));
 
     let mut args = required();
@@ -150,7 +150,7 @@ fn run_reports_usage_and_listen_errors_with_exit_code_2() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = run(&strings(&args), &mut out, &mut err);
     assert_eq!(code, ExitCode::from(2));
-    assert!(out.is_empty());
+    assert_eq!(out, Vec::<u8>::new());
     let err = String::from_utf8_lossy(&err);
     assert!(
         err.contains("--listen must be") && err.contains("nope"),
@@ -324,28 +324,28 @@ fn load_a_file_instead_of_a_directory_is_an_error() {
     assert!(load_workflows(&dir.0.join("plain.yaml")).is_err());
 }
 
-fn gateway_death() -> Option<gateway::GatewayError> {
-    Some(gateway::GatewayError::Exited("exit status: 1".to_owned()))
+fn gateway_death() -> gateway::GatewayError {
+    gateway::GatewayError::Exited("exit status: 1".to_owned())
 }
 
 #[test]
 fn a_gateway_death_is_an_error_only_when_it_ended_serve() {
     // The gateway's death stopped the server: exit 1.
-    let error = finish(Ok(()), true, gateway_death()).unwrap_err();
+    let error = finish(Ok(()), true, Some(gateway_death())).unwrap_err();
     assert!(
         error
             .to_string()
             .contains("the gateway exited while serving")
     );
     // A signal stopped the server and the gateway died during the graceful stop: exit 0.
-    assert!(finish(Ok(()), false, gateway_death()).is_ok());
+    assert!(finish(Ok(()), false, Some(gateway_death())).is_ok());
     // Nothing died.
     assert!(finish(Ok(()), false, None).is_ok());
     // A server failure wins over everything.
     let failed = finish(
         Err(anyhow::anyhow!("the server failed")),
         false,
-        gateway_death(),
+        Some(gateway_death()),
     );
     assert!(
         failed

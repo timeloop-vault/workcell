@@ -93,6 +93,7 @@ impl LaunchSpec {
     }
 
     /// Every variable name this spec sets or passes, sorted. Never values.
+    #[must_use]
     pub fn env_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .env_passthrough
@@ -141,6 +142,7 @@ pub struct ClaudeCode {
 
 impl ClaudeCode {
     /// The adapter binary installed in the image.
+    #[must_use]
     pub fn new() -> Self {
         Self::with_command("claude-agent-acp", Vec::<String>::new())
     }
@@ -159,6 +161,7 @@ impl ClaudeCode {
     }
 
     /// Launch with exactly this spec.
+    #[must_use]
     pub fn with_launch(launch: LaunchSpec) -> Self {
         Self { launch }
     }
@@ -171,7 +174,7 @@ impl Default for ClaudeCode {
 }
 
 impl Harness for ClaudeCode {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "claude-code"
     }
 
@@ -215,6 +218,7 @@ impl Opencode {
     /// Warning: this sets no ask-everything config. The caller must supply
     /// `OPENCODE_CONFIG_CONTENT` in the launch environment (as `EngineConfig::agent_table` does
     /// from a generated engine config), or opencode will not ask for permission.
+    #[must_use]
     pub fn new() -> Self {
         Self::with_command("opencode", ["acp"])
     }
@@ -237,6 +241,7 @@ impl Opencode {
     /// Warning: the spec must carry `OPENCODE_CONFIG_CONTENT` in `env_fixed` (as
     /// `EngineConfig::agent_table` supplies from a generated engine config), or opencode will not
     /// ask for permission.
+    #[must_use]
     pub fn with_launch(launch: LaunchSpec) -> Self {
         Self { launch }
     }
@@ -249,7 +254,7 @@ impl Default for Opencode {
 }
 
 impl Harness for Opencode {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "opencode"
     }
 
@@ -266,7 +271,7 @@ mod tests {
     fn claude_code_launch_spec() {
         let spec = ClaudeCode::new().launch();
         assert_eq!(spec.command, "claude-agent-acp");
-        assert!(spec.args.is_empty());
+        assert_eq!(spec.args, Vec::<String>::new());
         assert_eq!(spec.env_passthrough, [CLAUDE_EXECUTABLE_ENV]);
         assert!(spec.env_fixed.is_empty());
         assert_eq!(ClaudeCode::new().name(), "claude-code");
@@ -300,7 +305,7 @@ mod tests {
 
     #[test]
     fn opencode_declares_no_session_files() {
-        assert!(Opencode::new().session_files().is_empty());
+        assert_eq!(Opencode::new().session_files(), Vec::<SessionFile>::new());
     }
 
     #[test]
@@ -308,7 +313,7 @@ mod tests {
         let spec = Opencode::new().launch();
         assert_eq!(spec.command, "opencode");
         assert_eq!(spec.args, ["acp"]);
-        assert!(spec.env_passthrough.is_empty());
+        assert_eq!(spec.env_passthrough, Vec::<String>::new());
         assert!(spec.env_fixed.is_empty());
         assert_eq!(Opencode::new().name(), "opencode");
     }
@@ -332,7 +337,7 @@ mod tests {
         );
         let spec = Opencode::with_command("other", Vec::<String>::new()).launch();
         assert_eq!(spec.command, "other");
-        assert!(spec.args.is_empty());
+        assert_eq!(spec.args, Vec::<String>::new());
     }
 
     #[test]

@@ -28,7 +28,7 @@ CREATE TABLE events (
 CREATE INDEX events_run_id_seq ON events (run_id, seq);
 ";
 
-/// What happened. Stored as snake_case text.
+/// What happened. Stored as `snake_case` text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
     /// A run began.
@@ -57,6 +57,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// The text stored in the `kind` column.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::RunStarted => "run_started",
@@ -74,6 +75,10 @@ impl EventKind {
     }
 
     /// Parse the stored text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventLogError::UnknownKind`] when `text` is not a stored kind name.
     pub fn parse(text: &str) -> Result<Self, EventLogError> {
         Ok(match text {
             "run_started" => Self::RunStarted,
@@ -92,6 +97,7 @@ impl EventKind {
     }
 
     /// True for the ACP activity kinds, which an executor emits through `StepEvents`.
+    #[must_use]
     pub fn is_acp_activity(self) -> bool {
         matches!(
             self,
@@ -104,6 +110,7 @@ impl EventKind {
     }
 
     /// True for events about one step attempt, which carry a step path and an attempt number.
+    #[must_use]
     pub fn is_step_event(self) -> bool {
         matches!(
             self,
@@ -205,6 +212,12 @@ impl EventLog {
     /// The connection uses the write-ahead log, full synchronous writes and a busy timeout of
     /// five seconds, so status reads can run while a run writes. If the file system cannot do
     /// WAL, SQLite keeps its own journal mode and the other settings still apply.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EventLogError`] when the file cannot be opened or initialised, holds a
+    /// schema this build does not know, or is a database that is not an event log
+    /// ([`EventLogError::NotAnEventLog`]).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, EventLogError> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -214,6 +227,10 @@ impl EventLog {
     }
 
     /// Open a log that lives only in memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EventLogError`] when the log cannot be initialised.
     pub fn open_in_memory() -> Result<Self, EventLogError> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -251,7 +268,12 @@ impl EventLog {
     ///
     /// Step events (`step_*`) must carry both `step_path` and `attempt`; run events must carry
     /// neither.
-    pub fn append(&self, event: NewEvent) -> Result<u64, EventLogError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventLogError::InvalidEvent`] when the step fields do not match the kind, or an
+    /// [`EventLogError`] when the database write fails.
+    pub fn append(&self, event: &NewEvent) -> Result<u64, EventLogError> {
         let has_step = event.step_path.is_some();
         let has_attempt = event.attempt.is_some();
         let problem = if event.kind.is_step_event() {
@@ -283,6 +305,10 @@ impl EventLog {
     }
 
     /// The ids of all runs in the log, ordered by their first event.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EventLogError`] when the database read fails.
     pub fn run_ids(&self) -> Result<Vec<String>, EventLogError> {
         let conn = self.lock()?;
         let mut stmt =
@@ -293,6 +319,10 @@ impl EventLog {
     }
 
     /// Whether the log holds any event of `run_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EventLogError`] when the database read fails.
     pub fn run_exists(&self, run_id: &str) -> Result<bool, EventLogError> {
         let conn = self.lock()?;
         Ok(conn.query_row(
@@ -303,6 +333,10 @@ impl EventLog {
     }
 
     /// All events of one run, in `seq` order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EventLogError`] when the database read fails or a stored row is invalid.
     pub fn events(&self, run_id: &str) -> Result<Vec<Event>, EventLogError> {
         type Raw = (
             i64,
@@ -380,12 +414,12 @@ mod tests {
     #[test]
     fn append_then_read_back_in_order() {
         let log = EventLog::open_in_memory().unwrap();
-        log.append(run_event("r1", EventKind::RunStarted)).unwrap();
-        log.append(step_event("r1", EventKind::StepStarted, 1))
+        log.append(&run_event("r1", EventKind::RunStarted)).unwrap();
+        log.append(&step_event("r1", EventKind::StepStarted, 1))
             .unwrap();
-        log.append(step_event("r1", EventKind::StepFailed, 1))
+        log.append(&step_event("r1", EventKind::StepFailed, 1))
             .unwrap();
-        log.append(run_event("r1", EventKind::RunFailed)).unwrap();
+        log.append(&run_event("r1", EventKind::RunFailed)).unwrap();
 
         let events = log.events("r1").unwrap();
         let kinds: Vec<_> = events.iter().map(|e| e.kind).collect();
@@ -409,19 +443,20 @@ mod tests {
     #[test]
     fn runs_do_not_mix() {
         let log = EventLog::open_in_memory().unwrap();
-        log.append(run_event("a", EventKind::RunStarted)).unwrap();
-        log.append(run_event("b", EventKind::RunStarted)).unwrap();
-        log.append(run_event("a", EventKind::RunCompleted)).unwrap();
+        log.append(&run_event("a", EventKind::RunStarted)).unwrap();
+        log.append(&run_event("b", EventKind::RunStarted)).unwrap();
+        log.append(&run_event("a", EventKind::RunCompleted))
+            .unwrap();
         assert_eq!(log.events("a").unwrap().len(), 2);
         assert_eq!(log.events("b").unwrap().len(), 1);
-        assert!(log.events("c").unwrap().is_empty());
+        assert_eq!(log.events("c").unwrap(), Vec::<Event>::new());
     }
 
     #[test]
     fn seq_increases() {
         let log = EventLog::open_in_memory().unwrap();
-        let first = log.append(run_event("a", EventKind::RunStarted)).unwrap();
-        let second = log.append(run_event("b", EventKind::RunStarted)).unwrap();
+        let first = log.append(&run_event("a", EventKind::RunStarted)).unwrap();
+        let second = log.append(&run_event("b", EventKind::RunStarted)).unwrap();
         assert!(second > first);
         let seqs: Vec<_> = log.events("a").unwrap().iter().map(|e| e.seq).collect();
         assert_eq!(seqs, [first]);
@@ -430,7 +465,7 @@ mod tests {
     #[test]
     fn at_is_utc_rfc3339_with_millis() {
         let log = EventLog::open_in_memory().unwrap();
-        log.append(run_event("a", EventKind::RunStarted)).unwrap();
+        log.append(&run_event("a", EventKind::RunStarted)).unwrap();
         let at = log.events("a").unwrap().remove(0).at;
         // 2026-01-02T03:04:05.678Z
         let b = at.as_bytes();
@@ -465,11 +500,11 @@ mod tests {
         run_with_attempt.attempt = Some(1);
         for bad in [no_attempt, no_path, run_with_path, run_with_attempt] {
             assert!(matches!(
-                log.append(bad),
+                log.append(&bad),
                 Err(EventLogError::InvalidEvent { .. })
             ));
         }
-        assert!(log.events("a").unwrap().is_empty());
+        assert_eq!(log.events("a").unwrap(), Vec::<Event>::new());
     }
 
     /// A unique temp database path; the file is removed on drop, also when a test panics.
@@ -497,10 +532,12 @@ mod tests {
         let db = TempDb::new("reopen");
         let first = {
             let log = EventLog::open(&db.0).unwrap();
-            log.append(run_event("a", EventKind::RunStarted)).unwrap()
+            log.append(&run_event("a", EventKind::RunStarted)).unwrap()
         };
         let log = EventLog::open(&db.0).unwrap();
-        let second = log.append(run_event("a", EventKind::RunCompleted)).unwrap();
+        let second = log
+            .append(&run_event("a", EventKind::RunCompleted))
+            .unwrap();
         let events = log.events("a").unwrap();
         drop(log);
         assert_eq!(events.len(), 2);
@@ -568,7 +605,9 @@ mod tests {
         assert_send_sync::<EventLog>();
         let log = EventLog::open_in_memory().unwrap();
         let other = log.clone();
-        other.append(run_event("a", EventKind::RunStarted)).unwrap();
+        other
+            .append(&run_event("a", EventKind::RunStarted))
+            .unwrap();
         assert_eq!(log.events("a").unwrap().len(), 1);
     }
 
@@ -616,7 +655,7 @@ mod tests {
         assert_eq!(pragma::<String>(&log, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&log, "synchronous"), 2);
         assert_eq!(pragma::<i64>(&log, "busy_timeout"), 5000);
-        log.append(run_event("a", EventKind::RunStarted)).unwrap();
+        log.append(&run_event("a", EventKind::RunStarted)).unwrap();
         drop(log);
 
         // Reopening a log that is already in WAL mode works and keeps the data.
@@ -628,23 +667,23 @@ mod tests {
     #[test]
     fn in_memory_log_still_opens_and_works() {
         let log = EventLog::open_in_memory().unwrap();
-        log.append(run_event("a", EventKind::RunStarted)).unwrap();
+        log.append(&run_event("a", EventKind::RunStarted)).unwrap();
         assert!(log.run_exists("a").unwrap());
     }
 
     #[test]
     fn run_ids_are_ordered_by_first_event() {
         let log = EventLog::open_in_memory().unwrap();
-        assert!(log.run_ids().unwrap().is_empty());
-        log.append(run_event("second", EventKind::RunStarted))
+        assert_eq!(log.run_ids().unwrap(), Vec::<String>::new());
+        log.append(&run_event("second", EventKind::RunStarted))
             .unwrap();
-        log.append(run_event("first", EventKind::RunStarted))
+        log.append(&run_event("first", EventKind::RunStarted))
             .unwrap();
-        log.append(run_event("second", EventKind::RunCompleted))
+        log.append(&run_event("second", EventKind::RunCompleted))
             .unwrap();
-        log.append(run_event("third", EventKind::RunStarted))
+        log.append(&run_event("third", EventKind::RunStarted))
             .unwrap();
-        log.append(run_event("first", EventKind::RunFailed))
+        log.append(&run_event("first", EventKind::RunFailed))
             .unwrap();
         assert_eq!(log.run_ids().unwrap(), ["second", "first", "third"]);
     }
@@ -653,7 +692,7 @@ mod tests {
     fn run_exists_is_true_only_for_runs_with_events() {
         let log = EventLog::open_in_memory().unwrap();
         assert!(!log.run_exists("a").unwrap());
-        log.append(run_event("a", EventKind::RunStarted)).unwrap();
+        log.append(&run_event("a", EventKind::RunStarted)).unwrap();
         assert!(log.run_exists("a").unwrap());
         assert!(!log.run_exists("b").unwrap());
         assert!(!log.run_exists("").unwrap());

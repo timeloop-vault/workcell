@@ -94,7 +94,7 @@ fn first_line(output: &Output) -> String {
 }
 
 fn nothing_written(out: &Path) -> bool {
-    std::fs::read_dir(out).map(|d| d.count()).unwrap_or(0) == 0
+    std::fs::read_dir(out).map_or(0, Iterator::count) == 0
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn unknown_harness_is_a_usage_error_and_writes_nothing() {
 
     let output = generate_with(&["--harness", "nope"], &config, &out);
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, Vec::<u8>::new());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("claude-code") && stderr.contains("opencode"));
     assert!(nothing_written(&out));
@@ -164,7 +164,7 @@ fn an_agent_that_names_a_harness_is_rejected() {
     let output = generate(&config, &out);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("error: "));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, Vec::<u8>::new());
     assert!(nothing_written(&out));
 }
 
@@ -202,8 +202,8 @@ fn generate_rejects_an_invalid_config_and_writes_nothing() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.starts_with("error: "), "{stderr}");
-    assert!(output.stdout.is_empty());
-    let written = std::fs::read_dir(&out).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    let written = std::fs::read_dir(&out).map_or(0, Iterator::count);
     assert_eq!(written, 0);
 }
 

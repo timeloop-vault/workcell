@@ -132,17 +132,24 @@ impl StepEvents {
     }
 
     /// A handle that drops every event. For tests and executors that do not log.
+    #[must_use]
     pub fn discard() -> Self {
         Self::new(Arc::new(Discard))
     }
 
     /// A handle that keeps events in memory, with the recorder to read them back.
+    #[must_use]
     pub fn recorder() -> (Self, EventRecorder) {
         let recorder = EventRecorder::default();
         (Self::new(Arc::new(recorder.clone())), recorder)
     }
 
     /// Record one event. Safe to call from async code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StepEventsError::EngineOwnedKind`] when `kind` is not an ACP activity kind, or
+    /// the sink fails to record the event.
     pub async fn emit(&self, kind: EventKind, payload: Value) -> Result<(), StepEventsError> {
         if !kind.is_acp_activity() {
             return Err(StepEventsError::EngineOwnedKind(kind));
@@ -180,13 +187,16 @@ pub struct EventRecorder {
 
 impl EventRecorder {
     /// The events received so far, in order.
+    #[must_use]
     pub fn events(&self) -> Vec<(EventKind, Value)> {
         self.lock().clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(EventKind, Value)>> {
         // A poisoned lock only means another test thread panicked; the data is still valid.
-        self.events.lock().unwrap_or_else(|e| e.into_inner())
+        self.events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -202,6 +212,10 @@ impl EventSink for EventRecorder {
 pub trait StepExecutor: Send + Sync {
     /// Check a workflow before the run starts, for example that every agent it names exists.
     /// The engine calls this after its own validation and before anything is logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StepError`] when the executor cannot run the workflow.
     fn validate(&self, workflow: &Workflow) -> Result<(), StepError> {
         let _ = workflow;
         Ok(())

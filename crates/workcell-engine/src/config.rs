@@ -74,6 +74,7 @@ pub enum SandboxConfig {
 
 impl SandboxConfig {
     /// The kind name as it appears in config and events: `none` or `srt`.
+    #[must_use]
     pub fn kind_name(&self) -> &'static str {
         match self {
             Self::None {} => "none",
@@ -107,6 +108,10 @@ pub struct HarnessUser {
 
 impl HarnessUser {
     /// Check that `uid` and `gid` are each in `1..=65535`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineConfigError::InvalidHarnessUser`] when `uid` or `gid` is outside the range.
     pub fn validate(&self) -> Result<(), EngineConfigError> {
         for (field, value) in [("uid", self.uid), ("gid", self.gid)] {
             if !(1..=65535).contains(&value) {
@@ -140,6 +145,11 @@ pub struct GatewayConfig {
 
 impl GatewayConfig {
     /// The readiness address as a socket address. Always loopback once the config is validated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineConfigError::GatewayReadiness`] when `readiness` is not a loopback IPv4
+    /// socket address with a non-zero port.
     pub fn readiness_addr(&self) -> Result<SocketAddr, EngineConfigError> {
         match self.readiness.parse::<SocketAddr>() {
             Ok(addr) if addr.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST) && addr.port() != 0 => {
@@ -311,6 +321,11 @@ fn is_absolute(path: &str) -> bool {
 
 impl EngineConfig {
     /// Parse and validate an engine config.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EngineConfigError`] when the text is not valid JSON for an engine config or
+    /// fails [`validate`](Self::validate).
     pub fn from_json(text: &str) -> Result<Self, EngineConfigError> {
         let config: Self = serde_json::from_str(text)?;
         config.validate()?;
@@ -319,6 +334,10 @@ impl EngineConfig {
 
     /// Check the rules `from_json` applies. Errors name the agent and the variable name, never a
     /// value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EngineConfigError`] naming the first rule the config breaks.
     pub fn validate(&self) -> Result<(), EngineConfigError> {
         let config = self;
         if config.version != ENGINE_CONFIG_VERSION {
@@ -355,6 +374,11 @@ impl EngineConfig {
     /// Check that this host can run the config: [`validate`](Self::validate)'s rules do not depend
     /// on the host, this one does. `workcell serve` calls it after loading; `workcell generate`
     /// does not, because generating a Linux config on another OS is normal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EngineConfigError`] on a non-Unix host when the config sets a harness user or
+    /// a gateway user.
     pub fn validate_for_host(&self) -> Result<(), EngineConfigError> {
         #[cfg(not(unix))]
         if self.harness_user.is_some() {
@@ -368,11 +392,16 @@ impl EngineConfig {
     }
 
     /// How serve starts agentgateway, or `None` when the deployment runs it elsewhere.
+    #[must_use]
     pub fn gateway(&self) -> Option<&GatewayConfig> {
         self.gateway.as_ref()
     }
 
     /// Pretty JSON with one trailing newline. The output is deterministic.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineConfigError`] when the config cannot be serialized.
     pub fn to_json(&self) -> Result<String, EngineConfigError> {
         let mut text = serde_json::to_string_pretty(self)?;
         text.push('\n');
@@ -380,6 +409,7 @@ impl EngineConfig {
     }
 
     /// The session root and sandbox the ACP executor launches harnesses with.
+    #[must_use]
     pub fn environment(&self) -> HarnessEnvironment {
         HarnessEnvironment {
             sessions_root: PathBuf::from(&self.sessions_root),
@@ -390,6 +420,7 @@ impl EngineConfig {
 
     /// Build the agent table the ACP executor runs: each agent's launch spec wrapped in its
     /// harness, with the permissions as the ceiling.
+    #[must_use]
     pub fn agent_table(&self) -> AgentTable {
         self.agents
             .iter()
@@ -705,7 +736,7 @@ mod tests {
         assert_eq!(coder.harness.name(), "claude-code");
         let spec = coder.harness.launch();
         assert_eq!(spec.command, "claude-agent-acp");
-        assert!(spec.args.is_empty());
+        assert_eq!(spec.args, Vec::<String>::new());
         assert_eq!(
             spec.env_passthrough,
             ["CLAUDE_CODE_EXECUTABLE", "EXAMPLE_FLAG"]
@@ -726,7 +757,7 @@ mod tests {
         let spec = reviewer.harness.launch();
         assert_eq!(spec.command, "opencode");
         assert_eq!(spec.args, ["acp"]);
-        assert!(spec.env_passthrough.is_empty());
+        assert_eq!(spec.env_passthrough, Vec::<String>::new());
         assert!(spec.env_fixed[OPENCODE_CONFIG_ENV].contains("\"effect\":\"ask\""));
         assert_eq!(reviewer.permissions.len(), 2);
         assert!(!reviewer.permissions.contains_key(&PermissionKind::Edit));
