@@ -1,0 +1,26 @@
+# Same as route-basic.yaml, but the match is a regex limited to the three smart-HTTP endpoints.
+config:
+  adminAddr: 127.0.0.1:@ADMIN@
+  readinessAddr: 127.0.0.1:@READY@
+  statsAddr: 127.0.0.1:@STATS@
+binds:
+- port: @GW@
+  protocol: HTTP
+  listeners:
+  - name: git
+    protocol: HTTP
+    routes:
+    - name: allowed-repo
+      matches:
+      - path:
+          regex: '^/acme/allowed\.git/(info/refs|git-upload-pack|git-receive-pack)$'
+      backends:
+      - host: localhost:@FORGE@
+      policies:
+        backendTLS:
+          root: @W@/ca.pem
+          hostname: localhost
+        backendAuth:
+          key:
+            value: {file: @W@/forge-auth}
+            location: {header: {name: authorization, prefix: "Basic "}}

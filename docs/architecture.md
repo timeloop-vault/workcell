@@ -1123,10 +1123,10 @@ reaches a terminal state, the launcher reads the result and removes the containe
 lives and dies with the container. The cell never merges a pull request; a human does, after
 review on the pull request.
 
-All of this is target, not built. The unproven part is git through the gateway: whether
-agentgateway can pass smart HTTP, including large pushes, with injected Basic auth is not measured
-and needs a spike. The fallback is weaker (the engine holds the token and hands it to git through
-a credential helper outside the sandbox) and would need its own ADR.
+All of this is target, not built. Git through the gateway is measured: the git-route spike
+(Spike F below) showed that agentgateway passes smart HTTP, including large pushes, with injected
+Basic auth, behind a strict route per endpoint. The weaker fallback (the engine holds the token
+and hands it to git through a credential helper outside the sandbox) is not needed.
 
 Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) and
 [reference-workflow.md](reference-workflow.md). Non-normative: the text is authoritative.
@@ -1213,7 +1213,7 @@ Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) and
 
 ## Spikes
 
-Five spikes are done. Each is throwaway code in its own directory under `spikes/` and ended with
+Six spikes are done. Each is throwaway code in its own directory under `spikes/` and ended with
 an ADR.
 
 - **Spike A, sandbox in a pod** (`spikes/sandbox-in-pod/`): sandbox-runtime runs in a pod. See
@@ -1228,6 +1228,9 @@ an ADR.
 - **Spike E, permission policy** (`spikes/permission-policy/`): with an ask-for-everything config,
   the engine can decide harness tool calls over ACP. See
   [ADR-0013](adr/0013-harness-permission-policy.md) (Accepted).
+- **Spike F, git route** (`spikes/git-route/`): git clone, fetch and push through agentgateway
+  with the forge credential injected there, one strict route per endpoint. See the accepted ADR
+  in [spikes/git-route/ADR-proposal.md](../spikes/git-route/ADR-proposal.md) (no number yet).
 
 ## Open questions
 

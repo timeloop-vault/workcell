@@ -1,0 +1,41 @@
+# Live GitHub: clone-only profile (upload-pack only, no receive-pack route), Basic credential.
+config:
+  adminAddr: 127.0.0.1:@ADMIN@
+  readinessAddr: 127.0.0.1:@READY@
+  statsAddr: 127.0.0.1:@STATS@
+binds:
+- port: @GW@
+  protocol: HTTP
+  listeners:
+  - name: git
+    protocol: HTTP
+    routes:
+    - name: refs
+      matches:
+      - path: {exact: /@GH_REPO@.git/info/refs}
+        method: GET
+        query:
+        - name: service
+          value: {exact: git-upload-pack}
+      backends:
+      - host: github.com:443
+      policies:
+        backendTLS:
+          hostname: github.com
+        backendAuth:
+          key:
+            value: {file: @W@/auth-basic}
+            location: {header: {name: authorization, prefix: "Basic "}}
+    - name: upload-pack
+      matches:
+      - path: {exact: /@GH_REPO@.git/git-upload-pack}
+        method: POST
+      backends:
+      - host: github.com:443
+      policies:
+        backendTLS:
+          hostname: github.com
+        backendAuth:
+          key:
+            value: {file: @W@/auth-basic}
+            location: {header: {name: authorization, prefix: "Basic "}}

@@ -1,0 +1,27 @@
+# @W@ -> the Linux tmpdir; @FORGE@ -> forge port; @GW@ -> gateway port; @ADMIN@ -> admin port base.
+# The file @W@/forge-auth holds base64("x-access-token:<token>").
+config:
+  adminAddr: 127.0.0.1:@ADMIN@
+  readinessAddr: 127.0.0.1:@READY@
+  statsAddr: 127.0.0.1:@STATS@
+binds:
+- port: @GW@
+  protocol: HTTP
+  listeners:
+  - name: git
+    protocol: HTTP
+    routes:
+    - name: allowed-repo
+      matches:
+      - path:
+          pathPrefix: /acme/allowed.git/
+      backends:
+      - host: localhost:@FORGE@
+      policies:
+        backendTLS:
+          root: @W@/ca.pem
+          hostname: localhost
+        backendAuth:
+          key:
+            value: {file: @W@/forge-auth}
+            location: {header: {name: authorization, prefix: "Basic "}}

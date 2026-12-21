@@ -1,0 +1,43 @@
+# Clone-step profile: strict, without any receive-pack route (a push must fail at the gateway).
+config:
+  adminAddr: 127.0.0.1:@ADMIN@
+  readinessAddr: 127.0.0.1:@READY@
+  statsAddr: 127.0.0.1:@STATS@
+binds:
+- port: @GW@
+  protocol: HTTP
+  listeners:
+  - name: git
+    protocol: HTTP
+    routes:
+    - name: refs
+      matches:
+      - path: {exact: /acme/allowed.git/info/refs}
+        method: GET
+        query:
+        - name: service
+          value: {exact: git-upload-pack}
+      backends:
+      - host: localhost:@FORGE@
+      policies:
+        backendTLS:
+          root: @W@/ca.pem
+          hostname: localhost
+        backendAuth:
+          key:
+            value: {file: @W@/forge-auth}
+            location: {header: {name: authorization, prefix: "Basic "}}
+    - name: upload-pack
+      matches:
+      - path: {exact: /acme/allowed.git/git-upload-pack}
+        method: POST
+      backends:
+      - host: localhost:@FORGE@
+      policies:
+        backendTLS:
+          root: @W@/ca.pem
+          hostname: localhost
+        backendAuth:
+          key:
+            value: {file: @W@/forge-auth}
+            location: {header: {name: authorization, prefix: "Basic "}}

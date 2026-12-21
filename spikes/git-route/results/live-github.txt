@@ -1,0 +1,23 @@
+git-route spike, live GitHub run: 2026-12-21T14:38Z
+LIVE_MB=20
+
+== versions
+agentgateway: { "version": "1.8.1", "git_revision": "b22a72a024a29699b559ea8df2deb32c7bcb4ccf", "rust_version": "1.100.0", "build_profile": "release", "build_target": "x86_64-unknown-linux-musl", "crypto_backend": "aws-lc-rs", "crypto_fips": false}
+git: git version 2.39.5
+curl: curl 7.88.1 (x86_64-pc-linux-gnu) libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+kernel: 6.6.87.2-microsoft-standard-WSL2
+distro: Debian GNU/Linux 12 (bookworm)
+
+== results
+ID | check | expected | result | verdict
+H1 | clone via gateway (Basic injected) | rc=0 | rc=0 repo=nonempty msg=Cloning into '<tmp>/clones/h'... | PASS
+H0 | remote HEAD resolves to a branch (needed for H5) | info | default branch=git-route-spike-1797863767 | INFO
+H2 | push new branch git-route-spike-1797863890 (one small commit) | rc=0 | rc=0 msg=remote:  | PASS
+H3 | push ~20 MiB random data on git-route-spike-1797863890 | rc=0, gateway RSS growth << pack | rc=0 wall=4s VmHWM 45568kB->50432kB (growth 4864kB) msg=   6e5e149..60b6aea  HEAD -> git-route-spike-1797863890 | PASS
+H4 | fetch after H3; remote git-route-spike-1797863890 sha == local HEAD | rc=0, sha match | rc=0 match=yes | PASS
+H5 | delete git-route-spike-1797863890 via gateway | rc=0, branch gone | rc=0 remaining=0 msg= | PASS
+P1 | ls-remote of another public repo via the strict route | fails, gateway 404 | rc=128 gw_status=404 msg=remote: route not found | PASS
+B1 | Bearer injected: ls-remote, push and delete a throwaway branch | either outcome is a finding | ls-remote rc=128 info/refs upload-pack=401 receive-pack=401 push rc=128 delete rc=na first-error=[error: unable to read askpass response from '/bin/false'] [error: unable to read askpass response from '/bin/false'] | INFO
+C1 | clone-only profile: clone works, push fails at the gateway | clone rc=0, push rc!=0, gateway 404 | clone rc=0 push rc=128 gw info/refs(receive-pack)=404 POST receive-pack=404 gw_log_lines_mentioning_receive-pack=3 msg=remote: route not found | PASS
+D1 | direct ls-remote of the repo, no credentials, prompts off | private fails, public succeeds | rc=0 msg=ee9a12aaccba1c9ab1d299bdd559000c204913f7	HEAD | INFO
+S1 | token, base64 and Basic blob on the client side (clones, HOME, captured client output) | 0 hits | client_hit_files=0 git-credentials_files=0 scans_run=9 (info: gateway log hit lines=0) | PASS

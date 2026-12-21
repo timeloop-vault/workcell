@@ -358,7 +358,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | commit | Nothing. `run` is rejected. | A command step with hardened git, `.git/config` and `.git/hooks` unwritable for agent steps. | command step (N1), workspace and git hardening (N10) |
 | test | Nothing. `run` is rejected. | A command step, its exit code as a branch condition, a cap. | command step (N1), control flow (N3), run input and step results (N4) |
 | review | Read-only `permissions` work (they may only narrow). Sessions are not reused. | A branch on the result, a way to start the next work round, a cap. | control flow (N3), run input and step results (N4) |
-| push | Nothing. | A command step on the forge-git profile and a git route. Git smart HTTP through agentgateway is unproven. | command step (N1), forge routes and profiles (N5), git-route spike (N6) |
+| push | Nothing. | A command step on the forge-git profile and a git route. The git-route spike showed the route works; config generation is N5. | command step (N1), forge routes and profiles (N5), git-route spike (N6) |
 | open-pr | Nothing. | An HTTP step, an API route, the PR number kept for later steps. | HTTP step (N2), run input and step results (N4), forge routes and profiles (N5) |
 | intent-check | Runs as an agent step with read-only permissions. | The original ask passed in, a structured result (the comment text). | run input and step results (N4) |
 | post-intent-comment | Nothing. | An HTTP step that takes the agent's text from an earlier step. | HTTP step (N2), run input and step results (N4) |
@@ -375,7 +375,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps |
 | N4 | Run input and structured step results |
 | N5 | Forge routes and per-step network profiles |
-| N6 | Spike: git smart HTTP through agentgateway with injected auth |
+| N6 | Spike: git smart HTTP through agentgateway with injected auth (done: spikes/git-route/) |
 | N7 | A2A server on the control plane |
 | N8 | Event stream on the control plane |
 | N9 | One run per cell |
@@ -396,14 +396,16 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 ### Suggested order
 
 This is a suggestion, not a decision. The command step (N1), control flow (N3) and run input and
-structured step results (N4) together give clone, commit and test loops with no forge. Then the
-git-route spike (N6), forge routes and per-step network profiles (N5) and the HTTP step (N2) give
-push and pull request. Then the `Waiting` outcome and the A2A server (N7) put the human in the
+structured step results (N4) together give clone, commit and test loops with no forge. The
+git-route spike (N6) is done. Forge routes and per-step network profiles (N5) and the HTTP step
+(N2) then give push and pull request. Then the `Waiting` outcome and the A2A server (N7) put the human in the
 loop. The event stream (N8), one run per cell (N9) and durable waits (N11) follow.
 
 ## Not verified
 
 - The A2A task state after a human reply (presumed `WORKING`; the spec text was not checked).
-- Whether a `Bearer` header works on git smart HTTP endpoints. The plan assumes Basic.
-- Whether agentgateway streams large request bodies without buffering, and its default limits.
+- The agentgateway default request timeout (none) and the 2 MiB `maxBufferSize` (buffering paths
+  only). Both come from the v1.8.1 schema and source, not from a measurement. The git-route spike
+  measured the rest: GitHub rejects `Bearer` with 401 on git endpoints and accepts Basic, and
+  request bodies stream (`spikes/git-route/`).
 - The fine-grained token permission name for reading checks (written from memory).

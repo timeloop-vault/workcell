@@ -38,7 +38,7 @@ docs/roadmap.md
 docs/adr/README.md        index + how to add an ADR
 docs/adr/template.md
 docs/adr/NNNN-title.md
-spikes/<name>/            throwaway; each ends with a proposed ADR (five done, see Spikes)
+spikes/<name>/            throwaway; each ends with a proposed ADR (six done, see Spikes)
 scripts/live-e2e/         live end-to-end bed: a colima/k3s pod (run.sh) or a plain Docker
                           container (container.sh), six live checks, README
 ```
@@ -153,6 +153,8 @@ Completed spikes:
   [ADR-0011](docs/adr/0011-claude-subscription-auth.md).
 - `spikes/permission-policy/`: a generic permission policy answering ACP permission requests.
   [ADR-0013](docs/adr/0013-harness-permission-policy.md).
+- `spikes/git-route/`: git smart HTTP through agentgateway with injected forge auth. Accepted ADR
+  in `spikes/git-route/ADR-proposal.md` (no number yet).
 
 ## Docs and diagrams
 

@@ -1,0 +1,55 @@
+# Live GitHub: strict per-endpoint routes for one repo, Basic credential injected from a file.
+# Backend TLS uses the system roots (no `root`), hostname github.com.
+config:
+  adminAddr: 127.0.0.1:@ADMIN@
+  readinessAddr: 127.0.0.1:@READY@
+  statsAddr: 127.0.0.1:@STATS@
+binds:
+- port: @GW@
+  protocol: HTTP
+  listeners:
+  - name: git
+    protocol: HTTP
+    routes:
+    - name: refs
+      matches:
+      - path: {exact: /@GH_REPO@.git/info/refs}
+        method: GET
+        query:
+        - name: service
+          value: {regex: '^git-(upload|receive)-pack$'}
+      backends:
+      - host: github.com:443
+      policies:
+        backendTLS:
+          hostname: github.com
+        backendAuth:
+          key:
+            value: {file: @W@/auth-basic}
+            location: {header: {name: authorization, prefix: "Basic "}}
+    - name: upload-pack
+      matches:
+      - path: {exact: /@GH_REPO@.git/git-upload-pack}
+        method: POST
+      backends:
+      - host: github.com:443
+      policies:
+        backendTLS:
+          hostname: github.com
+        backendAuth:
+          key:
+            value: {file: @W@/auth-basic}
+            location: {header: {name: authorization, prefix: "Basic "}}
+    - name: receive-pack
+      matches:
+      - path: {exact: /@GH_REPO@.git/git-receive-pack}
+        method: POST
+      backends:
+      - host: github.com:443
+      policies:
+        backendTLS:
+          hostname: github.com
+        backendAuth:
+          key:
+            value: {file: @W@/auth-basic}
+            location: {header: {name: authorization, prefix: "Basic "}}

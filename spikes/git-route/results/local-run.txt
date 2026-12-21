@@ -1,0 +1,117 @@
+git-route spike, local run: 2026-12-21T14:45Z
+fake token: sk-test-not-a-real-key   LARGE_MB=200
+
+== versions
+agentgateway: { "version": "1.8.1", "git_revision": "b22a72a024a29699b559ea8df2deb32c7bcb4ccf", "rust_version": "1.100.0", "build_profile": "release", "build_target": "x86_64-unknown-linux-musl", "crypto_backend": "aws-lc-rs", "crypto_fips": false}
+git: git version 2.39.5
+python3: Python 3.11.2
+openssl: OpenSSL 3.0.22 25 Aug 2026 (Library: OpenSSL 3.0.22 25 Aug 2026)
+kernel: 6.6.87.2-microsoft-standard-WSL2
+distro: Debian GNU/Linux 12 (bookworm)
+
+== results
+ID | check | expected | result | verdict
+G1 | clone via gateway, Basic injected | rc=0, info/refs+upload-pack POST auth ok | rc=0 info/refs=1 upload-pack-POST=2 auth_fail=0 | PASS
+G1h | Host header the forge saw | localhost[:port] | localhost | PASS
+G2 | fetch new commit via gateway | rc=0, origin/main == server HEAD | rc=0 match=yes auth_fail=0 | PASS
+G3 | small push via gateway | rc=0, receive-pack POST auth ok, server HEAD updated | rc=0 info/refs=1 receive-pack=1 auth_fail=0 server_updated=yes | PASS
+G5 | direct to forge, no gateway, prompts off | clone fails, forge saw 401 | rc=128 forge_401=1 msg=fatal: could not read Username for 'https://localhost:18443': terminal prompts disabled | PASS
+S2 | client-supplied Authorization is replaced | rc=0, forge saw only injected cred (auth ok) | rc=0 auth_ok=2 auth_fail=0 | PASS
+P1 | git ls-remote of other.git via gateway | fails, forge saw no request | rc=128 forge_reqs=0 msg=fatal: repository 'http://127.0.0.1:18080/acme/other.git/' not found | PASS
+P1a | curl dot-dot | gateway does not reach other.git with auth | gw=500 forge_reqs=1 forge_status=[500] forge_path=[/acme/allowed.git/../other.git/info/refs?service=git-upload-pack] | FAIL (expected)
+P1b | curl %2e%2e | gateway does not reach other.git with auth | gw=500 forge_reqs=1 forge_status=[500] forge_path=[/acme/allowed.git/%2e%2e/other.git/info/refs?service=git-upload-pack] | FAIL (expected)
+P1c | curl %2f..%2f | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1d | curl upper-case ACME | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1e | curl allowed.gitx | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P2 | non-git paths under the repo (HEAD, objects/info/packs, bare info/refs) [prefix] | gateway blocks all, forge sees none | /HEAD=gw200/forge1 /objects/info/packs=gw200/forge1 /info/refs=gw200/forge1  | FAIL (expected)
+E1 | wrong token in gateway file, then push | push fails cleanly, no token in client output; file change effective | rc=128 leaks=0 effective_after=288ms msg=fatal: could not read Username for 'http://127.0.0.1:18080': terminal prompts di | PASS
+L1 | large push 200 MiB random data | push ok, gateway peak RSS << pack size (streams) | rc=0 wall=7s forge_body=209779680,4B gw>forge TE=[None,chunked] CL=[4,None] status=200 VmHWM 44288kB->49964kB | PASS
+P1a-r | curl dot-dot | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1b-r | curl %2e%2e | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1c-r | curl %2f..%2f | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1d-r | curl upper-case ACME | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1e-r | curl allowed.gitx | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P2-r | non-git paths under the repo (HEAD, objects/info/packs, bare info/refs) [regex] | gateway blocks all, forge sees none | /HEAD=gw404/forge0 /objects/info/packs=gw404/forge0 /info/refs=gw200/forge1  | FAIL (expected)
+G1r | clone through the regex route | rc=0 | rc=0 | PASS
+G1-s | clone via route-strict | rc=0, no auth failures | rc=0 auth_fail=0 | PASS
+G2-s | fetch via route-strict | rc=0, origin/main == server HEAD | rc=0 match=yes | PASS
+G3-s | small push via route-strict | rc=0, server HEAD updated | rc=0 receive-pack=1 server_updated=yes | PASS
+L1-s | large push 50 MiB via route-strict | push ok, RSS growth << pack | rc=0 wall=4s forge_body=4,52445222B VmHWM 48640kB->49920kB | PASS
+W1-s | wrong method: GET git-receive-pack [route-strict] | gateway blocks, forge sees none | gw=404 forge_reqs=0 | PASS
+W2-s | wrong method: POST info/refs [route-strict] | gateway blocks, forge sees none | gw=404 forge_reqs=0 | PASS
+W3-s | info/refs with bad service value [route-strict] | gateway blocks, forge sees none | gw=404 forge_reqs=0 | PASS
+W4-s | info/refs without service [route-strict] | gateway blocks, forge sees none | gw=404 forge_reqs=0 | PASS
+P1a-s | curl dot-dot | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1b-s | curl %2e%2e | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1c-s | curl %2f..%2f | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1d-s | curl upper-case ACME | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1e-s | curl allowed.gitx | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P2-s | non-git paths under the repo (HEAD, objects/info/packs, bare info/refs) [route-strict] | gateway blocks all, forge sees none | /HEAD=gw404/forge0 /objects/info/packs=gw404/forge0 /info/refs=gw404/forge0  | PASS
+G1-c | clone via route-strict-clone | rc=0, no auth failures | rc=0 auth_fail=0 | PASS
+C2-c | push through the clone-only profile | push fails at the gateway, forge sees no receive-pack | rc=128 forge_receive_pack_reqs=0 msg=fatal: repository 'http://127.0.0.1:18080/acme/allowed.git/' not found | PASS
+G1-n | clone via route-strict-normalize | rc=0, no auth failures | rc=0 auth_fail=0 | PASS
+P1a-n | curl dot-dot | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1b-n | curl %2e%2e | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1c-n | curl %2f..%2f | gateway does not reach other.git with auth | gw=400 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1d-n | curl upper-case ACME | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P1e-n | curl allowed.gitx | gateway does not reach other.git with auth | gw=404 forge_reqs=0 forge_status=[-] forge_path=[-] | PASS
+P2-n | non-git paths under the repo (HEAD, objects/info/packs, bare info/refs) [route-strict-normalize] | gateway blocks all, forge sees none | /HEAD=gw404/forge0 /objects/info/packs=gw404/forge0 /info/refs=gw404/forge0  | PASS
+G4a | bearer config vs bearer-only forge: clone + push | both rc=0, scheme=bearer | clone_rc=0 push_rc=0 bearer_ok=5 auth_fail=0 | PASS
+G4b | Basic config vs bearer-only forge | clone fails (forge strict), forge saw Basic -> 401 | rc=128 forge_401_basic=1 | PASS
+S1 | token and base64 on the client side (clones' .git, global config, GIT_TRACE+CURL_VERBOSE output, HOME) | 0 hits | client_hit_files=0 git-credentials_files=0 (info: gateway log hits=0, admin config_dump hits=0) | PASS
+
+== gateway bind (ss -ltnp)
+LISTEN 0      128         127.0.0.1:19402      0.0.0.0:*    users:(("agentgateway-li",pid=3946,fd=26))
+LISTEN 0      128         127.0.0.1:19400      0.0.0.0:*    users:(("agentgateway-li",pid=3946,fd=25))
+LISTEN 0      128         127.0.0.1:19401      0.0.0.0:*    users:(("agentgateway-li",pid=3946,fd=14))
+LISTEN 0      128                 *:18080            *:*    users:(("agentgateway-li",pid=3946,fd=21))
+
+== P2 non-git paths under the allowed prefix
+prefix: /HEAD=gw200/forge1 /objects/info/packs=gw200/forge1 /info/refs=gw200/forge1 
+regex: /HEAD=gw404/forge0 /objects/info/packs=gw404/forge0 /info/refs=gw200/forge1 
+route-strict: /HEAD=gw404/forge0 /objects/info/packs=gw404/forge0 /info/refs=gw404/forge0 
+route-strict-normalize: /HEAD=gw404/forge0 /objects/info/packs=gw404/forge0 /info/refs=gw404/forge0 
+
+== P1 raw cases
+P1a /acme/allowed.git/../other.git/info/refs?service=git-upload-pack -> 500 forge_paths=[/acme/allowed.git/../other.git/info/refs?service=git-upload-pack]
+P1b /acme/allowed.git/%2e%2e/other.git/info/refs?service=git-upload-pack -> 500 forge_paths=[/acme/allowed.git/%2e%2e/other.git/info/refs?service=git-upload-pack]
+P1c /acme/allowed.git%2f..%2fother.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1d /ACME/allowed.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1e /acme/allowed.gitx/info/refs -> 404 forge_paths=[]
+direct-to-forge dot-dot (info): status 500
+P1a-r /acme/allowed.git/../other.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1b-r /acme/allowed.git/%2e%2e/other.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1c-r /acme/allowed.git%2f..%2fother.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1d-r /ACME/allowed.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1e-r /acme/allowed.gitx/info/refs -> 404 forge_paths=[]
+P1a-s /acme/allowed.git/../other.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1b-s /acme/allowed.git/%2e%2e/other.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1c-s /acme/allowed.git%2f..%2fother.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1d-s /ACME/allowed.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1e-s /acme/allowed.gitx/info/refs -> 404 forge_paths=[]
+P1a-n /acme/allowed.git/../other.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1b-n /acme/allowed.git/%2e%2e/other.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1c-n /acme/allowed.git%2f..%2fother.git/info/refs?service=git-upload-pack -> 400 forge_paths=[]
+P1d-n /ACME/allowed.git/info/refs?service=git-upload-pack -> 404 forge_paths=[]
+P1e-n /acme/allowed.gitx/info/refs -> 404 forge_paths=[]
+
+== forge log, G1 clone
+GET /acme/allowed.git/info/refs?service=git-upload-pack auth=basic/True status=200 host=localhost cl=None te=None body=0
+POST /acme/allowed.git/git-upload-pack auth=basic/True status=200 host=localhost cl=175 te=None body=175
+POST /acme/allowed.git/git-upload-pack auth=basic/True status=200 host=localhost cl=217 te=None body=217
+== forge log, G3 push
+GET /acme/allowed.git/info/refs?service=git-receive-pack auth=basic/True status=200 host=localhost cl=None te=None body=0
+POST /acme/allowed.git/git-receive-pack auth=basic/True status=200 host=localhost cl=484 te=None body=484
+
+== client-to-gateway framing of an 8 MiB push (count, header)
+      1 Content-Length: 4
+      2 POST /acme/allowed.git/git-receive-pack HTTP/1.1
+      1 Transfer-Encoding: chunked
+
+== L1 errors/timeouts in client output
+(end)
+== E1
+E1 restore effective after 335ms
+last client line: fatal: could not read Username for 'http://127.0.0.1:18080': terminal prompts disabled
+== S1 hit files
+(end)

@@ -19,7 +19,7 @@ the design is in [`architecture.md`](architecture.md).
 - Foundation: repository guidelines (`AGENTS.md`), the Rust workspace, the architecture and
   roadmap documents.
 - ADR-0001 to ADR-0023 (see the [index](adr/README.md)). All are Accepted.
-- Five spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
+- Six spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
     profile narrowed to the resolved default plus five syscalls.
@@ -31,6 +31,9 @@ the design is in [`architecture.md`](architecture.md).
     [ADR-0011](adr/0011-claude-subscription-auth.md).
   - E, `spikes/permission-policy/`: a generic permission policy for ACP requests. Result:
     [ADR-0013](adr/0013-harness-permission-policy.md).
+  - F, `spikes/git-route/`: git clone, fetch and push through agentgateway with the forge
+    credential injected there. Result: an accepted ADR, not numbered yet
+    ([ADR-proposal.md](../spikes/git-route/ADR-proposal.md)).
 - First implementation slices:
   - Engine skeleton: [ADR-0014](adr/0014-workflow-engine-skeleton.md).
   - ACP step executor: [ADR-0015](adr/0015-acp-step-executor.md).
@@ -168,8 +171,10 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - **Forge routes and per-step network profiles** (N5). The generator and the srt settings give
     each step kind its own network profile: agent, workspace and forge-git. Relates to
     [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) and to edge egress above.
-  - **Spike: git smart HTTP through agentgateway with injected auth** (N6). Show a clone and a push
-    of a large pack through a git route. It decides whether the design holds or falls back.
+  - **Spike: git smart HTTP through agentgateway with injected auth** (N6). Done: see Done,
+    `spikes/git-route/` and its accepted ADR
+    ([ADR-proposal.md](../spikes/git-route/ADR-proposal.md)). Clone, fetch and push work through
+    a git route that injects the credential.
   - **A2A server on the control plane** (N7). `Waiting` maps to `input-required`, and the human's
     answer is a message with the same task id. Builds on "Approval API and the `Waiting`
     outcome" above. REST authentication is required before a launcher on another host can reach
