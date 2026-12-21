@@ -1,6 +1,6 @@
 # 0028. Loops, error handling and waits: `for`, `try`/`catch`/`retry`, `wait`, container data flow
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 
 ## Context

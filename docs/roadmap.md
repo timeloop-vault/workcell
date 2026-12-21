@@ -165,7 +165,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     - `input.schema` validation of the run input with JSON Schema. Today the run input is untyped
       and a bad input fails the first step that reads it.
     - Data flow for container tasks. Done for `do`, `for` and `try`
-      ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). `set` is done
+      ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). `set` is done
       ([ADR-0027](adr/0027-conditional-control-flow.md)). `switch` still refuses the keys.
     - A configurable step-result size limit. It is fixed at 1 MiB now.
 - One cell, one task ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The gap
@@ -184,7 +184,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     loops, error handling and waits. `for` with `while` and a loop cap, `try`/`catch` with
     `retry`, `wait`, and data flow on `do`, `for` and `try` run, and each loop pass and retry
     attempt has its own step path, see
-    [ADR-0028](adr/0028-loops-error-handling-and-waits.md) (Proposed). Until the `Waiting`
+    [ADR-0028](adr/0028-loops-error-handling-and-waits.md) (Accepted). Until the `Waiting`
     state and the approval API exist, a loop that hits its cap fails the run. Then it becomes a
     pause for a human. The engine still refuses `listen`, `fork` and data-flow keys on `switch` at
     run start. The parser refuses catch filters, retry `backoff`, `jitter`, `when` and

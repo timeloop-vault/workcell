@@ -98,7 +98,7 @@ task and a `then` that names a later task, and it records tasks that do not run 
 ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted). A `then` to an earlier task is
 refused. It also runs `for` with `while`, `try` with `catch` and `retry`, `wait`, and data-flow
 keys on `do`, `for` and `try`
-([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). `while` is a sibling key of
+([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). `while` is a sibling key of
 `for` on the task. Each loop pass and each retry attempt has its own step path. The list in
 `for.in` is the loop cap: when it runs out while `while` is still true, the run fails with a
 "loop cap reached" error, and no `try` catches it. The engine still refuses `listen`, `fork` and
@@ -451,7 +451,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 |---|---|
 | N1 | Command step (`run: shell`) in a secret-free sandbox |
 | N2 | HTTP step (`call: http`) through a gateway route |
-| N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps (done: `if`, `switch`, `then`, `set`, `for` with `while`, `try` with `retry`, `wait`, container data flow; see ADR-0028, Proposed) |
+| N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps (done: `if`, `switch`, `then`, `set`, `for` with `while`, `try` with `retry`, `wait`, container data flow; see ADR-0028, Accepted) |
 | N4 | Run input and structured step results (done) |
 | N5 | Forge routes and per-step network profiles |
 | N6 | Spike: git smart HTTP through agentgateway with injected auth (done: spikes/git-route/) |

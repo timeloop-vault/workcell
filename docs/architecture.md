@@ -49,7 +49,7 @@ steps, the task `if` (boolean only), `switch` with `when` and `then`, forward `t
 ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted). A task that does not run is recorded
 as `skipped` with a reason. It also runs `for` with `while`, `try` with `catch` and `retry`,
 `wait`, and data flow on `do`, `for` and `try`
-([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). Each loop pass and each retry
+([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). Each loop pass and each retry
 attempt has its own step path. A loop whose list runs out while `while` is still true fails the
 run with a "loop cap reached" error that no `try` catches; this becomes a pause for a human once
 the `Waiting` state and the approval API exist. A `wait` and a retry delay are in-process timers,
@@ -614,7 +614,7 @@ Renders: "Workflow engine" in this document
 ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
 [ADR-0015](adr/0015-acp-step-executor.md) and
 [ADR-0027](adr/0027-conditional-control-flow.md), Accepted, and
-[ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). Non-normative: the text is
+[ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). Non-normative: the text is
 authoritative. The [explainer](explainers/conditional-control-flow.html) tells the same story
 with a worked example. The
 [loops, retries and waits explainer](explainers/loops-retries-and-waits.html) does the same for
@@ -1297,7 +1297,7 @@ secrets, no environment and no clock: `$secrets`, `env`, `$ENV` and `now` do not
 the step and so the run. The error names the expression, not the data.
 
 A `do`, `for` or `try` container takes `input.from`, `output.as` and `export.as` with the spec's
-meaning ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). `input.from` shapes
+meaning ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). `input.from` shapes
 what the first inner task receives. For a `for` that is the loop input, and each pass gets the
 output of the pass before. For a `try` it is the input of every attempt and of `catch.do`. The raw
 output of a container is the output of the last inner task that ran, and a container where
@@ -1471,9 +1471,9 @@ policy (ADR-0013).
   the run input against a JSON Schema (`input.schema` is refused for now, so a bad input fails
   the first step that reads it) and a configurable result size limit. The data flow of
   containers is settled for `do`, `for` and `try`
-  ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Proposed). `switch` still refuses it.
+  ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). `switch` still refuses it.
 - **Loops, retries and waits** ([ADR-0028](adr/0028-loops-error-handling-and-waits.md),
-  Proposed). A loop that hits its cap fails the run for now. It should become a pause for a human
+  Accepted). A loop that hits its cap fails the run for now. It should become a pause for a human
   once the `Waiting` state and the approval API exist. A `wait` and a retry delay are in-process
   timers and start again in full after a restart of `serve`, until durable waits (roadmap N11).
   A retry delay is skipped on a rerun when the next attempt already has events. A `try` catches
