@@ -1,0 +1,409 @@
+# Reference workflow: plan to pull request
+
+> **Status: target, not built.** Nothing in this file runs today. The engine refuses the sketch
+> below. The design behind it is
+> [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Proposed) and
+> [Figure 11 in architecture.md](architecture.md#figure-11-one-cell-one-task-target).
+
+## What this is
+
+One cell runs one task. This file describes the reference task: take a short ask, plan it, get
+the plan approved, implement it, test it, review it, and open a pull request that a human
+merges. The launcher that starts the cell is generic (an IDE, a scheduler, a script). The
+workflow file holds all the forge knowledge, so the engine stays generic. The file also lists
+what the engine lacks today, step by step.
+
+## The pipeline
+
+Steps marked `[added]` were not in the project owner's description of the flow. They were added
+in this design. Unmarked steps were in the description.
+
+| # | Step | Kind | Network profile | What it does |
+|---|---|---|---|---|
+| 0 | input | run input | none | Repository, base branch, the ask, test command `[added]`, `require_plan_approval` `[added]`, caps `max_test_loops`, `max_work_rounds`, `max_watch_rounds` `[added]`. |
+| 1 | clone | command | forge-git | Clones the repository and creates branch `cell/<run id>`. |
+| 2 | plan | agent `planner` | agent | Refines the ask and drafts the issue. May ask the human. |
+| 3 | approve-plan `[added]` | human gate | none | Optional, switched by the run input `require_plan_approval` (on by default). The run waits (`input-required`) until the plan is approved. |
+| 4 | create-issue `[added as its own step]` | HTTP | API route | The engine posts the drafted issue. |
+| 5 | implement | agent `coder` | agent | Loops until done or needs input. One session is kept across loops. |
+| 6 | commit | command | workspace | Hardened git, no network. |
+| 7 | test | command | workspace | On failure the build loop runs implement again with the output. Capped `[cap added]`. |
+| 8 | review | agent `reviewer` | agent | Read-only permissions, new session. Findings start the next work round. Capped. |
+| 9 | push | command | forge-git | Pushes the cell branch. |
+| 10 | open-pr | HTTP | API route | Opens the pull request as a draft `[draft added]`. |
+| 11 | intent-check | agent `intent-checker` | agent | Read-only, new session. Compares the result with the original ask and writes comment text. |
+| 12 | post-intent-comment `[split out]` | HTTP | API route | The agent has no token, so the engine posts the text. |
+| 13 | watch `[added]` | loop of wait and HTTP | API route | Polls checks (`poll-checks`) and reviews (`poll-reviews`) and sets a `verdict`. Failure or comments start the next work round. Capped and bounded by a time limit. |
+| 14 | mark-ready `[added]` | HTTP | API route | Draft becomes ready. The run completes. The result is the PR URL. |
+
+When a cap is hit, the run pauses for a human instead of failing `[added]`. The cell never
+merges the pull request.
+
+```mermaid
+flowchart TD
+    clone["clone"] --> plan(["plan"])
+    plan -->|needs input| ask((ask human))
+    ask --> plan
+    plan --> approve((approve plan, optional))
+    approve --> issue{{"create issue"}}
+    issue --> impl(["implement"])
+    impl --> commit["commit"]
+    commit --> test["test"]
+    test -->|fail| impl
+    test -->|fail and cap hit| tcap((tests cap, human decides))
+    tcap -->|go ahead| impl
+    test -->|pass| review(["review"])
+    review -->|findings| impl
+    review -->|clean| push["push"]
+    push --> pr{{"open PR as draft"}}
+    pr --> intent(["intent check"])
+    intent --> comment{{"post intent comment"}}
+    comment --> watch{{"watch checks"}}
+    watch -->|failure or comments| impl
+    watch -->|green| ready{{"mark ready"}}
+    watch -->|rounds ran out or pending| cap((cap pause, human decides))
+    cap -->|go ahead| ready
+    ready --> done(["done"])
+
+    classDef agent fill:#dbeafe,stroke:#1d4ed8,color:#111;
+    classDef cmd fill:#f3f4f6,stroke:#4b5563,color:#111;
+    classDef http fill:#dcfce7,stroke:#15803d,color:#111;
+    classDef human fill:#fef3c7,stroke:#b45309,color:#111;
+    class plan,impl,review,intent agent;
+    class clone,commit,test,push cmd;
+    class issue,pr,comment,watch,ready http;
+    class ask,approve,cap,tcap human;
+```
+
+Figure: the step loop. Rounded boxes are agent steps (blue), plain boxes are command steps
+(grey), hexagons are HTTP steps (green), circles are human pauses (amber). Renders the pipeline
+table above, which is authoritative. Every loop has a cap; when a cap is hit the run pauses
+for a human.
+
+## The workflow sketch
+
+The sketch uses Serverless Workflow DSL 1.0 syntax. Only part of it runs today. The parser
+accepts `document`, `do`, `call: agent-session`, `with` and `then: exit` or `then: end`, and the
+engine runs them. The parser also accepts `switch`, `for`, `wait`, `listen` and a task-level
+`if`, and the `session` field, but the engine refuses them at run start. The parser rejects
+top-level `input` and `timeout`, `run: shell`, `call: http`, `set`, the `metadata` task key and
+`${ }` expressions (which are not evaluated). The spelling of everything that does not run today is illustrative.
+The `profile` field on command steps is a proposal; it sits in `metadata`. The human pauses are
+shown as `listen`; the final form depends on the A2A work.
+
+The flow has one outer loop, `work-loop`, with two inner loops. `build-loop` runs implement,
+commit and test. `watch-loop` polls checks and reviews. Each loop stops early through its `while`
+condition: `build-loop` when the tests pass, `watch-loop` when the verdict is no longer
+`pending`, `work-loop` when the verdict is `green` or `pending`. `then: exit` ends the current
+round: inside a `for`, it ends the task list for this item and the loop goes on to its next item.
+No task jumps to a named task, so the counters are never restarted and the caps bite.
+
+The value `verdict` is `green`, `needs-work` or `pending`. `start-watch` sets it to `pending`
+before each watch. The `judge` task sets it after each poll: `green` when checks pass and no
+review comment is open, `needs-work` on a failed check or an open comment, else `pending`.
+A review finding, a failed test cap or a `needs-work` verdict sends the flow to the next round
+of `work-loop`. A `pending` verdict means the watch ran out of polls.
+
+Two pauses guard the caps. `tests-cap` runs when the last test still failed. `cap-pause` runs
+when `work-loop` ended without a `green` verdict: the rounds ran out, or checks were still
+pending when the watch ran out. A human decides at each. The answer `abort` ends the run, and
+`mark-ready` is not reached. Any other answer is a go-ahead: after `tests-cap` the next round
+starts and the coder's prompt carries the answer, and after `cap-pause` the pull request is
+marked ready. If no pull request exists at `cap-pause`, because the tests or the review never
+came clean, the run ends there whatever the answer is. Each round begins with `start-round`,
+which clears the last round's test and review results so that `build-loop` runs again. The pause
+`approve-plan` is optional: the run input `require_plan_approval` switches it, on by default.
+
+`push` runs every round, but `open-pr`, `intent-check` and `post-intent-comment` carry an `if`
+guard that is true only the first time, so the run opens one pull request and posts one comment.
+`timeout` at the top bounds the whole cell. Step-result names such as `.pr`, `.intent` and
+`.test`, and the meaning of `exit` inside `for`, are illustrative until the roadmap items "Run
+input and structured step results" (N4) and "Control flow: execute `switch`, `for`, `if`,
+`then: <task>`, `wait`, `try`, with loop caps" (N3) define them.
+
+```yaml
+# Target sketch. The engine refuses this file today.
+document:
+  dsl: 1.0.0
+  namespace: example
+  name: plan-to-pull-request
+  version: 0.1.0
+timeout:
+  after: PT24H                      # bounds the whole cell, not one step
+input:
+  schema:
+    document:
+      type: object
+      required: [repository, base, ask, test_command]
+      properties:
+        repository: { type: string }   # example-org/example-repo
+        base: { type: string }         # main
+        ask: { type: string }
+        test_command: { type: string } # for example: cargo test
+        require_plan_approval: { type: boolean, default: true }
+        max_test_loops: { type: integer, default: 5 }
+        max_work_rounds: { type: integer, default: 5 }
+        max_watch_rounds: { type: integer, default: 6 }
+do:
+  - clone:
+      run:
+        shell:
+          command: >-
+            git clone http://127.0.0.1:4101/${ .repository } /work/repo &&
+            git -C /work/repo checkout -b cell/${ .run_id }
+      metadata:
+        profile: forge-git        # proposed field: network profile for this step
+  - plan:
+      call: agent-session:1.0.0@default
+      with:
+        agent: planner
+        prompt: "Refine this ask and draft an issue title and body: ${ .ask }"
+        cwd: /work/repo
+        session: planner
+        permissions: { edit: deny }
+  - approve-plan:
+      if: ${ .require_plan_approval }   # optional gate, on by default
+      listen:                     # run waits (Waiting / input-required)
+        to:
+          one:
+            with:
+              type: example.com.plan-approved
+  # No token appears anywhere below. The engine calls the API route on loopback;
+  # the gateway injects the credential. No sandbox can reach this port.
+  - create-issue:
+      call: http
+      with:
+        method: post
+        endpoint: http://127.0.0.1:4100/repos/${ .repository }/issues
+        body: ${ .plan.issue }
+  - work-loop:
+      for:
+        each: round
+        in: ${ range(.max_work_rounds) }
+        while: ${ .verdict == null or .verdict == "needs-work" }
+      do:
+        - start-round:
+            set:                          # forget the last round's results
+              test: null
+              review: null
+        - build-loop:
+            for:
+              each: attempt
+              in: ${ range(.max_test_loops) }
+              while: ${ .test == null or .test.exitCode != 0 }   # stops when tests pass
+            do:
+              - implement:
+                  call: agent-session:1.0.0@default
+                  with:
+                    agent: coder
+                    # The prompt carries the last test output, review findings and
+                    # CI or review feedback from earlier rounds.
+                    prompt: "Implement the approved plan. Last test output: ${ .test_output // \"none\" }. Review findings: ${ .review.findings // \"none\" }. CI and review feedback: ${ .feedback // \"none\" }. Human answer: ${ .decision // \"none\" }"
+                    cwd: /work/repo
+                    session: coder      # kept across loops
+              - commit:
+                  run:
+                    shell:
+                      command: git -c core.hooksPath=/dev/null commit -a -m "cell change"
+                  metadata: { profile: workspace }
+              - test:
+                  run:
+                    shell:
+                      command: ${ .test_command }
+                  metadata: { profile: workspace }
+        - tests-cap:
+            if: ${ .test.exitCode != 0 }  # reached with a failing test: the cap ran out
+            listen:                       # a human decides
+              to:
+                one:
+                  with:
+                    type: example.com.cap-decision
+        - after-tests-cap:
+            if: ${ .test.exitCode != 0 }  # only after the pause above
+            switch:
+              - abort:
+                  when: ${ .decision == "abort" }
+                  then: end
+              - default:
+                  then: exit              # next work round; the coder gets the human's answer
+        - review:
+            call: agent-session:1.0.0@default
+            with:
+              agent: reviewer
+              prompt: "Review the diff against the plan. Reply FINDINGS or CLEAN."
+              cwd: /work/repo
+              permissions: { edit: deny, execute: deny }
+        - after-review:
+            switch:
+              - findings:
+                  when: ${ .review.result != "CLEAN" }
+                  then: exit              # ends this round; next work round
+        - push:
+            run:
+              shell:
+                command: git push http://127.0.0.1:4101/${ .repository } HEAD:cell/${ .run_id }
+            metadata: { profile: forge-git }
+        - open-pr:
+            if: ${ .pr == null }          # only the first time
+            call: http
+            with:
+              method: post
+              endpoint: http://127.0.0.1:4100/repos/${ .repository }/pulls
+              body:
+                title: ${ .plan.title }
+                head: cell/${ .run_id }
+                base: ${ .base }
+                draft: true
+        - intent-check:
+            if: ${ .intent == null }      # first publication only
+            call: agent-session:1.0.0@default
+            with:
+              agent: intent-checker
+              prompt: "Compare the change with the original ask and write a short comment: ${ .ask }"
+              cwd: /work/repo
+              permissions: { edit: deny, execute: deny }
+        - post-intent-comment:
+            if: ${ .intent_comment == null }   # first publication only
+            call: http
+            with:
+              method: post
+              endpoint: http://127.0.0.1:4100/repos/${ .repository }/issues/${ .pr.number }/comments
+              body:
+                body: ${ .intent.comment }
+        - start-watch:
+            set:
+              verdict: pending
+        - watch-loop:
+            for:
+              each: poll
+              in: ${ range(.max_watch_rounds) }
+              while: ${ .verdict == "pending" }   # stops on green or needs-work
+            do:
+              - pause:
+                  wait: PT5M
+              - poll-checks:
+                  call: http
+                  with:
+                    method: get
+                    endpoint: http://127.0.0.1:4100/repos/${ .repository }/commits/${ .head }/check-runs
+              - poll-reviews:
+                  call: http
+                  with:
+                    method: get
+                    endpoint: http://127.0.0.1:4100/repos/${ .repository }/pulls/${ .pr.number }/reviews
+              - judge:
+                  set:
+                    verdict: ${ if .checks.allPassed and .reviews.open == 0 then "green" elif .checks.anyFailed or .reviews.open > 0 then "needs-work" else "pending" end }
+  - cap-pause:
+      # work rounds ran out, or checks were still pending when the watch ran out: a human decides
+      if: ${ .verdict != "green" }
+      listen:
+        to:
+          one:
+            with:
+              type: example.com.cap-decision
+  - after-cap-pause:
+      if: ${ .verdict != "green" }  # only after the pause above
+      switch:
+        - abort:
+            when: ${ .decision == "abort" }
+            then: end
+        - no-pull-request:          # nothing was pushed, so there is nothing to mark ready
+            when: ${ .pr == null }
+            then: end
+  - mark-ready:
+      call: http
+      with:
+        method: patch
+        endpoint: http://127.0.0.1:4100/repos/${ .repository }/pulls/${ .pr.number }
+        body:
+          draft: false
+```
+
+## Network profiles
+
+Three profiles are set per step kind through the srt allow-list.
+
+| Profile | Used by | Reaches |
+|---|---|---|
+| agent | every agent step | the model listener; controlled egress when built |
+| workspace | commit, test | no forge route; controlled egress for dependencies when built |
+| forge-git | clone, push | the git route only |
+
+The API route is on no sandbox's allow-list. Only the engine process calls it. That closes the
+confused deputy for sandboxed steps: an agent step cannot reach a route that injects the forge
+token. Two residual risks remain. First, the push step runs git over a `.git` that an agent could
+influence; the bound is the token's scope and branch protection on the forge. Second, the forge
+routes are unauthenticated loopback listeners, so any process in the container that runs outside
+srt can reach them. The design relies on every agent step and every command step running under
+srt. The result "every other loopback port is refused" was measured for the model-listener setup
+in [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) only. The per-profile allow-lists
+are not measured yet; that belongs to the roadmap item "Forge routes and per-step network
+profiles". See [ADR-0003](adr/0003-no-secrets-in-the-sandbox.md).
+
+## Gap analysis
+
+"Today" is what the code does now. The last column names the roadmap items by a short name and
+a tag, N1 to N11. The full titles are in the table after this one. The tags are used only here
+and in ADR-0024; the roadmap shows each tag beside its title.
+
+| Step | What the engine can do today | What is missing | Roadmap item |
+|---|---|---|---|
+| input | `POST /v1/runs` takes a workflow and a run id. No input parameters, no top-level `input`. | Run input and a way to read it in steps. | run input and step results (N4), data flow and the expression language |
+| clone | Nothing. No doc says who clones a repo. The parser rejects `run`. | A command step in a secret-free sandbox, a git route, the forge-git profile, workspace creation. | command step (N1), forge routes and profiles (N5), git-route spike (N6), workspace and git hardening (N10) |
+| plan | Runs as an agent step with `agent`, `prompt`, `cwd`, `permissions`. The `session` field is refused (`SessionUnsupported`). | Session meaning, a structured result (the issue text), a way to ask the human. | The `session` step field, run input and step results (N4), A2A server (N7) |
+| approve-plan | `listen` parses but is refused (`NotExecutableYet`). Outcomes are `Completed` and `Failed` only. | The `Waiting` outcome, an approval path, a restart-safe wait. | Approval API and the `Waiting` outcome, control flow (N3), A2A server (N7), durable waits (N11) |
+| create-issue | `call` other than agent-session is rejected. | An HTTP step, an API route with injected Bearer auth. | HTTP step (N2), forge routes and profiles (N5) |
+| implement | Runs as an agent step. No loop, no `then: exit` inside a loop, no data from earlier steps. | Loops with caps, a kept session, test output passed in, "needs input" versus "done". | control flow (N3), run input and step results (N4), the `session` step field |
+| commit | Nothing. `run` is rejected. | A command step with hardened git, `.git/config` and `.git/hooks` unwritable for agent steps. | command step (N1), workspace and git hardening (N10) |
+| test | Nothing. `run` is rejected. | A command step, its exit code as a branch condition, a cap. | command step (N1), control flow (N3), run input and step results (N4) |
+| review | Read-only `permissions` work (they may only narrow). Sessions are not reused. | A branch on the result, a way to start the next work round, a cap. | control flow (N3), run input and step results (N4) |
+| push | Nothing. | A command step on the forge-git profile and a git route. Git smart HTTP through agentgateway is unproven. | command step (N1), forge routes and profiles (N5), git-route spike (N6) |
+| open-pr | Nothing. | An HTTP step, an API route, the PR number kept for later steps. | HTTP step (N2), run input and step results (N4), forge routes and profiles (N5) |
+| intent-check | Runs as an agent step with read-only permissions. | The original ask passed in, a structured result (the comment text). | run input and step results (N4) |
+| post-intent-comment | Nothing. | An HTTP step that takes the agent's text from an earlier step. | HTTP step (N2), run input and step results (N4) |
+| watch | `wait`, `for` and `try` parse but are refused, like `switch`. No loop cap. | Execution of `wait`, `for` with `while`, `switch`, `if`, `set`, `then: exit/end`, a top-level `timeout`, a wait that survives a restart of serve. | control flow (N3), durable waits (N11) |
+| mark-ready | Nothing. | An HTTP step. The run result carrying the PR URL. | HTTP step (N2), run input and step results (N4) |
+| run as a whole | Many concurrent runs per serve. No cancel, no event stream, no auth, loopback only. | Cell end-of-life, a stream for launchers, a cancel path, authentication beyond loopback. | event stream (N8), one run per cell (N9), cancel API and `session/cancel`, REST auth |
+
+### New roadmap items
+
+| Tag | Title (as in the roadmap) |
+|---|---|
+| N1 | Command step (`run: shell`) in a secret-free sandbox |
+| N2 | HTTP step (`call: http`) through a gateway route |
+| N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps |
+| N4 | Run input and structured step results |
+| N5 | Forge routes and per-step network profiles |
+| N6 | Spike: git smart HTTP through agentgateway with injected auth |
+| N7 | A2A server on the control plane |
+| N8 | Event stream on the control plane |
+| N9 | One run per cell |
+| N10 | Workspace provisioning and git hardening |
+| N11 | Durable waits |
+
+### Existing roadmap items this workflow depends on
+
+- Approval API and the `Waiting` outcome.
+- The `session` step field: what it means.
+- Data flow between steps and the expression language.
+- Cancel API and `session/cancel`.
+- A time limit for ACP `initialize`.
+- Clean-up of failed sessions' directories.
+- Authentication for the REST API, before it may listen beyond loopback.
+- Restrict the pod's egress (edge-egress), for the workspace and agent profiles.
+
+### Suggested order
+
+This is a suggestion, not a decision. The command step (N1), control flow (N3) and run input and
+structured step results (N4) together give clone, commit and test loops with no forge. Then the
+git-route spike (N6), forge routes and per-step network profiles (N5) and the HTTP step (N2) give
+push and pull request. Then the `Waiting` outcome and the A2A server (N7) put the human in the
+loop. The event stream (N8), one run per cell (N9) and durable waits (N11) follow.
+
+## Not verified
+
+- The A2A task state after a human reply (presumed `WORKING`; the spec text was not checked).
+- Whether a `Bearer` header works on git smart HTTP endpoints. The plan assumes Basic.
+- Whether agentgateway streams large request bodies without buffering, and its default limits.
+- The fine-grained token permission name for reading checks (written from memory).

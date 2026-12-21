@@ -25,6 +25,11 @@ directory), then serves `POST /v1/runs` (start, answers 202), `GET /v1/runs/{run
 authentication, and refuses a non-loopback address unless `--allow-non-loopback` is given. A2A and
 MCP, cancel, the approval API and authentication are not built. Figure 8 shows one run.
 
+Proposed, not built: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Proposed) says that one
+Workcell, a "cell", runs one task, started and removed by a generic launcher (for example an IDE
+or a scheduler) that talks to it over REST, A2A and an event stream. Figure 11 shows it and
+[reference-workflow.md](reference-workflow.md) walks one workflow through it.
+
 **Workflow engine.** A small in-process engine. It keeps step states in an SQLite event log, runs
 steps in dependency order, expands parallel and foreach steps at runtime, waits for approvals,
 retries, and resumes after a restart by re-running incomplete steps. It starts harnesses and talks
@@ -1016,6 +1021,116 @@ Renders: "Gateway start and supervision" in this document
 [serve-starts-agentgateway.html](explainers/serve-starts-agentgateway.html). Non-normative: the
 text is authoritative.
 
+## Figure 11: one cell, one task (target)
+
+Target, not built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Proposed.
+
+```mermaid
+flowchart LR
+    LAUNCH["Launcher: an IDE, a scheduler or a script"]
+    MODEL["Model API"]
+    FORGE["Forge: git host with pull requests"]
+    subgraph POD["Cell: one container, one task"]
+        CP["Control plane: REST, A2A, event stream"]
+        ENG["Workflow engine"]
+        subgraph SBA["srt sandbox: agent step"]
+            HARN["Harness"]
+        end
+        subgraph SBW["srt sandbox: workspace command, no secrets"]
+            WCMD["commit, test"]
+        end
+        subgraph SBG["srt sandbox: forge-git command"]
+            GCMD["clone, push"]
+        end
+        subgraph AGW["agentgateway: holds the forge token"]
+            MODL["Model listener"]
+            GITR["Forge git route"]
+            APIR["Forge API route"]
+        end
+    end
+    LAUNCH -->|"1. start run, answer input"| CP
+    CP -->|"2. state: working, input-required, done"| LAUNCH
+    CP -->|"3. start and track the run"| ENG
+    ENG -->|"4. agent step, ACP over stdio"| HARN
+    ENG -->|"5. run command"| WCMD
+    ENG -->|"6. run git"| GCMD
+    HARN -->|"7. model calls, placeholder token"| MODL
+    GCMD -->|"8. smart HTTP, no credential"| GITR
+    ENG -->|"9. HTTP step, secret reference only"| APIR
+    MODL -->|"10. model credential injected"| MODEL
+    GITR -->|"11. Basic auth injected"| FORGE
+    APIR -->|"12. Bearer token injected"| FORGE
+```
+
+*Figure 11: a launcher starts one cell for one task. The engine runs agent steps and two kinds of
+deterministic step in separate sandboxes. Only the engine and the forge-git sandbox reach a forge
+route, and the forge token stays in agentgateway.*
+
+1. The launcher starts the run with its input (`POST /v1/runs` today, A2A send-message as the
+   target) and later sends the human's answers.
+2. The control plane reports the run state to the launcher: `working`, `input-required` or a
+   terminal state. The launcher reads it by stream, push notification or polling.
+3. The control plane hands the run to the engine. There is one top-level run per cell.
+4. For an agent step the engine drives the harness over ACP, as in Figure 1.
+5. For a command step such as commit or test, the engine runs the command in its own srt sandbox
+   with no harness and no secrets. It runs as the harness uid, never in the engine's process.
+6. For clone and push, the engine runs git in a third sandbox that may reach the git route only.
+7. The harness calls the model through the model listener, as in Figure 1 (edge 5).
+8. Git in the forge-git sandbox speaks smart HTTP to the git route and sends no credential.
+9. For an HTTP step (create issue, open pull request, post comment, watch checks) the engine
+   itself calls the API route. It holds a reference, not the token.
+10. The model listener injects the model credential and calls the model API.
+11. The git route injects Basic auth and forwards to the forge. It is limited to the cell's one
+    repository path.
+12. The API route injects a Bearer token and forwards to the forge. It is limited to that
+    repository's paths.
+
+There is no edge from the agent sandbox or the workspace sandbox to either forge route. The
+network profile is set per step kind through the srt allow-list:
+
+| Profile | Used by | Reaches |
+|---|---|---|
+| agent | every agent step | model listener; controlled egress when built |
+| workspace | commit, test | no forge route; controlled egress for dependencies when built |
+| forge-git | clone, push | the git route only |
+
+**Confused deputy.** A route that injects a token acts for whoever can call it. If an agent
+sandbox could reach the API route, a prompt-injected agent could open pull requests or post
+comments with the cell's token. So the API route is on no sandbox's allow-list, and only the
+engine process calls it. The same holds for the git route and the workspace sandbox. That closes
+the confused deputy for sandboxed steps only. Two residual risks remain.
+
+- The push step runs git over a `.git` that an agent may have influenced. Git runs with hardening
+  settings, but they answer only some of the known vectors (hooks, `core.fsmonitor`,
+  `core.sshCommand`, `credential.helper`, `alias.*` entries that start with `!`, and more).
+  `GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL=/dev/null` shut out system and user config, not the
+  repository's own `.git/config`. Each `-c` override covers only the key it names. The rest depends
+  on `.git/config` and `.git/hooks` being unwritable, and that must hold for every step that runs
+  agent-controlled code, including the `test` command step. The mechanism is part of the roadmap
+  item "Workspace provisioning and git hardening". What remains is bounded by the token's scope
+  (one repository, no admin) and by branch protection on the forge.
+- The forge routes are unauthenticated loopback listeners. Any process in the container that runs
+  outside srt can reach them. The design relies on every agent step and every command step running
+  under srt. The result that every other loopback port is refused was measured for the
+  model-listener setup of ADR-0018 only. The per-profile allow-lists are not measured yet; that
+  belongs to the roadmap item "Forge routes and per-step network profiles".
+
+**Lifecycle.** The launcher starts the container with the cell's config and secret references. It
+starts the run. The run works through its steps and may pause as `Waiting` (the engine's planned
+outcome, [ADR-0014](adr/0014-workflow-engine-skeleton.md)), which shows as A2A `input-required`.
+The human's answer arrives as a message with the same task id, and the run resumes. When the run
+reaches a terminal state, the launcher reads the result and removes the container. The workspace
+lives and dies with the container. The cell never merges a pull request; a human does, after
+review on the pull request.
+
+All of this is target, not built. The unproven part is git through the gateway: whether
+agentgateway can pass smart HTTP, including large pushes, with injected Basic auth is not measured
+and needs a spike. The fallback is weaker (the engine holds the token and hands it to git through
+a credential helper outside the sandbox) and would need its own ADR.
+
+Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Proposed) and
+[reference-workflow.md](reference-workflow.md). Non-normative: the text is authoritative.
+
 ## Security model in brief
 
 - "Sandbox" means one srt (sandbox-runtime) instance and everything inside it: the harness, the
@@ -1087,6 +1202,14 @@ text is authoritative.
   layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
   human a say. It must never be relied on to contain a compromised or misbehaving harness, to limit
   paths or hosts, to protect secrets, or to limit what an allowed shell command does.
+- Proposed, not built ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed; Figure 11):
+  forge credentials would stay in the proxy layer, in agentgateway only. Deterministic workspace
+  steps (commit, test) would run in their own srt sandboxes with no secrets, and no sandbox could
+  reach the forge API route. That closes the confused deputy for sandboxed steps only. The forge
+  routes are unauthenticated loopback listeners, so a process that runs outside srt could reach
+  them. The git hardening settings answer only some git vectors; the rest depends on `.git/config`
+  and `.git/hooks` being unwritable for every step that runs agent-controlled code, including
+  `test`. The per-profile allow-lists are not measured yet.
 
 ## Spikes
 
@@ -1151,7 +1274,8 @@ policy (ADR-0013).
   harness can make its own next step fail by replacing an engine-placed entry in its `home` with
   one it owns; the engine refuses it (`ForeignOwner`) and does not repair it. A harness that
   cannot be stopped is reported (`HarnessStuck`) and left running. A harness-uid process outside
-  srt can call the unauthenticated REST API.
+  srt can call the unauthenticated REST API. ADR-0024 (Proposed) would make "harness uid per run"
+  moot inside a one-task cell.
 - **Who holds the session key.** Answered by
   [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md) (Accepted): `serve` generates a
   fresh key per gateway start and holds it only in the gateway's environment.
@@ -1170,7 +1294,28 @@ policy (ADR-0013).
   agentgateway and checks that the proxy hostname resolves only to `127.0.0.1`
   ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). A2A and MCP on
   the control plane. A lock that keeps a second `serve` process off the same database file;
-  today it is an assumption and not enforced.
+  today it is an assumption and not enforced. ADR-0024 (Proposed) adds A2A on the control plane as
+  the human-in-the-loop channel ([ADR-0024](adr/0024-a-workcell-runs-one-task.md); Figure 11).
+- **Where the director lives.** A director is an agent that triages tasks and decides which can
+  run in parallel. Three options: it stays in the launcher; it is a director cell with a narrow
+  `launch_cell` tool through the MCP proxy; or it is a director cell that returns a plan the
+  launcher carries out. The second gives a sandboxed agent a tool that starts containers, which
+  widens the sandbox boundary and would need its own ADR. The project owner deferred this
+  ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed).
+- **Live session attach.** A2A covers answering an input request. It does not cover watching or
+  steering the live harness session. That would need an ACP session relay or an A2A extension.
+- **Git smart HTTP through agentgateway.** Not measured. A spike must show a clone and a push of
+  a large pack through a git route with injected Basic auth (Figure 11;
+  [reference-workflow.md](reference-workflow.md)).
+- **Forge route exposure and per-profile allow-lists.** The forge routes are unauthenticated
+  loopback listeners, and the refusal of every other loopback port was measured only for the
+  model listener ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed). The per-profile
+  allow-lists need the same measurement.
+- **A2A payload convention.** A2A has no way to mark a message as an approval request rather than
+  a free question, so the payload needs a convention (a structured data part). The task state
+  after a reply is presumed `working`; the spec text is not verified.
+- **One run per cell.** Whether the engine enforces it or it stays a deployment rule
+  ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Proposed).
 - **Config split.** Which parts of the config have open standards (AGENTS.md and Agent Skills do)
   and which do not (MCP config differs across harnesses)? Permissions and launch now have a
   generic form ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted;
