@@ -177,7 +177,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - **Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop
     caps** (N3). Done: the conditions part. `if` (boolean only), `switch` with `when` and `then`,
     forward `then: <task>`, `exit`, `end` and the `set` task run, and tasks that do not run are
-    recorded as `skipped`, see [ADR-0027](adr/0027-conditional-control-flow.md) (Proposed). Open:
+    recorded as `skipped`, see [ADR-0027](adr/0027-conditional-control-flow.md) (Accepted). Open:
     loops (`for` with caps), `try` and retry, `wait`. They are still parsed and refused at run
     start.
   - **Run input and structured step results** (N4). Done: parameters at run start read through

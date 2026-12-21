@@ -46,7 +46,7 @@ the whole workflow subset, an append-only SQLite event log, and a run-to-outcome
 walks the task tree at run time through a pluggable `StepExecutor`. It runs sequential `do`, agent
 steps, the task `if` (boolean only), `switch` with `when` and `then`, forward `then: <task name>`,
 `exit` and `end`, and the `set` task
-([ADR-0027](adr/0027-conditional-control-flow.md), Proposed). A task that does not run is recorded
+([ADR-0027](adr/0027-conditional-control-flow.md), Accepted). A task that does not run is recorded
 as `skipped` with a reason. The other constructs (`fork`, `for`, `listen`, `wait`, `try`/`catch`)
 and data-flow keys on a `do` or `switch` are parsed but fail up front as not executable yet.
 
@@ -587,7 +587,7 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
 Renders: "Workflow engine" in this document
 ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
 [ADR-0015](adr/0015-acp-step-executor.md) and
-[ADR-0027](adr/0027-conditional-control-flow.md), Proposed). Non-normative: the text is
+[ADR-0027](adr/0027-conditional-control-flow.md), Accepted). Non-normative: the text is
 authoritative. The [explainer](explainers/conditional-control-flow.html) tells the same story
 with a worked example.
 

@@ -94,7 +94,7 @@ whole string is `${ ... }`; text with values uses jq interpolation. The parser a
 `switch`, `for`, `wait`, `listen`, `try` and a task-level `if`, `set` and the `session` field. The
 engine now also runs the task `if` (boolean only), `switch` with `when` and `then`, the `set`
 task and a `then` that names a later task, and it records tasks that do not run as `skipped`
-([ADR-0027](adr/0027-conditional-control-flow.md), Proposed). A `then` to an earlier task is
+([ADR-0027](adr/0027-conditional-control-flow.md), Accepted). A `then` to an earlier task is
 refused. The engine still refuses `for`, `wait`, `listen`, `try` and the `session` field at run
 start, and data-flow keys on `do` and `switch` tasks. The parser rejects top-level
 `input.schema` and `timeout`, `run: shell`, `call: http` and the `metadata` task key. The spelling

@@ -1,6 +1,6 @@
 # 0027. Conditional control flow: `if`, `switch`, `set` and forward `then`
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 
 ## Context
