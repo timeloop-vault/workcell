@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How conditional flow runs in the Workcell engine</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfaf7;
+    --fg: #1f2328;
+    --muted: #57606a;
+    --accent: #0b5fc4;
+    --accent-2: #b35900;
+    --surface: #ffffff;
+    --border: #c9ced6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c;
+      --fg: #e6e8eb;
+      --muted: #a3acb8;
+      --accent: #6cb0ff;
+      --accent-2: #ffb454;
+      --surface: #1d2229;
+      --border: #3a424d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 2rem 1rem 4rem;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 1.125rem;
+    line-height: 1.6;
+    text-align: left;
+  }
+  main { max-width: 64rem; margin: 0 auto; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; }
+  h2 { font-size: 1.4rem; margin: 2.5rem 0 1rem; }
+  .lede { color: var(--muted); margin: 0 0 1rem; }
+  .scene {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+    align-items: start;
+  }
+  @media (min-width: 52rem) {
+    .scene { grid-template-columns: 3fr 2fr; }
+  }
+  figure {
+    margin: 0;
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+  }
+  figure svg { width: 100%; height: auto; display: block; color: var(--fg); overflow: visible; }
+  figcaption { margin-top: .75rem; font-weight: 600; }
+  .source { margin: .5rem 0 0; font-size: .9rem; color: var(--muted); }
+  ol.steps { margin: 0; padding-left: 1.5rem; }
+  ol.steps li { margin-bottom: .9rem; padding-left: .25rem; }
+  ol.steps li::marker { color: var(--accent); font-weight: 700; }
+  pre {
+    margin: 1rem 0 0;
+    padding: .75rem 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    overflow-x: auto;
+    font: .85rem/1.5 ui-monospace, "SFMono-Regular", Consolas, monospace;
+    color: var(--fg);
+  }
+  code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: .92em; }
+  .note { border-left: 4px solid var(--accent-2); padding-left: 1rem; color: var(--muted); }
+
+  /* Box, badge and arrow styling: variables and currentColor only. */
+  .box { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
+  .side { fill: var(--surface); stroke: var(--muted); stroke-width: 2; stroke-dasharray: 7 5; }
+  .fail { fill: var(--surface); stroke: var(--accent-2); stroke-width: 2.5; }
+  .band { fill: none; stroke: var(--muted); stroke-width: 2; }
+  .badge { fill: var(--accent); }
+  .badge-n { fill: var(--bg); font: 700 16px system-ui, sans-serif; text-anchor: middle; }
+  .label { fill: currentColor; font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+  .name { fill: currentColor; font: 600 15px system-ui, sans-serif; text-anchor: start; }
+  .small { fill: currentColor; font: 400 12px system-ui, sans-serif; text-anchor: middle; }
+  .small-l { fill: var(--muted); font: 400 12px system-ui, sans-serif; text-anchor: start; }
+  .tag { fill: var(--muted); font: 600 14px system-ui, sans-serif; text-anchor: start; }
+  .arrow { stroke: var(--accent-2); color: var(--accent-2); stroke-width: 3; fill: none; }
+
+  /* Optional animation. The static state is the complete picture. */
+  @media (prefers-reduced-motion: no-preference) {
+    .arrow { animation: fade-in .8s ease-out both; }
+    .arrow.a2 { animation-delay: .4s; }
+    .arrow.a3 { animation-delay: .8s; }
+  }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>How conditional flow runs in the Workcell engine</h1>
+  <p class="lede">A task can be gated by <code>if</code>, a <code>switch</code> can pick a branch,
+  and <code>then</code> can jump forward. This page shows what the engine decides at each task and
+  what it writes down, so a rerun does not decide twice.</p>
+  <p class="source">Source. Renders ADR-0027 (docs/adr/0027-conditional-control-flow.md); the text
+  there is authoritative. This page is non-normative.</p>
+
+  <h2>One task, one decision</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 570 370" role="img" aria-label="For each task the engine checks the log for a recorded outcome, evaluates the if as a boolean, runs the task, then applies its then.">
+          <defs>
+            <marker id="head1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <rect class="box" x="20" y="12" width="260" height="56" rx="12"/>
+          <text class="label" x="150" y="46">Already in the log?</text>
+          <rect class="side" x="350" y="12" width="200" height="56" rx="12"/>
+          <text class="label" x="450" y="38">Replay it</text>
+          <text class="small" x="450" y="56">no evaluation, no event</text>
+          <line class="arrow a1" x1="282" y1="40" x2="346" y2="40" marker-end="url(#head1)"/>
+          <text class="tag" x="302" y="32">yes</text>
+
+          <line class="arrow a1" x1="150" y1="70" x2="150" y2="112" marker-end="url(#head1)"/>
+          <text class="tag" x="162" y="96">no</text>
+
+          <rect class="box" x="20" y="114" width="260" height="62" rx="12"/>
+          <text class="label" x="150" y="140">Evaluate the if</text>
+          <text class="small" x="150" y="160">boolean only; else failed step</text>
+          <rect class="side" x="350" y="114" width="200" height="62" rx="12"/>
+          <text class="label" x="450" y="140">Skipped: condition</text>
+          <text class="small" x="450" y="160">input passes through</text>
+          <line class="arrow a2" x1="282" y1="145" x2="346" y2="145" marker-end="url(#head1)"/>
+          <text class="tag" x="298" y="137">false</text>
+
+          <line class="arrow a2" x1="150" y1="178" x2="150" y2="214" marker-end="url(#head1)"/>
+          <text class="tag" x="162" y="200">true</text>
+
+          <rect class="box" x="20" y="216" width="260" height="62" rx="12"/>
+          <text class="label" x="150" y="242">Run the task</text>
+          <text class="small" x="150" y="262">agent step, set or switch</text>
+
+          <line class="arrow a3" x1="150" y1="280" x2="150" y2="304" marker-end="url(#head1)"/>
+
+          <rect class="box" x="20" y="306" width="260" height="56" rx="12"/>
+          <text class="label" x="150" y="330">Apply then</text>
+          <text class="small" x="150" y="349">continue, exit, end or a later task</text>
+
+          <circle class="badge" cx="20" cy="12" r="15"/><text class="badge-n" x="20" y="18">1</text>
+          <circle class="badge" cx="20" cy="114" r="15"/><text class="badge-n" x="20" y="120">2</text>
+          <circle class="badge" cx="20" cy="216" r="15"/><text class="badge-n" x="20" y="222">3</text>
+          <circle class="badge" cx="20" cy="306" r="15"/><text class="badge-n" x="20" y="312">4</text>
+        </svg>
+        <figcaption>One task, one decision: replay, gate, run, then move on.</figcaption>
+      </figure>
+    </div>
+    <ol class="steps">
+      <li>The engine walks the task list one task at a time. First it looks in the event log. If
+      this task already has a recorded outcome, it replays it: the <code>if</code> is not
+      evaluated again and nothing new is written.</li>
+      <li>Otherwise it evaluates the task's <code>if</code>, if there is one. The result must be
+      exactly <code>true</code> or <code>false</code>. Null, a string, a number or any other
+      value is recorded as a failed step and fails the run, and so does an expression that errors. A false result
+      skips the task with reason <code>condition</code>. Its raw input passes on as its output, and
+      its own <code>then</code> is not applied. Flow goes to the next task.</li>
+      <li>A true result, or no <code>if</code>, runs the task. It is an agent step, a
+      <code>set</code> or a <code>switch</code>. Each writes <code>step_started</code> and
+      <code>step_completed</code> to the log.</li>
+      <li>Last, the engine applies the directive: the matched switch case's <code>then</code>,
+      else the task's own <code>then</code>, else <code>continue</code>. A <code>then</code> that
+      names a task may only name a later task in the same list.</li>
+    </ol>
+  </section>
+
+  <h2>A run with a branch</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 570 340" role="img" aria-label="Each of seven example tasks ends as completed or as skipped with a reason: condition, jumped or exited.">
+          <defs>
+            <marker id="head2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <!-- rows: y = 10 + 46 * i, height 38 -->
+          <rect class="box" x="44" y="10" width="250" height="38" rx="9"/>
+          <text class="name" x="56" y="26">classify</text><text class="small-l" x="56" y="41">agent step</text>
+          <rect class="box" x="310" y="10" width="170" height="38" rx="19"/>
+          <text class="label" x="395" y="34">completed</text>
+
+          <rect class="box" x="44" y="56" width="250" height="38" rx="9"/>
+          <text class="name" x="56" y="72">docs_check</text><text class="small-l" x="56" y="87">agent step, if is false</text>
+          <rect class="side" x="310" y="56" width="170" height="38" rx="19"/>
+          <text class="label" x="395" y="80">skipped: condition</text>
+
+          <rect class="box" x="44" y="102" width="250" height="38" rx="9"/>
+          <text class="name" x="56" y="118">route</text><text class="small-l" x="56" y="133">switch, case small matches</text>
+          <rect class="box" x="310" y="102" width="170" height="38" rx="19"/>
+          <text class="label" x="395" y="126">completed</text>
+
+          <rect class="box" x="44" y="148" width="250" height="38" rx="9"/>
+          <text class="name" x="56" y="164">full_plan</text><text class="small-l" x="56" y="179">agent step</text>
+          <rect class="side" x="310" y="148" width="170" height="38" rx="19"/>
+          <text class="label" x="395" y="172">skipped: jumped</text>
+
+          <rect class="box" x="44" y="194" width="250" height="38" rx="9"/>
+          <text class="name" x="56" y="210">extra_review</text><text class="small-l" x="56" y="225">agent step</text>
+          <rect class="side" x="310" y="194" width="170" height="38" rx="19"/>
+          <text class="label" x="395" y="218">skipped: jumped</text>
+
+          <rect class="box" x="44" y="240" width="250" height="38" rx="9"/>
+          <text class="name" x="56" y="256">quick_fix</text><text class="small-l" x="56" y="271">set, export.as, then: exit</text>
+          <rect class="box" x="310" y="240" width="170" height="38" rx="19"/>
+          <text class="label" x="395" y="264">completed</text>
+
+          <rect class="box" x="44" y="286" width="250" height="38" rx="9"/>
+          <text class="name" x="56" y="302">notify</text><text class="small-l" x="56" y="317">agent step</text>
+          <rect class="side" x="310" y="286" width="170" height="38" rx="19"/>
+          <text class="label" x="395" y="310">skipped: exited</text>
+
+          <!-- the jump from route (row 3) to quick_fix (row 6) -->
+          <path class="arrow a2" d="M482 121 H508 V259 H484" marker-end="url(#head2)"/>
+          <text class="tag" x="516" y="194">jump</text>
+
+          <circle class="badge" cx="24" cy="29" r="15"/><text class="badge-n" x="24" y="35">1</text>
+          <circle class="badge" cx="24" cy="75" r="15"/><text class="badge-n" x="24" y="81">2</text>
+          <circle class="badge" cx="24" cy="121" r="15"/><text class="badge-n" x="24" y="127">3</text>
+          <circle class="badge" cx="24" cy="167" r="15"/><text class="badge-n" x="24" y="173">4</text>
+          <circle class="badge" cx="24" cy="213" r="15"/><text class="badge-n" x="24" y="219">5</text>
+          <circle class="badge" cx="24" cy="259" r="15"/><text class="badge-n" x="24" y="265">6</text>
+          <circle class="badge" cx="24" cy="305" r="15"/><text class="badge-n" x="24" y="311">7</text>
+        </svg>
+        <figcaption>A run with a branch: every task ends completed, or skipped with a reason.</figcaption>
+      </figure>
+<pre>do:
+  - classify:
+      call: agent-session:1.0.0@default
+      with:
+        agent: triager
+        prompt: 'Reply with JSON: size, touches_docs'
+        cwd: /work/repo
+        result: json
+  - docs_check:
+      if: '${ .json.touches_docs }'
+      call: agent-session:1.0.0@default
+      with:
+        agent: reviewer
+        prompt: Check the docs
+        cwd: /work/repo
+  - route:
+      switch:
+        - small:
+            when: '${ .json.size == "small" }'
+            then: quick_fix
+        - other:
+            then: continue
+  - full_plan:
+      call: agent-session:1.0.0@default
+      with:
+        agent: planner
+        prompt: Plan the change
+        cwd: /work/repo
+  - extra_review:
+      call: agent-session:1.0.0@default
+      with:
+        agent: reviewer
+        prompt: Review the plan
+        cwd: /work/repo
+  - quick_fix:
+      set:
+        mode: quick
+      export:
+        as: '${ $context + . }'
+      then: exit
+  - notify:
+      call: agent-session:1.0.0@default
+      with:
+        agent: writer
+        prompt: Write the summary
+        cwd: /work/repo</pre>
+    </div>
+    <ol class="steps">
+      <li><code>classify</code> is an agent step. It runs and is recorded as completed.</li>
+      <li><code>docs_check</code> has an <code>if</code> that is false. It is skipped with reason
+      <code>condition</code>. Its input passes on unchanged, so <code>route</code> still sees the
+      result of <code>classify</code>.</li>
+      <li><code>route</code> is a <code>switch</code>. The engine tries the cases in order. The
+      first case whose <code>when</code> is true wins. A case with no <code>when</code> is the
+      default and is used only if none match. Here <code>small</code> wins. The step records the
+      decision, which case and which <code>then</code>. The data flowing on and
+      <code>$context</code> are not changed.</li>
+      <li><code>full_plan</code> sits between <code>route</code> and the jump target. It is
+      skipped with reason <code>jumped</code>.</li>
+      <li><code>extra_review</code> is passed over the same way: skipped, reason
+      <code>jumped</code>.</li>
+      <li><code>quick_fix</code> is a <code>set</code>. It evaluates its value and records it as
+      its output. The value reaches <code>$context</code> only through its
+      <code>export.as</code>. Its <code>then: exit</code> ends the current list.</li>
+      <li>The rest of the list, <code>notify</code>, is skipped with reason <code>exited</code>.
+      The run is then <code>completed</code>. With <code>then: end</code> the engine does the
+      same from any depth, and the reason is <code>ended</code>. A skipped <code>do</code> is one
+      record: its children are not listed.</li>
+    </ol>
+  </section>
+
+  <h2>Rerun</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 580 262" role="img" aria-label="After a failure at one agent step, a rerun replays the recorded outcomes from the event log and runs only the failed step again.">
+          <defs>
+            <marker id="head3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <text class="tag" x="10" y="20">First run (route took other)</text>
+          <rect class="box" x="10" y="32" width="126" height="62" rx="10"/>
+          <text class="label" x="73" y="58">classify</text><text class="small" x="73" y="78">completed</text>
+          <rect class="side" x="154" y="32" width="126" height="62" rx="10"/>
+          <text class="label" x="217" y="58">docs_check</text><text class="small" x="217" y="78">skipped: condition</text>
+          <rect class="box" x="298" y="32" width="126" height="62" rx="10"/>
+          <text class="label" x="361" y="58">route</text><text class="small" x="361" y="78">decision: other</text>
+          <rect class="fail" x="442" y="32" width="126" height="62" rx="10"/>
+          <text class="label" x="505" y="58">full_plan</text><text class="small" x="505" y="78">agent step fails</text>
+          <line class="arrow a1" x1="138" y1="63" x2="152" y2="63" marker-end="url(#head3)"/>
+          <line class="arrow a1" x1="282" y1="63" x2="296" y2="63" marker-end="url(#head3)"/>
+          <line class="arrow a1" x1="426" y1="63" x2="440" y2="63" marker-end="url(#head3)"/>
+
+          <rect class="band" x="10" y="112" width="558" height="36" rx="10"/>
+          <text class="label" x="289" y="135">Event log: the recorded outcomes are read back</text>
+
+          <text class="tag" x="10" y="176">Rerun</text>
+          <rect class="box" x="10" y="188" width="126" height="62" rx="10"/>
+          <text class="label" x="73" y="214">classify</text><text class="small" x="73" y="234">replayed</text>
+          <rect class="side" x="154" y="188" width="126" height="62" rx="10"/>
+          <text class="label" x="217" y="214">docs_check</text><text class="small" x="217" y="234">replayed skip</text>
+          <rect class="box" x="298" y="188" width="126" height="62" rx="10"/>
+          <text class="label" x="361" y="214">route</text><text class="small" x="361" y="234">replayed decision</text>
+          <rect class="fail" x="442" y="188" width="126" height="62" rx="10"/>
+          <text class="label" x="505" y="214">full_plan</text><text class="small" x="505" y="234">runs again</text>
+          <line class="arrow a2" x1="138" y1="219" x2="152" y2="219" marker-end="url(#head3)"/>
+          <line class="arrow a2" x1="282" y1="219" x2="296" y2="219" marker-end="url(#head3)"/>
+          <line class="arrow a2" x1="426" y1="219" x2="440" y2="219" marker-end="url(#head3)"/>
+
+          <circle class="badge" cx="10" cy="32" r="15"/><text class="badge-n" x="10" y="38">1</text>
+          <circle class="badge" cx="10" cy="112" r="15"/><text class="badge-n" x="10" y="118">2</text>
+          <circle class="badge" cx="10" cy="188" r="15"/><text class="badge-n" x="10" y="194">3</text>
+          <circle class="badge" cx="442" cy="188" r="15"/><text class="badge-n" x="442" y="194">4</text>
+        </svg>
+        <figcaption>Rerun: recorded outcomes are replayed, only the failed step runs again.</figcaption>
+      </figure>
+    </div>
+    <ol class="steps">
+      <li>A run fails at one agent step. Everything before it is already in the event log: the
+      completed steps, the skip and the switch decision.</li>
+      <li>On rerun the engine reads those records from the log.</li>
+      <li>It replays them. A recorded skip is not evaluated again, and the switch is not decided
+      again, even though they would give the same answer. The engine rebuilds the flowing data and
+      <code>$context</code> from the stored raw outputs, using <code>input.from</code>,
+      <code>output.as</code> and <code>export.as</code>.</li>
+      <li>The failed agent step has no completed record, so it runs again. Its new attempt is
+      counted. Skips are not attempts, so they add nothing to the counters.</li>
+    </ol>
+  </section>
+
+  <h2>What is still refused</h2>
+  <p>These are refused when the run starts, with a named error.</p>
+  <ul>
+    <li>A backward or self jump: a <code>then</code> that names an earlier task, or the task
+    itself. Every task runs at most once per run.</li>
+    <li><code>for</code>, <code>try</code>, <code>wait</code>, <code>listen</code> and
+    <code>fork</code> tasks.</li>
+    <li>Data flow (<code>input</code>, <code>output</code>, <code>export</code>) on a
+    <code>do</code> container, and on a <code>switch</code>. Agent steps and <code>set</code> keep
+    theirs.</li>
+  </ul>
+  <p class="note">Strict on purpose: conditions are boolean only, and jumps go forward only. A
+  workflow written for another runtime may be refused.</p>
+</main>
+</body>
+</html>

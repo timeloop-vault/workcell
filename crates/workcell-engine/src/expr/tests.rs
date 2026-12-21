@@ -298,3 +298,82 @@ fn resolve_and_check_value_report_errors() {
         Ok(())
     );
 }
+
+fn cond(text: &str, dot: &Value) -> Result<bool, ExprError> {
+    evaluate_condition(
+        text,
+        dot,
+        &[
+            ("context", json!({ "k": 1 })),
+            ("task", json!({ "name": "t" })),
+            ("workflow", json!({})),
+        ],
+    )
+}
+
+#[test]
+fn condition_true_and_false() {
+    assert_eq!(cond("${ .a == 1 }", &json!({"a": 1})), Ok(true));
+    assert_eq!(cond("${ .a == 1 }", &json!({"a": 2})), Ok(false));
+    assert_eq!(cond("${ $context.k == 1 }", &json!({})), Ok(true));
+}
+
+#[test]
+fn condition_refuses_other_json_types() {
+    let cases = [
+        ("${ null }", "null"),
+        ("${ \"yes\" }", "string"),
+        ("${ 1 }", "number"),
+        ("${ {} }", "object"),
+        ("${ [] }", "array"),
+    ];
+    for (text, got) in cases {
+        match cond(text, &json!({})) {
+            Err(e @ ExprError::NotBoolean { .. }) => {
+                assert!(
+                    e.to_string()
+                        .contains(&format!("must evaluate to true or false, got {got}")),
+                    "{e}"
+                );
+            }
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn condition_with_no_value_is_an_error() {
+    assert!(matches!(
+        cond("${ empty }", &json!({})),
+        Err(ExprError::NoValue { .. })
+    ));
+}
+
+#[test]
+fn condition_must_be_an_expression() {
+    assert!(matches!(
+        cond("true", &json!({})),
+        Err(ExprError::NotAnExpression { .. })
+    ));
+    assert!(matches!(
+        check_condition("true"),
+        Err(ExprError::NotAnExpression { .. })
+    ));
+    assert_eq!(check_condition("${ .a }"), Ok(()));
+}
+
+#[test]
+fn condition_site_has_no_input_variable() {
+    assert!(matches!(
+        check_condition("${ $input }"),
+        Err(ExprError::Compile { .. })
+    ));
+    assert!(matches!(
+        check_condition("${ $output }"),
+        Err(ExprError::Compile { .. })
+    ));
+    assert_eq!(
+        check_condition("${ [$context, $task, $workflow] | length == 3 }"),
+        Ok(())
+    );
+}

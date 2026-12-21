@@ -39,6 +39,8 @@ pub enum EventKind {
     StepCompleted,
     /// A step attempt failed.
     StepFailed,
+    /// A step was passed over without running. Not an attempt; it carries attempt 0.
+    StepSkipped,
     /// A run finished successfully.
     RunCompleted,
     /// A run failed.
@@ -64,6 +66,7 @@ impl EventKind {
             Self::StepStarted => "step_started",
             Self::StepCompleted => "step_completed",
             Self::StepFailed => "step_failed",
+            Self::StepSkipped => "step_skipped",
             Self::RunCompleted => "run_completed",
             Self::RunFailed => "run_failed",
             Self::SessionStarted => "session_started",
@@ -85,6 +88,7 @@ impl EventKind {
             "step_started" => Self::StepStarted,
             "step_completed" => Self::StepCompleted,
             "step_failed" => Self::StepFailed,
+            "step_skipped" => Self::StepSkipped,
             "run_completed" => Self::RunCompleted,
             "run_failed" => Self::RunFailed,
             "session_started" => Self::SessionStarted,
@@ -114,7 +118,7 @@ impl EventKind {
     pub fn is_step_event(self) -> bool {
         matches!(
             self,
-            Self::StepStarted | Self::StepCompleted | Self::StepFailed
+            Self::StepStarted | Self::StepCompleted | Self::StepFailed | Self::StepSkipped
         ) || self.is_acp_activity()
     }
 }
@@ -438,6 +442,24 @@ mod tests {
         assert_eq!(events[1].attempt, Some(1));
         assert_eq!(events[1].run_id, "r1");
         assert_eq!(events[1].payload, json!({"note": "ok", "n": [1, 2]}));
+    }
+
+    #[test]
+    fn step_skipped_round_trips_with_attempt_zero() {
+        assert_eq!(EventKind::StepSkipped.as_str(), "step_skipped");
+        assert_eq!(
+            EventKind::parse("step_skipped").unwrap(),
+            EventKind::StepSkipped
+        );
+        assert!(EventKind::StepSkipped.is_step_event());
+        let log = EventLog::open_in_memory().unwrap();
+        let mut skipped = step_event("r1", EventKind::StepSkipped, 0);
+        skipped.payload = json!({"reason": "condition"});
+        log.append(&skipped).unwrap();
+        let events = log.events("r1").unwrap();
+        assert_eq!(events[0].kind, EventKind::StepSkipped);
+        assert_eq!(events[0].attempt, Some(0));
+        assert_eq!(events[0].payload, json!({"reason": "condition"}));
     }
 
     #[test]

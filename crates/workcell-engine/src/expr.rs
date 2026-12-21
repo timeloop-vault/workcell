@@ -15,6 +15,9 @@
 //! - The caller names the variables that exist at a site (`$context`, `$workflow`, ...). Any
 //!   other variable is a compile error.
 //! - Only the first value an expression yields is used. No value is an error.
+//! - A condition (a task `if`, a switch case `when`) must be a whole-string `${ }` expression
+//!   whose first value is `true` or `false`; nothing else is coerced (see
+//!   [`evaluate_condition`]).
 //! - There is no CPU or stack guard. The workflow author is trusted.
 //!
 //! Error messages carry the expression source and jaq's own message, never the values of the
@@ -69,6 +72,16 @@ pub enum ExprError {
         source_text: String,
         message: String,
     },
+    /// A condition (`if`, `when`) that is not a whole-string `${ ... }` expression.
+    #[error("condition {text:?} must be a `${{ ... }}` expression")]
+    NotAnExpression { text: String },
+    /// A condition that yielded something other than `true` or `false`.
+    #[error("condition `{source_text}` must evaluate to true or false, got {got}")]
+    NotBoolean {
+        source_text: String,
+        /// The JSON type of the value: `null`, `string`, `number`, `array` or `object`.
+        got: &'static str,
+    },
 }
 
 /// A place in a workflow where an expression may stand. Serverless Workflow 1.0 fixes which
@@ -89,6 +102,8 @@ pub enum Site {
     TaskExport,
     /// The workflow's `output.as`.
     WorkflowOutput,
+    /// A condition: a task's `if` or a switch case's `when`.
+    Condition,
 }
 
 impl Site {
@@ -97,7 +112,7 @@ impl Site {
     pub fn vars(self) -> &'static [&'static str] {
         match self {
             Site::WorkflowInput => &["$workflow"],
-            Site::TaskInput => &["$context", "$task", "$workflow"],
+            Site::TaskInput | Site::Condition => &["$context", "$task", "$workflow"],
             Site::TaskDefinition | Site::TaskOutput => {
                 &["$context", "$input", "$task", "$workflow"]
             }
@@ -171,6 +186,66 @@ pub fn evaluate(source: &str, dot: &Value, vars: &[(&str, Value)]) -> Result<Val
             Some(Ok(v)) => from_val(&v).map_err(value_err),
         }
     })
+}
+
+/// Split a condition string into its jq source. A condition (a task `if`, a switch case `when`)
+/// must be a whole-string `${ ... }` expression; a plain string is an error, so a typo such as
+/// `if: "false"` cannot pass for a condition.
+fn condition_source(text: &str) -> Result<&str, ExprError> {
+    match classify(text)? {
+        Classified::Expression(src) => Ok(src),
+        Classified::Literal => Err(ExprError::NotAnExpression {
+            text: text.to_owned(),
+        }),
+    }
+}
+
+/// Check a condition without running it: it must be a whole-string `${ ... }` expression that
+/// compiles with the variables of [`Site::Condition`] (`$context`, `$task`, `$workflow`).
+///
+/// # Errors
+///
+/// [`ExprError::NotAnExpression`] for a plain string, [`ExprError::Embedded`] for an embedded
+/// `${`, [`ExprError::Compile`] when it does not compile (including an undeclared variable).
+pub fn check_condition(text: &str) -> Result<(), ExprError> {
+    check(condition_source(text)?, Site::Condition.vars())
+}
+
+/// Evaluate a condition (a task `if`, a switch case `when`) to a boolean.
+///
+/// The rule: `text` must be a whole-string `${ ... }` expression, and the first value it yields
+/// must be the JSON `true` or `false`. Any other value (null, string, number, array, object) is
+/// [`ExprError::NotBoolean`]; nothing is coerced. `vars` should be the variables of
+/// [`Site::Condition`].
+///
+/// # Errors
+///
+/// [`ExprError::NotAnExpression`] for a plain string, [`ExprError::NotBoolean`] for a
+/// non-boolean result, and any error of [`evaluate`].
+pub fn evaluate_condition(
+    text: &str,
+    dot: &Value,
+    vars: &[(&str, Value)],
+) -> Result<bool, ExprError> {
+    let source = condition_source(text)?;
+    match evaluate(source, dot, vars)? {
+        Value::Bool(b) => Ok(b),
+        other => Err(ExprError::NotBoolean {
+            source_text: source.to_owned(),
+            got: json_type(&other),
+        }),
+    }
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
 }
 
 /// Check every string in a JSON value: embedded expressions and invalid expressions are errors.

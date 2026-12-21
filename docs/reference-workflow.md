@@ -91,11 +91,14 @@ and the engine runs them. It also accepts, and the engine evaluates, `${ }` jq e
 `with.prompt` and `with.cwd`, and `input.from`, `output.as` and `export.as` at workflow level
 and on agent steps. An agent step takes `result: json`. A string is an expression only when the
 whole string is `${ ... }`; text with values uses jq interpolation. The parser also accepts
-`switch`, `for`, `wait`, `listen` and a task-level `if`, and the `session` field, but the engine
-refuses them at run start. A task `if` is stored but not evaluated, and data-flow keys on
-container tasks are refused at run start. The parser rejects top-level `input.schema` and
-`timeout`, `run: shell`, `call: http`, `set` and the `metadata` task key. The spelling of
-everything that does not run today is illustrative. The `profile` field on command steps is a
+`switch`, `for`, `wait`, `listen`, `try` and a task-level `if`, `set` and the `session` field. The
+engine now also runs the task `if` (boolean only), `switch` with `when` and `then`, the `set`
+task and a `then` that names a later task, and it records tasks that do not run as `skipped`
+([ADR-0027](adr/0027-conditional-control-flow.md), Proposed). A `then` to an earlier task is
+refused. The engine still refuses `for`, `wait`, `listen`, `try` and the `session` field at run
+start, and data-flow keys on `do` and `switch` tasks. The parser rejects top-level
+`input.schema` and `timeout`, `run: shell`, `call: http` and the `metadata` task key. The spelling
+of everything that does not run today is illustrative. The `profile` field on command steps is a
 proposal; it sits in `metadata`. The human pauses are shown as `listen`; the final form depends
 on the A2A work.
 
@@ -138,9 +141,9 @@ regex functions. The run result is the pull request URL, set by the workflow `ou
 
 The step-result names (`plan`, `review`, `intent`) follow the decided data model (N4, done; see
 [ADR-0025](adr/0025-run-input-step-results-and-expressions.md)). Everything that depends on
-control flow (N3), the command step (N1) or the HTTP step (N2) stays illustrative: the meaning
-of `exit` inside `for`, data flow on container tasks, and the result shape of command and HTTP
-steps (`exitCode`, `stdout`, response bodies such as `pr.number`).
+loops (the loops part of N3), the command step (N1) or the HTTP step (N2) stays illustrative: the
+meaning of `exit` inside `for`, data flow on container tasks, and the result shape of command and
+HTTP steps (`exitCode`, `stdout`, response bodies such as `pr.number`).
 
 ```yaml
 # Target sketch. The engine refuses this file today.
@@ -415,15 +418,15 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | plan | Runs as an agent step with `agent`, `prompt`, `cwd`, `permissions`. `result: json` gives a structured result, and `export.as` puts it into `$context`. The `session` field is refused (`SessionUnsupported`). | Session meaning, a way to ask the human. | The `session` step field, A2A server (N7); run input and step results (N4, done) |
 | approve-plan | `listen` parses but is refused (`NotExecutableYet`). Outcomes are `Completed` and `Failed` only. | The `Waiting` outcome, an approval path, a restart-safe wait. | Approval API and the `Waiting` outcome, control flow (N3), A2A server (N7), durable waits (N11) |
 | create-issue | `call` other than agent-session is rejected. | An HTTP step, an API route with injected Bearer auth. | HTTP step (N2), forge routes and profiles (N5) |
-| implement | Runs as an agent step. Data from earlier steps reaches the prompt through `$context` and `$workflow.input`. No loop, no `then: exit` inside a loop. | Loops with caps, a kept session, "needs input" versus "done". | control flow (N3), the `session` step field; run input and step results (N4, done) |
+| implement | Runs as an agent step. Data from earlier steps reaches the prompt through `$context` and `$workflow.input`. `if` gates it and `then: exit` works at top level, but there is no loop. | Loops with caps, a kept session, "needs input" versus "done". | control flow (N3, loops), the `session` step field; run input and step results (N4, done) |
 | commit | Nothing. `run` is rejected. | A command step with hardened git, `.git/config` and `.git/hooks` unwritable for agent steps. | command step (N1), workspace and git hardening (N10) |
-| test | Nothing. `run` is rejected. The result path exists (`output`, `export`, `$context`), but no command step produces a result. | A command step, its exit code as a branch condition, a cap. | command step (N1), control flow (N3); run input and step results (N4, done) |
-| review | Read-only `permissions` work (they may only narrow). Sessions are not reused. The reply text is the step result; `export.as` keeps it in `$context`. | A branch on the result, a way to start the next work round, a cap. | control flow (N3); run input and step results (N4, done) |
+| test | Nothing. `run` is rejected. The result path exists (`output`, `export`, `$context`), but no command step produces a result. `if` and `switch` can branch on a result once one exists. | A command step, a cap on the retry loop. | command step (N1), control flow (N3, loops); run input and step results (N4, done) |
+| review | Read-only `permissions` work (they may only narrow). Sessions are not reused. The reply text is the step result; `export.as` keeps it in `$context`. A `switch` can branch on the result (N3, conditions, done). | A way to start the next work round, a cap. | control flow (N3, loops); run input and step results (N4, done) |
 | push | Nothing. | A command step on the forge-git profile and a git route. The git-route spike showed the route works; config generation is N5. | command step (N1), forge routes and profiles (N5), git-route spike (N6) |
 | open-pr | Nothing. The result path exists (`output`, `export`, `$context`), but no HTTP step produces a result. | An HTTP step, an API route. | HTTP step (N2), forge routes and profiles (N5); run input and step results (N4, done) |
 | intent-check | Runs as an agent step with read-only permissions. The ask is passed in as `$workflow.input.ask`, and the comment text is the step result (`.text`). | Nothing for the data flow. | run input and step results (N4, done) |
 | post-intent-comment | Nothing. An earlier step's text can be read from `$context`, but there is no HTTP step to send it. | An HTTP step. | HTTP step (N2); run input and step results (N4, done) |
-| watch | `wait`, `for` and `try` parse but are refused, like `switch`. No loop cap. | Execution of `wait`, `for` with `while`, `switch`, `if`, `set`, `then: exit/end`, a top-level `timeout`, a wait that survives a restart of serve. | control flow (N3), durable waits (N11) |
+| watch | `wait`, `for` and `try` parse but are refused. `switch`, `if`, `set` and `then: exit/end` run. No loop cap. | Execution of `wait`, `for` with `while`, a top-level `timeout`, a wait that survives a restart of serve. | control flow (N3, loops), durable waits (N11) |
 | mark-ready | Nothing. The run result can be set with the workflow `output.as`, but there is no HTTP step. | An HTTP step. | HTTP step (N2); run input and step results (N4, done) |
 | run as a whole | Many concurrent runs per serve. No cancel, no event stream, no auth, loopback only. | Cell end-of-life, a stream for launchers, a cancel path, authentication beyond loopback. | event stream (N8), one run per cell (N9), cancel API and `session/cancel`, REST auth |
 
@@ -433,7 +436,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 |---|---|
 | N1 | Command step (`run: shell`) in a secret-free sandbox |
 | N2 | HTTP step (`call: http`) through a gateway route |
-| N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps |
+| N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps (conditions done: `if`, `switch`, `then`, `set`; loops, `try` and `wait` open) |
 | N4 | Run input and structured step results (done) |
 | N5 | Forge routes and per-step network profiles |
 | N6 | Spike: git smart HTTP through agentgateway with injected auth (done: spikes/git-route/) |

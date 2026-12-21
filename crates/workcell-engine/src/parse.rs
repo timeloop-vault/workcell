@@ -24,10 +24,10 @@ const COMMON_TASK_KEYS: &[&str] = &["then", "if", "input", "output", "export"];
 /// Serverless Workflow task fields that Workcell leaves out.
 const EXCLUDED_TASK_KEYS: &[&str] = &["timeout", "metadata"];
 /// Serverless Workflow task kinds that Workcell leaves out.
-const EXCLUDED_TASK_KINDS: &[&str] = &["emit", "raise", "run", "set"];
+const EXCLUDED_TASK_KINDS: &[&str] = &["emit", "raise", "run"];
 /// Keys that define the kind of an accepted task.
 const TASK_KIND_KEYS: &[&str] = &[
-    "call", "do", "fork", "for", "switch", "listen", "wait", "try",
+    "call", "do", "fork", "for", "switch", "set", "listen", "wait", "try",
 ];
 
 /// Parse and validate a workflow document.
@@ -428,7 +428,7 @@ fn build_task(name: &str, value: &Value, path: &str) -> Res<Task> {
             check_keys(obj, path, COMMON_TASK_KEYS, EXCLUDED_TASK_KEYS)?;
             return Err(invalid(
                 path,
-                "task has no kind; use one of call, do, fork, for, switch, listen, wait or try",
+                "task has no kind; use one of call, do, fork, for, switch, set, listen, wait or try",
             ));
         }
         [one] => *one,
@@ -452,6 +452,7 @@ fn build_task(name: &str, value: &Value, path: &str) -> Res<Task> {
         "fork" => build_fork(obj, path)?,
         "for" => build_for(obj, path)?,
         "switch" => build_switch(obj, path)?,
+        "set" => build_set(name, obj, path)?,
         "listen" => build_listen(obj, path)?,
         "wait" => {
             check_task_keys(obj, path, &["wait"], &[])?;
@@ -465,6 +466,10 @@ fn build_task(name: &str, value: &Value, path: &str) -> Res<Task> {
         .map(|v| build_flow_directive(v, &join(path, "then")))
         .transpose()?;
     let condition = optional_string(obj, path, "if")?;
+    if let Some(text) = &condition {
+        expr::check_condition(text)
+            .map_err(|e| bad_expression(&join(path, "if"), name, "if", e))?;
+    }
     let input_from = build_data_flow(obj, path, name, "input", "from", Site::TaskInput)?;
     let output_as = build_data_flow(obj, path, name, "output", "as", Site::TaskOutput)?;
     let export_as = build_data_flow(obj, path, name, "export", "as", Site::TaskExport)?;
@@ -660,6 +665,7 @@ fn build_switch(obj: &Obj, path: &str) -> Res<TaskKind> {
         return Err(invalid(&switch_path, "switch must have at least one case"));
     }
     let mut names = HashSet::new();
+    let mut has_default = false;
     let mut cases = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let item_path = join(&switch_path, &index.to_string());
@@ -680,9 +686,21 @@ fn build_switch(obj: &Obj, path: &str) -> Res<TaskKind> {
         }
         let case = as_object(body, &case_path)?;
         check_keys(case, &case_path, &["when", "then"], &[])?;
+        let when = optional_string(case, &case_path, "when")?;
+        match &when {
+            Some(text) => expr::check_condition(text)
+                .map_err(|e| bad_expression(&join(&case_path, "when"), name, "when", e))?,
+            None if has_default => {
+                return Err(invalid(
+                    &case_path,
+                    "at most one switch case may omit `when` (the default case)",
+                ));
+            }
+            None => has_default = true,
+        }
         cases.push(SwitchCase {
             name: name.clone(),
-            when: optional_string(case, &case_path, "when")?,
+            when,
             then: build_flow_directive(
                 required(case, &case_path, "then")?,
                 &join(&case_path, "then"),
@@ -690,6 +708,38 @@ fn build_switch(obj: &Obj, path: &str) -> Res<TaskKind> {
         });
     }
     Ok(TaskKind::Switch(cases))
+}
+
+/// `set`: a mapping, or one whole-string `${ }` expression. Strings inside a mapping are
+/// literals or whole-string expressions. Checked with the variables of a task definition.
+fn build_set(name: &str, obj: &Obj, path: &str) -> Res<TaskKind> {
+    check_task_keys(obj, path, &["set"], &[])?;
+    let set_path = join(path, "set");
+    let value = &obj["set"];
+    match value {
+        Value::Object(_) => expr::check_value(value, Site::TaskDefinition.vars())
+            .map_err(|e| bad_expression(&set_path, name, "set", e))?,
+        Value::String(text) => {
+            match expr::classify(text).map_err(|e| bad_expression(&set_path, name, "set", e))? {
+                Classified::Expression(source) => expr::check(source, Site::TaskDefinition.vars())
+                    .map_err(|e| bad_expression(&set_path, name, "set", e))?,
+                Classified::Literal => {
+                    return Err(invalid(
+                        &set_path,
+                        "must be a mapping or a `${ ... }` expression",
+                    ));
+                }
+            }
+        }
+        other => {
+            return Err(wrong_type(
+                &set_path,
+                "a mapping or a `${ ... }` expression",
+                other,
+            ));
+        }
+    }
+    Ok(TaskKind::Set(value.clone()))
 }
 
 fn build_listen(obj: &Obj, path: &str) -> Res<TaskKind> {

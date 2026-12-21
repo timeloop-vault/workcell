@@ -94,6 +94,9 @@ pub enum TaskKind {
     For(ForTask),
     /// `switch`, pick a flow directive.
     Switch(Vec<SwitchCase>),
+    /// `set`, compute a value. Either an object whose strings may be whole-string `${ }`
+    /// expressions, or one `${ }` expression string. Kept as written.
+    Set(Value),
     /// `listen`, wait for the approval event.
     Listen(Listen),
     /// `wait`, pause for a duration.

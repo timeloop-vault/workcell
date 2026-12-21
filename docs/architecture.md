@@ -43,9 +43,12 @@ and answers each one from the step's policy ([ADR-0013](adr/0013-harness-permiss
 Accepted). Crate: [`crates/workcell-engine`](../crates/workcell-engine). A first slice exists
 ([ADR-0014](adr/0014-workflow-engine-skeleton.md)): a strict parser and typed model for
 the whole workflow subset, an append-only SQLite event log, and a run-to-outcome `Engine` that
-executes sequential `do` and agent steps through a pluggable `StepExecutor`. The other constructs
-(`fork`, `for`, `switch`, `listen`, `wait`, `try`/`catch`) are parsed but fail up front as not
-executable yet.
+walks the task tree at run time through a pluggable `StepExecutor`. It runs sequential `do`, agent
+steps, the task `if` (boolean only), `switch` with `when` and `then`, forward `then: <task name>`,
+`exit` and `end`, and the `set` task
+([ADR-0027](adr/0027-conditional-control-flow.md), Proposed). A task that does not run is recorded
+as `skipped` with a reason. The other constructs (`fork`, `for`, `listen`, `wait`, `try`/`catch`)
+and data-flow keys on a `do` or `switch` are parsed but fail up front as not executable yet.
 
 Data moves between steps as the Serverless Workflow spec defines
 ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted; Figure 12). The engine
@@ -499,7 +502,13 @@ flowchart LR
     ERR["Typed error: outside the subset"]
     MOD["Typed model"]
     ENG["LocalEngine, behind the Engine trait"]
-    NEX["Check: not executable yet"]
+    NEX["Check: not executable yet, backward jumps"]
+    NXT["Next task in the list"]
+    REC{"Recorded in the log?"}
+    IF{"if is true or absent?"}
+    KIND["Execute by kind: agent step, set, switch"]
+    THEN["Apply then: continue, forward jump, exit, end"]
+    SKP["Record skipped, with a reason"]
     EXE["StepExecutor trait"]
     ACP["AcpExecutor: drives a harness over ACP (Figure 5)"]
     LOG["Event log: SQLite events table"]
@@ -508,13 +517,24 @@ flowchart LR
     PAR -.->|"2b. rejected"| ERR
     MOD -->|"3. run(run_id, workflow, input)"| ENG
     ENG -->|"4. check the whole tree first"| NEX
-    ENG -->|"5. run each agent step"| EXE
-    EXE -->|"6. implemented by"| ACP
-    ENG -->|"7. append events, fold to resume"| LOG
+    NEX -->|"5. walk the tasks"| NXT
+    NXT --> REC
+    REC -->|"6a. yes: completed result, replay"| THEN
+    REC -->|"6b. yes: condition skip, replay"| NXT
+    REC -->|"6c. no"| IF
+    IF -->|"7a. false"| SKP
+    IF -->|"7b. true"| KIND
+    KIND -->|"8. agent step"| EXE
+    EXE -->|"9. implemented by"| ACP
+    KIND --> THEN
+    THEN -->|"10. passed over"| SKP
+    THEN -->|"continue or jump"| NXT
+    ENG -->|"11. append events, fold to resume"| LOG
 ```
 
 *Figure 4: workflow YAML is parsed into a typed model, the engine refuses what it cannot run yet,
-runs agent steps through a pluggable executor, and records everything in the event log.*
+then walks the tasks one at a time: it replays a recorded task, skips a task whose `if` is false,
+runs the rest by kind and applies `then`. Everything, including skips, goes to the event log.*
 
 1. The parser reads the YAML. It rejects a repeated key, and an unquoted `no` or `on` stays a
    string.
@@ -524,25 +544,52 @@ runs agent steps through a pluggable executor, and records everything in the eve
    into the document. Nothing is ignored.
 3. The caller gives `LocalEngine` a run id, the workflow and an input. It decides the run id and
    whether to spawn the call. The input is any JSON and is not validated against a schema.
-4. Before it writes anything, the engine walks the whole tree. `fork`, `for`, `switch`, `listen`,
-   `wait`, `try`, an `if`, a `then` that names a task, and data-flow keys (`input`, `output`,
-   `export`) on a container task fail with a typed "not executable yet" error. It then asks the
-   executor to validate the workflow, still before anything is written.
-5. The engine runs each agent step in order, through the `StepExecutor` trait. Tests also use a
-   fake. Before a step runs, the engine evaluates its expressions over the previous task's output
-   and `$context` (Figure 12). A failed step, including a failed expression, ends the run as
-   `Failed`; the caller gets an outcome, not an error.
-6. The real executor is the ACP driver of [ADR-0010](adr/0010-drive-harnesses-over-acp.md), built
+4. Before it writes anything, the engine walks the whole tree. `fork`, `for`, `listen`, `wait`,
+   `try`, data-flow keys (`input`, `output`, `export`) on a `do` or `switch`, and a `then` that
+   jumps to the same or an earlier task fail with a typed error. `if`, `switch`, `set`, `exit`,
+   `end` and a forward `then` are allowed. It then asks the executor to validate the workflow,
+   still before anything is written.
+5. The engine walks the tasks at run time, one at a time, depth first. There is no plan made up
+   front.
+6. 6a: if the log already holds a completed result for the task's step path, the engine replays
+   it and neither evaluates nor executes again. Its `then` applies. 6b: if the log holds a
+   `condition` skip for the path, the engine replays the skip and goes straight to the next task.
+   A skipped task never triggers a jump, exit or end. Only a `condition` skip is replayed at a
+   visited task. The other skips are written by the walk that passes over tasks (step 10). 6c:
+   otherwise the engine goes on to the `if`. A `do` container has no result of its own, so its
+   `if` is evaluated again on rerun. That is safe because expressions are pure.
+7. The engine evaluates the task's `if` over the task's raw input and `$context`. 7a: false
+   records the task as skipped with reason `condition`, applies none of its `then` or data flow,
+   and the walk moves on. 7b: true (or no `if`) executes the task. Any result that is not a
+   boolean, or an expression that fails, records the task as a failed step (`step_started`, then
+   `step_failed`, on every kind of task, a `do` included) and ends the run as `Failed`. A rerun
+   evaluates the `if` again.
+8. The task runs by kind: an agent step goes to the `StepExecutor` trait (tests also use a fake);
+   a `set` evaluates its value; a `switch` picks the first case whose `when` is true, else the
+   default case, else none (the task's own `then` applies). Before a task runs, the engine
+   evaluates its expressions over the previous task's output and `$context` (Figure 12). A failed
+   step, including a failed expression, ends the run as `Failed`; the caller gets an outcome, not
+   an error. When the task is done, the engine applies its `then` (the matched switch case's
+   `then` first).
+9. The real executor is the ACP driver of [ADR-0010](adr/0010-drive-harnesses-over-acp.md), built
    as `AcpExecutor` ([ADR-0015](adr/0015-acp-step-executor.md)). Figure 5 shows it.
-7. The engine appends `run_started`, `step_started`, `step_completed`, `step_failed`,
-   `run_completed` and `run_failed` events, and writes the five ACP kinds that an executor emits
-   through its step sink. State is derived by folding a run's events, with no state table. Calling
-   `run` again with the same run id skips completed steps. A step can run twice after a crash, so
-   executors must tolerate it.
+10. `then` is `continue` (the next task), a later task name, `exit` or `end`. A jump to a later
+    task records the tasks between as skipped with reason `jumped`. `exit` records the rest of the
+    current list as skipped with reason `exited`. `end` does the same for every enclosing list,
+    with reason `ended`, and finishes the run normally. A skipped `do` is one record, with no
+    records for its children.
+11. The engine appends `run_started`, `step_started`, `step_completed`, `step_failed`,
+    `step_skipped`, `run_completed` and `run_failed` events, and writes the five ACP kinds that an
+    executor emits through its step sink. State is derived by folding a run's events, with no state
+    table. Calling `run` again with the same run id replays what is recorded and skips completed
+    steps. A step can run twice after a crash, so executors must tolerate it.
 
 Renders: "Workflow engine" in this document
-([ADR-0014](adr/0014-workflow-engine-skeleton.md) and
-[ADR-0015](adr/0015-acp-step-executor.md)). Non-normative: the text is authoritative.
+([ADR-0014](adr/0014-workflow-engine-skeleton.md),
+[ADR-0015](adr/0015-acp-step-executor.md) and
+[ADR-0027](adr/0027-conditional-control-flow.md), Proposed). Non-normative: the text is
+authoritative. The [explainer](explainers/conditional-control-flow.html) tells the same story
+with a worked example.
 
 ## Figure 5: one ACP agent step
 
@@ -901,7 +948,9 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
    known run the same way.
 10. The API asks the registry for the status.
 11. The registry reads the run's events and folds them into `running`, `completed`, `failed` or
-    `interrupted`. At start-up, before it listens, `serve` resumes interrupted runs through the
+    `interrupted`. Each step shows as `running`, `completed`, `failed` or `skipped`, and a skipped step
+    carries its reason ([ADR-0027](adr/0027-conditional-control-flow.md)). At start-up, before it
+    listens, `serve` resumes interrupted runs through the
     same registry.
 
 `GET /openapi.json` serves the OpenAPI document, generated with utoipa. The API has no
@@ -1196,7 +1245,10 @@ evaluated by the engine with jaq. `agent`, `session` and `permissions` stay lite
    `json` block of the text (or all of it when there is none), parses it and adds it as `json`.
    If it does not parse, the step fails. A result over 1 MiB (1,048,576 bytes) fails the step.
    Nothing is cut short or moved to a file.
-6. The raw result lives in the `step_completed` event. Nothing else is stored.
+6. The raw result lives in the `step_completed` event. Nothing else is stored. A `set` task's raw
+   output is its evaluated value, and a `switch` records its decision. A task skipped by its `if`
+   passes its raw input through as its output, and its `output.as`, `export.as` and `then` do not
+   apply ([ADR-0027](adr/0027-conditional-control-flow.md)).
 7. `output.as` (default: identity) gives the transformed output. It is the next task's raw input.
 8. `export.as` sees the transformed output as `.`, and `$output`.
 9. Its result replaces `$context`. The default keeps it. A step that wants to be read later must

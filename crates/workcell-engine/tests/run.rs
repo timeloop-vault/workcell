@@ -553,31 +553,41 @@ async fn full_fixture_parses_but_is_not_executable_yet() {
 }
 
 #[tokio::test]
-async fn if_on_a_task_is_not_executable_yet() {
-    let yaml = format!("{HEAD}{}", agent_at(2, "gated", "if: ${ .go }"));
+async fn an_unsupported_task_with_an_if_is_still_not_executable_yet() {
+    let yaml = format!("{HEAD}  - gated:\n      if: ${{ .go }}\n      wait: PT1S\n");
     let workflow = workcell_engine::parse_workflow(&yaml).unwrap();
     assert_not_executable(&workflow, "/do/0/gated").await;
 }
 
 #[tokio::test]
-async fn then_task_name_is_not_executable_yet() {
+async fn then_to_an_earlier_task_is_refused_at_run_start() {
     let yaml = format!(
         "{HEAD}{}{}",
-        agent_at(2, "first", "then: second"),
-        agent("second")
+        agent("first"),
+        agent_at(2, "second", "then: first")
     );
     let workflow = workcell_engine::parse_workflow(&yaml).unwrap();
-    assert_not_executable(&workflow, "/do/0/first").await;
+    let (log, exec) = setup();
+    let err = engine(&log, &exec)
+        .run("r", &workflow, json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, EngineError::BackwardJump { path, target }
+            if path == "/do/1/second" && target == "first"),
+        "{err:?}"
+    );
+    assert_eq!(events(&log, "r"), Vec::<Event>::new());
+    assert_eq!(exec.calls(), Vec::<StepRequest>::new());
 }
 
 #[tokio::test]
-async fn if_on_a_nested_do_task_is_not_executable_yet() {
+async fn an_unsupported_task_inside_a_do_is_still_not_executable_yet() {
     let yaml = format!(
-        "{HEAD}  - group:\n      if: ${{ .go }}\n      do:\n{}",
-        agent_at(8, "inner", "")
+        "{HEAD}  - group:\n      if: ${{ .go }}\n      do:\n        - inner:\n            wait: PT1S\n"
     );
     let workflow = workcell_engine::parse_workflow(&yaml).unwrap();
-    assert_not_executable(&workflow, "/do/0/group").await;
+    assert_not_executable(&workflow, "/do/0/group/do/0/inner").await;
 }
 
 #[tokio::test]

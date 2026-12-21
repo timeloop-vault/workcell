@@ -68,6 +68,22 @@ pub enum StepState {
     Completed,
     /// The latest attempt failed.
     Failed,
+    /// The step was passed over without running.
+    Skipped,
+}
+
+/// Why a step was passed over.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// The task's `if` condition was false.
+    Condition,
+    /// A `then` jump went past the step.
+    Jumped,
+    /// A `then: exit` left the task list.
+    Exited,
+    /// A `then: end` ended the workflow.
+    Ended,
 }
 
 /// One step of a run.
@@ -83,6 +99,8 @@ pub struct StepBody {
     pub attempts: u32,
     /// The failure message, while the step is failed.
     pub error: Option<String>,
+    /// Why the step was passed over, while the step is skipped.
+    pub skip_reason: Option<SkipReason>,
 }
 
 /// Why a run failed.
@@ -155,6 +173,18 @@ impl From<StepPhase> for StepState {
             StepPhase::Running => Self::Running,
             StepPhase::Completed => Self::Completed,
             StepPhase::Failed => Self::Failed,
+            StepPhase::Skipped => Self::Skipped,
+        }
+    }
+}
+
+impl From<workcell_engine::SkipReason> for SkipReason {
+    fn from(reason: workcell_engine::SkipReason) -> Self {
+        match reason {
+            workcell_engine::SkipReason::Condition => Self::Condition,
+            workcell_engine::SkipReason::Jumped => Self::Jumped,
+            workcell_engine::SkipReason::Exited => Self::Exited,
+            workcell_engine::SkipReason::Ended => Self::Ended,
         }
     }
 }
@@ -167,6 +197,7 @@ impl From<StepStatus> for StepBody {
             state: step.state.into(),
             attempts: step.attempts,
             error: step.error,
+            skip_reason: step.skip_reason.map(Into::into),
         }
     }
 }
@@ -284,6 +315,7 @@ impl<E> Clone for AppState<E> {
         RunState,
         StepBody,
         StepState,
+        SkipReason,
         RunFailureBody,
         ErrorBody,
         ErrorDetail

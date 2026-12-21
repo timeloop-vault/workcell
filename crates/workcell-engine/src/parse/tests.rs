@@ -276,7 +276,7 @@ fn top_level_excluded_constructs() {
 
 #[test]
 fn excluded_task_kinds() {
-    for kind in ["emit", "raise", "run", "set"] {
+    for kind in ["emit", "raise", "run"] {
         let yaml = doc(&format!("  - a:\n      {kind}: {{}}\n"));
         outside_at(&yaml, &format!("/do/0/a/{kind}"));
     }
@@ -824,8 +824,100 @@ fn unknown_result_format_is_refused() {
 }
 
 #[test]
-fn task_condition_is_stored_unchecked() {
-    let yaml = doc(&format!("  - a:\n      {STEP}\n      if: ${{ not valid\n"));
+fn task_condition_is_stored_as_written() {
+    let yaml = doc(&format!("  - a:\n      {STEP}\n      if: ${{ .go }}\n"));
     let wf = parse_workflow(&yaml).unwrap();
-    assert_eq!(wf.tasks[0].condition.as_deref(), Some("${ not valid"));
+    assert_eq!(wf.tasks[0].condition.as_deref(), Some("${ .go }"));
+}
+
+#[test]
+fn set_with_an_object() {
+    let yaml = doc("  - s:\n      set:\n        a: '${ $input }'\n        b: [1, literal]\n");
+    let wf = parse_workflow(&yaml).unwrap();
+    assert_eq!(
+        wf.tasks[0].kind,
+        TaskKind::Set(json!({"a": "${ $input }", "b": [1, "literal"]}))
+    );
+}
+
+#[test]
+fn set_with_an_expression_string() {
+    let yaml = doc("  - s:\n      set: '${ { n: 1 } }'\n");
+    let wf = parse_workflow(&yaml).unwrap();
+    assert_eq!(wf.tasks[0].kind, TaskKind::Set(json!("${ { n: 1 } }")));
+}
+
+#[test]
+fn set_with_a_bad_shape() {
+    invalid_at(&doc("  - s:\n      set: plain\n"), "/do/0/s/set");
+    assert!(matches!(
+        err(&doc("  - s:\n      set: 3\n")),
+        WorkflowError::WrongType { .. }
+    ));
+    let (path, _, _, _) = bad_expression(&doc("  - s:\n      set:\n        a: '${ $secrets }'\n"));
+    assert_eq!(path, "/do/0/s/set");
+}
+
+#[test]
+fn if_with_a_bad_expression() {
+    let (path, owner, field, _) =
+        bad_expression(&doc("  - s:\n      wait: PT1S\n      if: '${ ( }'\n"));
+    assert_eq!(
+        (path.as_str(), owner.as_str(), field.as_str()),
+        ("/do/0/s/if", "s", "if")
+    );
+}
+
+#[test]
+fn if_must_be_an_expression() {
+    let (path, _, _, e) = bad_expression(&doc("  - s:\n      wait: PT1S\n      if: 'true'\n"));
+    assert_eq!(path, "/do/0/s/if");
+    assert!(matches!(e, crate::expr::ExprError::NotAnExpression { .. }));
+}
+
+#[test]
+fn a_yaml_boolean_or_a_plain_string_is_not_an_if() {
+    let (path, _, _, e) = bad_expression(&doc("  - s:\n      wait: PT1S\n      if: \"false\"\n"));
+    assert_eq!(path, "/do/0/s/if");
+    assert!(matches!(e, crate::expr::ExprError::NotAnExpression { .. }));
+    let yaml = doc("  - s:\n      wait: PT1S\n      if: true\n");
+    let e = err(&yaml);
+    assert!(
+        matches!(&e, WorkflowError::WrongType { path, .. } if path == "/do/0/s/if"),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn if_cannot_use_the_input_variable() {
+    let (_, _, _, e) = bad_expression(&doc("  - s:\n      wait: PT1S\n      if: '${ $input }'\n"));
+    assert!(matches!(e, crate::expr::ExprError::Compile { .. }));
+}
+
+#[test]
+fn when_with_an_undeclared_variable() {
+    let yaml = doc(
+        "  - s:\n      switch:\n        - c:\n            when: '${ $output }'\n            then: end\n",
+    );
+    let (path, _, field, _) = bad_expression(&yaml);
+    assert_eq!(
+        (path.as_str(), field.as_str()),
+        ("/do/0/s/switch/0/c/when", "when")
+    );
+}
+
+#[test]
+fn when_and_if_valid() {
+    let yaml = doc(
+        "  - s:\n      if: '${ $context.k == 1 }'\n      switch:\n        - c:\n            when: '${ .a }'\n            then: end\n        - d:\n            then: exit\n",
+    );
+    parse_workflow(&yaml).unwrap();
+}
+
+#[test]
+fn two_default_cases_are_refused() {
+    let yaml = doc(
+        "  - s:\n      switch:\n        - a:\n            then: end\n        - b:\n            then: exit\n",
+    );
+    invalid_at(&yaml, "/do/0/s/switch/1/b");
 }

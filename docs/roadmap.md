@@ -161,7 +161,9 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     [ADR-0014](adr/0014-workflow-engine-skeleton.md)). Follow-ups:
     - `input.schema` validation of the run input with JSON Schema. Today the run input is untyped
       and a bad input fails the first step that reads it.
-    - Data flow for container tasks and `set`, together with control flow (N3).
+    - Data flow for container tasks (`input`, `output`, `export` on a `do` or `switch`). `set` is
+      done ([ADR-0027](adr/0027-conditional-control-flow.md)). Container data flow stays
+      refused and moves with the loops part of N3.
     - A configurable step-result size limit. It is fixed at 1 MiB now.
 - One cell, one task ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The gap
   analysis, step by step, is in [`reference-workflow.md`](reference-workflow.md). None of it is
@@ -173,7 +175,11 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     makes an HTTP call to the forge through an agentgateway route that injects the token. Today
     the parser rejects any `call` other than `agent-session`.
   - **Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop
-    caps** (N3). Today they are parsed and refused at run start.
+    caps** (N3). Done: the conditions part. `if` (boolean only), `switch` with `when` and `then`,
+    forward `then: <task>`, `exit`, `end` and the `set` task run, and tasks that do not run are
+    recorded as `skipped`, see [ADR-0027](adr/0027-conditional-control-flow.md) (Proposed). Open:
+    loops (`for` with caps), `try` and retry, `wait`. They are still parsed and refused at run
+    start.
   - **Run input and structured step results** (N4). Done: parameters at run start read through
     `$workflow.input`, and an agent step result a later step can read (`with.result: json`),
     see [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Accepted). Follow-ups are

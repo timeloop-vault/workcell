@@ -497,6 +497,39 @@ async fn a_corrupt_log_is_a_500_that_leaks_nothing() {
     assert_eq!(runs["runs"][0]["state"], "failed");
 }
 
+#[tokio::test]
+async fn a_skipped_step_is_rendered_with_its_reason() {
+    let rig = Rig::new();
+    let append = |step: Option<(&str, u32)>, kind: EventKind, payload: Value| {
+        rig.log
+            .append(&NewEvent {
+                run_id: "sk".to_owned(),
+                step_path: step.map(|(p, _)| p.to_owned()),
+                attempt: step.map(|(_, a)| a),
+                kind,
+                payload,
+            })
+            .unwrap();
+    };
+    append(
+        None,
+        EventKind::RunStarted,
+        json!({"workflow": {"document": {"name": "demo"}}, "input": {}}),
+    );
+    append(
+        Some(("/do/0/maybe", 0)),
+        EventKind::StepSkipped,
+        json!({"reason": "condition"}),
+    );
+    let reply = rig.get("/v1/runs/sk").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let body = reply.json();
+    assert_eq!(body["steps"][0]["state"], "skipped");
+    assert_eq!(body["steps"][0]["skip_reason"], "condition");
+    assert_eq!(body["steps"][0]["attempts"], 0);
+    assert!(body["steps"][0]["error"].is_null());
+}
+
 // GET /v1/runs and the rest ---------------------------------------------------------------------
 
 #[tokio::test]
@@ -639,6 +672,7 @@ fn the_openapi_document_has_the_schemas() {
         "RunState",
         "StepBody",
         "StepState",
+        "SkipReason",
         "RunFailureBody",
         "ErrorBody",
         "ErrorDetail",

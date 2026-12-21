@@ -4,7 +4,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::engine::{EngineError, RunState, StepOutcome, fold};
+use crate::engine::{EngineError, RunState, SkipReason, StepOutcome, fold};
 use crate::event_log::Event;
 
 /// Where a run is.
@@ -31,6 +31,8 @@ pub enum StepPhase {
     Completed,
     /// The latest attempt failed.
     Failed,
+    /// The step was passed over without running.
+    Skipped,
 }
 
 /// One step of a run.
@@ -46,6 +48,8 @@ pub struct StepStatus {
     pub attempts: u32,
     /// The failure message, while the step is failed.
     pub error: Option<String>,
+    /// Why the step was passed over, while the step is skipped.
+    pub skip_reason: Option<SkipReason>,
 }
 
 /// Why a run failed.
@@ -111,9 +115,11 @@ impl RunStatus {
                     StepOutcome::Started => StepPhase::Running,
                     StepOutcome::Completed => StepPhase::Completed,
                     StepOutcome::Failed => StepPhase::Failed,
+                    StepOutcome::Skipped => StepPhase::Skipped,
                 },
                 attempts: trace.attempts,
                 error: trace.error.clone(),
+                skip_reason: trace.skip_reason,
             })
             .collect();
         Self {
@@ -355,6 +361,48 @@ mod tests {
     }
 
     #[test]
+    fn skipped_steps_are_reported_with_their_reason() {
+        let events = [
+            started(1),
+            step(
+                2,
+                EventKind::StepSkipped,
+                "/do/0/plan",
+                0,
+                json!({"reason": "condition"}),
+            ),
+            step(3, EventKind::StepStarted, "/do/1/build", 1, json!({})),
+            step(
+                4,
+                EventKind::StepCompleted,
+                "/do/1/build",
+                1,
+                json!({"output": "b"}),
+            ),
+            step(
+                5,
+                EventKind::StepSkipped,
+                "/do/2/ship",
+                0,
+                json!({"reason": "ended"}),
+            ),
+            event(6, EventKind::RunCompleted, None, json!({"output": "b"})),
+        ];
+        let status = status(&events);
+        assert_eq!(status.state, RunPhase::Completed);
+        assert_eq!(status.steps[0].state, StepPhase::Skipped);
+        assert_eq!(status.steps[0].attempts, 0);
+        assert_eq!(status.steps[0].skip_reason, Some(SkipReason::Condition));
+        assert_eq!(status.steps[0].error, None);
+        assert_eq!(status.steps[1].state, StepPhase::Completed);
+        assert_eq!(status.steps[1].skip_reason, None);
+        assert_eq!(status.steps[2].skip_reason, Some(SkipReason::Ended));
+        let value = serde_json::to_value(&status).unwrap();
+        assert_eq!(value["steps"][0]["state"], "skipped");
+        assert_eq!(value["steps"][0]["skip_reason"], "condition");
+    }
+
+    #[test]
     fn serialized_states_are_snake_case() {
         let events = [
             started(1),
@@ -376,6 +424,7 @@ mod tests {
             (StepPhase::Running, "running"),
             (StepPhase::Completed, "completed"),
             (StepPhase::Failed, "failed"),
+            (StepPhase::Skipped, "skipped"),
         ] {
             assert_eq!(serde_json::to_value(phase).unwrap(), text);
         }

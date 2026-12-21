@@ -25,7 +25,7 @@ pub use config::{
     AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, GatewayConfig,
     HarnessEnvironment, HarnessKind, HarnessUser, SandboxConfig,
 };
-pub use engine::{Engine, EngineError, LocalEngine, RunOutcome};
+pub use engine::{Engine, EngineError, LocalEngine, RunOutcome, SkipReason};
 pub use error::WorkflowError;
 pub use event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
 pub use executor::{

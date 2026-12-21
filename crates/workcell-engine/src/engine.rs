@@ -3,8 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::ops::Range;
 use std::sync::Arc;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -13,7 +15,7 @@ use crate::executor::{
     EmitFuture, EventSink, StepError, StepEvents, StepEventsError, StepExecutor, StepRequest,
 };
 use crate::expr::{self, Site};
-use crate::model::{AgentSession, FlowDirective, Task, TaskKind, Workflow};
+use crate::model::{AgentSession, FlowDirective, SwitchCase, Task, TaskKind, Workflow};
 
 /// How a run ended. A `Waiting` variant for human approval comes in a later slice.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,8 +48,31 @@ pub enum EngineError {
     NotExecutableYet {
         /// Path of the offending task.
         path: String,
-        /// The construct, such as `wait` or `if`.
+        /// The construct, such as `wait` or `for`.
         construct: String,
+    },
+
+    /// A `then` names a task at or before the task that jumps. Only a later task in the same list
+    /// can be a target.
+    #[error(
+        "{path}: `then: {target}` jumps backward; only a later task in the same list can be a target"
+    )]
+    BackwardJump {
+        /// Path of the task whose `then` (or whose switch case `then`) jumps.
+        path: String,
+        /// The named target.
+        target: String,
+    },
+
+    /// A switch step recorded a case the workflow does not have.
+    #[error(
+        "corrupt event log: switch `{path}` recorded the case `{case}`, which the workflow lacks"
+    )]
+    UnknownSwitchCase {
+        /// Path of the switch step.
+        path: String,
+        /// The recorded case, as text.
+        case: String,
     },
 
     /// The step executor rejected the workflow before the run started.
@@ -110,9 +135,11 @@ pub trait Engine: Send + Sync {
     ) -> impl Future<Output = Result<RunOutcome, EngineError>> + Send;
 }
 
-/// An in-process engine that runs sequential steps through a [`StepExecutor`].
+/// An in-process engine that runs tasks through a [`StepExecutor`].
 ///
-/// It executes agent steps and nested `do` lists. Every other construct is rejected with
+/// It walks the task tree at run time, one task at a time, and executes agent steps, `set` and
+/// `switch` tasks and nested `do` lists, with `if` and `then`. See
+/// docs/adr/0027-conditional-control-flow.md. Every other construct is rejected with
 /// [`EngineError::NotExecutableYet`] before anything is written.
 ///
 /// There is no guard against two concurrent `run` calls for the same run id here. The caller must
@@ -157,8 +184,6 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
             .map_err(EngineError::ExecutorRejected)
     }
 
-    // One sequential drive loop; splitting it would scatter the resume and event-ordering logic.
-    #[allow(clippy::too_many_lines)]
     async fn run(
         &self,
         run_id: &str,
@@ -166,8 +191,6 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         input: Value,
     ) -> Result<RunOutcome, EngineError> {
         self.preflight(workflow)?;
-        let mut steps = Vec::new();
-        plan(&workflow.tasks, "/do", &mut steps);
 
         let workflow_json = serde_json::to_value(workflow)?;
         let logged = self.load(run_id).await?;
@@ -214,119 +237,18 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         }
         scope.context = flowing.clone();
 
-        for step in steps {
-            scope.task = json!({ "name": step.name, "reference": step.path });
-            let replayed = state.completed.get(&step.path).cloned();
-            let attempt = if replayed.is_some() {
-                0
-            } else {
-                let attempt = state.attempts.get(&step.path).copied().unwrap_or(0) + 1;
-                state.attempts.insert(step.path.clone(), attempt);
-                attempt
-            };
-
-            // The task's input: `input.from` over the raw input.
-            let transformed = match &step.input_from {
-                None => Ok(flowing.clone()),
-                Some(spec) => resolve_field("input.from", spec, &flowing, Site::TaskInput, &scope),
-            };
-            let mut call = step.call.clone();
-            let prepared = transformed.and_then(|value| {
-                scope.input = value;
-                call.prompt = resolve_text("with.prompt", &step.call.prompt, &scope.input, &scope)?;
-                call.cwd = resolve_text("with.cwd", &step.call.cwd, &scope.input, &scope)?;
-                Ok(())
-            });
-
-            let output = if let Some(output) = replayed {
-                if let Err(message) = prepared {
-                    let message = format!("{}: {message}", step.path);
-                    return self.fail_run(run_id, Some(&step.path), message).await;
-                }
-                output
-            } else {
-                // Only earlier runs of this call can have logged events for this step.
-                let prior_events: Vec<Event> = logged
-                    .iter()
-                    .filter(|e| e.step_path.as_deref() == Some(step.path.as_str()))
-                    .cloned()
-                    .collect();
-                // A failed preparation logs the call as written.
-                let logged_call = if prepared.is_ok() { &call } else { step.call };
-                self.append(step_event(
-                    run_id,
-                    &step.path,
-                    attempt,
-                    EventKind::StepStarted,
-                    serde_json::to_value(logged_call)?,
-                ))
-                .await?;
-                if let Err(message) = prepared {
-                    return self
-                        .fail_step(run_id, &step.path, attempt, StepError::failed(message))
-                        .await;
-                }
-                let request = StepRequest {
-                    run_id: run_id.to_owned(),
-                    step_path: step.path.clone(),
-                    name: step.name.to_owned(),
-                    attempt,
-                    call,
-                    run_input: input.clone(),
-                    prior_outputs: state.completed.clone(),
-                    prior_events,
-                    events: StepEvents::new(Arc::new(LogSink {
-                        log: self.log.clone(),
-                        run_id: run_id.to_owned(),
-                        step_path: step.path.clone(),
-                        attempt,
-                    })),
-                };
-                let done = match self.executor.execute(request).await {
-                    Ok(done) => done,
-                    Err(failure) => {
-                        return self.fail_step(run_id, &step.path, attempt, failure).await;
-                    }
-                };
-                let size = serde_json::to_vec(&done.output)?.len();
-                if size > MAX_STEP_RESULT_BYTES {
-                    let message = format!(
-                        "the step result is {size} bytes, over the limit of \
-                             {MAX_STEP_RESULT_BYTES} bytes"
-                    );
-                    return self
-                        .fail_step(run_id, &step.path, attempt, StepError::failed(message))
-                        .await;
-                }
-                self.append(step_event(
-                    run_id,
-                    &step.path,
-                    attempt,
-                    EventKind::StepCompleted,
-                    json!({ "output": done.output }),
-                ))
-                .await?;
-                state
-                    .completed
-                    .insert(step.path.clone(), done.output.clone());
-                done.output
-            };
-
-            // After the step: `output.as`, then `export.as`.
-            let flow = scope.output_flow(&step, &output);
-            match flow {
-                Ok((next, context)) => {
-                    flowing = next;
-                    if let Some(context) = context {
-                        scope.context = context;
-                    }
-                }
-                Err(message) => {
-                    let message = format!("{}: {message}", step.path);
-                    return self.fail_run(run_id, Some(&step.path), message).await;
-                }
-            }
+        let mut cx = RunCtx {
+            run_id,
+            input: &input,
+            logged: &logged,
+            state,
+            scope,
+            flowing,
+        };
+        if let Some(failed) = self.walk(&mut cx, &workflow.tasks).await? {
+            return Ok(failed);
         }
+        let RunCtx { scope, flowing, .. } = cx;
 
         let last_output = match &workflow.output_as {
             None => flowing,
@@ -350,7 +272,518 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
     }
 }
 
+/// What the walk carries from one task to the next.
+struct RunCtx<'r> {
+    run_id: &'r str,
+    /// The run input (`$workflow.input`).
+    input: &'r Value,
+    /// The events of earlier calls for this run.
+    logged: &'r [Event],
+    /// What the log said when the call began, kept up to date as the walk writes.
+    state: RunState,
+    scope: Scope,
+    /// The raw input of the next task: the transformed output of the one before.
+    flowing: Value,
+}
+
+/// One task list the walk is inside.
+struct Frame<'a> {
+    tasks: &'a [Task],
+    /// The identity prefix of the list's tasks, see [`task_path`].
+    path: String,
+    /// The index of the next task to visit.
+    next: usize,
+    /// The `do` task that owns the list. Its `then` applies when the list is finished.
+    owner: Option<&'a Task>,
+}
+
+/// What a visited task asks the walk to do next.
+enum Next<'a> {
+    /// The task is done (or passed over): apply this flow directive.
+    Directive(FlowDirective),
+    /// Enter the task list of a `do` task.
+    Descend(&'a [Task]),
+    /// The run failed; this is its outcome.
+    Failed(RunOutcome),
+}
+
 impl<X: StepExecutor> LocalEngine<X> {
+    /// Walk the task tree depth first, one task at a time. Returns the outcome when the run failed,
+    /// and `None` when the walk finished (a list ran out, or `then: exit` or `then: end`).
+    async fn walk(
+        &self,
+        cx: &mut RunCtx<'_>,
+        tasks: &[Task],
+    ) -> Result<Option<RunOutcome>, EngineError> {
+        let mut stack = vec![Frame {
+            tasks,
+            path: ROOT_LIST.to_owned(),
+            next: 0,
+            owner: None,
+        }];
+        while let Some(top) = stack.last_mut() {
+            let index = top.next;
+            let list = top.tasks;
+            let Some(task) = list.get(index) else {
+                // The list is finished: the owning `do`'s own `then` applies now.
+                let Some(done) = stack.pop() else { break };
+                if let Some(owner) = done.owner {
+                    let at = stack
+                        .last()
+                        .map_or(0, |parent| parent.next.saturating_sub(1));
+                    let directive = owner.then.clone().unwrap_or(FlowDirective::Continue);
+                    self.apply_directive(cx, &mut stack, &directive, at).await?;
+                }
+                continue;
+            };
+            let path = task_path(&top.path, index, task);
+            top.next = index + 1;
+            match self.visit(cx, task, &path).await? {
+                Next::Failed(outcome) => return Ok(Some(outcome)),
+                Next::Descend(inner) => stack.push(Frame {
+                    tasks: inner,
+                    path: nested_list_path(&path),
+                    next: 0,
+                    owner: Some(task),
+                }),
+                Next::Directive(directive) => {
+                    self.apply_directive(cx, &mut stack, &directive, index)
+                        .await?;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Apply the flow directive of the task at `index` in the list on top of the stack. The walk
+    /// has already moved that list on to `index + 1`.
+    async fn apply_directive(
+        &self,
+        cx: &mut RunCtx<'_>,
+        stack: &mut Vec<Frame<'_>>,
+        directive: &FlowDirective,
+        index: usize,
+    ) -> Result<(), EngineError> {
+        match directive {
+            FlowDirective::Continue => {}
+            FlowDirective::Task(target) => {
+                let Some(top) = stack.last_mut() else {
+                    return Ok(());
+                };
+                let (tasks, list_path) = (top.tasks, top.path.clone());
+                // `validate` guarantees a later target, so this cannot fail on a validated run.
+                let Some(to) = tasks
+                    .iter()
+                    .position(|t| t.name == *target)
+                    .filter(|&to| to > index)
+                else {
+                    return Err(EngineError::NotExecutableYet {
+                        path: list_path,
+                        construct: format!("`then: {target}`, which is not a later task"),
+                    });
+                };
+                self.pass_over(cx, tasks, &list_path, index + 1..to, SkipReason::Jumped)
+                    .await?;
+                top.next = to;
+            }
+            FlowDirective::Exit => {
+                let Some(top) = stack.last_mut() else {
+                    return Ok(());
+                };
+                let (tasks, list_path) = (top.tasks, top.path.clone());
+                let range = top.next..tasks.len();
+                self.pass_over(cx, tasks, &list_path, range, SkipReason::Exited)
+                    .await?;
+                top.next = tasks.len();
+            }
+            FlowDirective::End => {
+                for frame in stack.iter().rev() {
+                    let range = frame.next..frame.tasks.len();
+                    self.pass_over(cx, frame.tasks, &frame.path, range, SkipReason::Ended)
+                        .await?;
+                }
+                stack.clear();
+            }
+        }
+        Ok(())
+    }
+
+    /// Record the tasks in `range` of a list as skipped, except those that have a record already.
+    /// A rerun after a crash fills in the missing ones and writes no duplicates.
+    async fn pass_over(
+        &self,
+        cx: &mut RunCtx<'_>,
+        tasks: &[Task],
+        list_path: &str,
+        range: Range<usize>,
+        reason: SkipReason,
+    ) -> Result<(), EngineError> {
+        for index in range {
+            let Some(task) = tasks.get(index) else { break };
+            let path = task_path(list_path, index, task);
+            if !cx.state.skipped.contains_key(&path) {
+                self.skip(cx, &path, reason).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Write a `step_skipped` event. A skip is not an attempt.
+    async fn skip(
+        &self,
+        cx: &mut RunCtx<'_>,
+        path: &str,
+        reason: SkipReason,
+    ) -> Result<(), EngineError> {
+        let payload = json!({ "reason": reason.as_str() });
+        self.append(step_event(
+            cx.run_id,
+            path,
+            0,
+            EventKind::StepSkipped,
+            payload,
+        ))
+        .await?;
+        cx.state.skipped.insert(path.to_owned(), reason);
+        Ok(())
+    }
+
+    /// Visit one task: replay a recorded skip or result, evaluate its `if`, or run it.
+    async fn visit<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &'a Task,
+        path: &str,
+    ) -> Result<Next<'a>, EngineError> {
+        cx.scope.task = json!({ "name": task.name, "reference": path });
+        if cx.state.skipped.get(path) == Some(&SkipReason::Condition) {
+            return Ok(Next::Directive(FlowDirective::Continue));
+        }
+        if let Some(next) = self.check_condition(cx, task, path).await? {
+            return Ok(next);
+        }
+        match &task.kind {
+            TaskKind::AgentSession(call) => self.agent_step(cx, task, path, call).await,
+            TaskKind::Set(value) => self.set_step(cx, task, path, value).await,
+            TaskKind::Switch(cases) => self.switch_step(cx, task, path, cases).await,
+            TaskKind::Do(inner) => Ok(Next::Descend(inner)),
+            // `validate` rejected every other kind before the run started.
+            _ => Err(EngineError::NotExecutableYet {
+                path: path.to_owned(),
+                construct: "this kind of task".to_owned(),
+            }),
+        }
+    }
+
+    /// Evaluate the task's `if`, unless the task has a recorded result. `None` means run the task.
+    async fn check_condition<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &Task,
+        path: &str,
+    ) -> Result<Option<Next<'a>>, EngineError> {
+        let Some(condition) = &task.condition else {
+            return Ok(None);
+        };
+        if cx.state.completed.contains_key(path) {
+            return Ok(None);
+        }
+        let vars = cx.scope.vars(Site::Condition);
+        match expr::evaluate_condition(condition, &cx.flowing, &vars) {
+            Ok(true) => Ok(None),
+            Ok(false) => {
+                self.skip(cx, path, SkipReason::Condition).await?;
+                Ok(Some(Next::Directive(FlowDirective::Continue)))
+            }
+            Err(error) => {
+                // The task never ran, but a broken `if` is listed as a failed step.
+                let message = format!("{path}: `if` {error}");
+                let attempt = next_attempt(cx, path);
+                self.append(step_event(
+                    cx.run_id,
+                    path,
+                    attempt,
+                    EventKind::StepStarted,
+                    json!({ "if": condition }),
+                ))
+                .await?;
+                let failure = StepError::failed(message);
+                Ok(Some(
+                    self.abort_step(cx.run_id, path, attempt, failure).await?,
+                ))
+            }
+        }
+    }
+
+    /// Run (or replay) an agent step.
+    async fn agent_step<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &'a Task,
+        path: &str,
+        call: &AgentSession,
+    ) -> Result<Next<'a>, EngineError> {
+        let replayed = cx.state.completed.get(path).cloned();
+        let attempt = if replayed.is_some() {
+            0
+        } else {
+            next_attempt(cx, path)
+        };
+
+        // The task's input: `input.from` over the raw input.
+        let mut resolved = call.clone();
+        let prepared = task_input(cx, task).and_then(|value| {
+            cx.scope.input = value;
+            resolved.prompt =
+                resolve_text("with.prompt", &call.prompt, &cx.scope.input, &cx.scope)?;
+            resolved.cwd = resolve_text("with.cwd", &call.cwd, &cx.scope.input, &cx.scope)?;
+            Ok(())
+        });
+
+        let output = if let Some(output) = replayed {
+            if let Err(message) = prepared {
+                let message = format!("{path}: {message}");
+                return self.abort_run(cx.run_id, path, message).await;
+            }
+            output
+        } else {
+            // Only earlier runs of this call can have logged events for this step.
+            let prior_events: Vec<Event> = cx
+                .logged
+                .iter()
+                .filter(|e| e.step_path.as_deref() == Some(path))
+                .cloned()
+                .collect();
+            // A failed preparation logs the call as written.
+            let logged_call = if prepared.is_ok() { &resolved } else { call };
+            self.append(step_event(
+                cx.run_id,
+                path,
+                attempt,
+                EventKind::StepStarted,
+                serde_json::to_value(logged_call)?,
+            ))
+            .await?;
+            if let Err(message) = prepared {
+                return self
+                    .abort_step(cx.run_id, path, attempt, StepError::failed(message))
+                    .await;
+            }
+            let request = StepRequest {
+                run_id: cx.run_id.to_owned(),
+                step_path: path.to_owned(),
+                name: task.name.clone(),
+                attempt,
+                call: resolved,
+                run_input: cx.input.clone(),
+                prior_outputs: cx.state.completed.clone(),
+                prior_events,
+                events: StepEvents::new(Arc::new(LogSink {
+                    log: self.log.clone(),
+                    run_id: cx.run_id.to_owned(),
+                    step_path: path.to_owned(),
+                    attempt,
+                })),
+            };
+            let done = match self.executor.execute(request).await {
+                Ok(done) => done,
+                Err(failure) => return self.abort_step(cx.run_id, path, attempt, failure).await,
+            };
+            if let Some(failed) = self.store_result(cx, path, attempt, &done.output).await? {
+                return Ok(failed);
+            }
+            done.output
+        };
+        self.flow_after(cx, task, path, &output).await
+    }
+
+    /// Run (or replay) a `set` task. Its evaluated value is its raw output.
+    async fn set_step<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &'a Task,
+        path: &str,
+        value: &Value,
+    ) -> Result<Next<'a>, EngineError> {
+        let replayed = cx.state.completed.get(path).cloned();
+        let attempt = if replayed.is_some() {
+            0
+        } else {
+            next_attempt(cx, path)
+        };
+        let transformed = task_input(cx, task);
+
+        let output = if let Some(output) = replayed {
+            match transformed {
+                Ok(input) => cx.scope.input = input,
+                Err(message) => {
+                    let message = format!("{path}: {message}");
+                    return self.abort_run(cx.run_id, path, message).await;
+                }
+            }
+            output
+        } else {
+            self.append(step_event(
+                cx.run_id,
+                path,
+                attempt,
+                EventKind::StepStarted,
+                json!({ "set": value }),
+            ))
+            .await?;
+            let evaluated = transformed.and_then(|input| {
+                cx.scope.input = input;
+                resolve_field(
+                    "set",
+                    value,
+                    &cx.scope.input,
+                    Site::TaskDefinition,
+                    &cx.scope,
+                )
+            });
+            let output = match evaluated {
+                Ok(output) => output,
+                Err(message) => {
+                    return self
+                        .abort_step(cx.run_id, path, attempt, StepError::failed(message))
+                        .await;
+                }
+            };
+            if let Some(failed) = self.store_result(cx, path, attempt, &output).await? {
+                return Ok(failed);
+            }
+            output
+        };
+        self.flow_after(cx, task, path, &output).await
+    }
+
+    /// Run (or replay) a `switch` task. It records its decision and changes no data.
+    async fn switch_step<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &'a Task,
+        path: &str,
+        cases: &[SwitchCase],
+    ) -> Result<Next<'a>, EngineError> {
+        if let Some(recorded) = cx.state.completed.get(path) {
+            return Ok(Next::Directive(replayed_directive(
+                task, cases, path, recorded,
+            )?));
+        }
+        let attempt = next_attempt(cx, path);
+        self.append(step_event(
+            cx.run_id,
+            path,
+            attempt,
+            EventKind::StepStarted,
+            json!({ "switch": serde_json::to_value(cases)? }),
+        ))
+        .await?;
+        let chosen = match pick_case(cx, cases) {
+            Ok(chosen) => chosen,
+            Err(message) => {
+                return self
+                    .abort_step(cx.run_id, path, attempt, StepError::failed(message))
+                    .await;
+            }
+        };
+        let directive = chosen
+            .map(|case| case.then.clone())
+            .or_else(|| task.then.clone())
+            .unwrap_or(FlowDirective::Continue);
+        let decision = json!({
+            "case": chosen.map(|case| case.name.as_str()),
+            "then": directive_text(&directive),
+        });
+        if let Some(failed) = self.store_result(cx, path, attempt, &decision).await? {
+            return Ok(failed);
+        }
+        Ok(Next::Directive(directive))
+    }
+
+    /// Check the size of a step result and record it as the step's output. Returns the failure
+    /// when the result is too large.
+    async fn store_result<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        path: &str,
+        attempt: u32,
+        output: &Value,
+    ) -> Result<Option<Next<'a>>, EngineError> {
+        let size = serde_json::to_vec(output)?.len();
+        if size > MAX_STEP_RESULT_BYTES {
+            let message = format!(
+                "the step result is {size} bytes, over the limit of {MAX_STEP_RESULT_BYTES} bytes"
+            );
+            let failure = StepError::failed(message);
+            return Ok(Some(
+                self.abort_step(cx.run_id, path, attempt, failure).await?,
+            ));
+        }
+        self.append(step_event(
+            cx.run_id,
+            path,
+            attempt,
+            EventKind::StepCompleted,
+            json!({ "output": output }),
+        ))
+        .await?;
+        cx.state.completed.insert(path.to_owned(), output.clone());
+        Ok(None)
+    }
+
+    /// After a step: `output.as`, then `export.as`, then the task's own `then`.
+    async fn flow_after<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &Task,
+        path: &str,
+        output: &Value,
+    ) -> Result<Next<'a>, EngineError> {
+        match cx
+            .scope
+            .output_flow(task.output_as.as_ref(), task.export_as.as_ref(), output)
+        {
+            Ok((next, context)) => {
+                cx.flowing = next;
+                if let Some(context) = context {
+                    cx.scope.context = context;
+                }
+                let directive = task.then.clone().unwrap_or(FlowDirective::Continue);
+                Ok(Next::Directive(directive))
+            }
+            Err(message) => {
+                let message = format!("{path}: {message}");
+                self.abort_run(cx.run_id, path, message).await
+            }
+        }
+    }
+
+    /// [`Self::fail_step`] as the walk's answer.
+    async fn abort_step<'a>(
+        &self,
+        run_id: &str,
+        path: &str,
+        attempt: u32,
+        failure: StepError,
+    ) -> Result<Next<'a>, EngineError> {
+        Ok(Next::Failed(
+            self.fail_step(run_id, path, attempt, failure).await?,
+        ))
+    }
+
+    /// [`Self::fail_run`] at a step, as the walk's answer.
+    async fn abort_run<'a>(
+        &self,
+        run_id: &str,
+        path: &str,
+        message: String,
+    ) -> Result<Next<'a>, EngineError> {
+        Ok(Next::Failed(
+            self.fail_run(run_id, Some(path), message).await?,
+        ))
+    }
+
     /// Log a failed step and the failed run, and report the outcome.
     async fn fail_step(
         &self,
@@ -389,6 +822,89 @@ impl<X: StepExecutor> LocalEngine<X> {
             step_path: path.unwrap_or("/").to_owned(),
             message,
         })
+    }
+}
+
+/// The path of the top-level task list. A step's identity is its path, see [`task_path`].
+const ROOT_LIST: &str = "/do";
+
+/// The identity of the task at `index` of the list at `list_path`. The one place a step's path is
+/// built, so a later per-pass component for loops has one home.
+fn task_path(list_path: &str, index: usize, task: &Task) -> String {
+    format!("{list_path}/{index}/{}", task.name)
+}
+
+/// The list path of the tasks inside the `do` task at `path`.
+fn nested_list_path(path: &str) -> String {
+    format!("{path}/do")
+}
+
+/// The next attempt number of a step that runs now.
+fn next_attempt(cx: &mut RunCtx<'_>, path: &str) -> u32 {
+    let attempt = cx.state.attempts.get(path).copied().unwrap_or(0) + 1;
+    cx.state.attempts.insert(path.to_owned(), attempt);
+    attempt
+}
+
+/// The task's input: `input.from` over the raw input.
+fn task_input(cx: &RunCtx<'_>, task: &Task) -> Result<Value, String> {
+    match &task.input_from {
+        None => Ok(cx.flowing.clone()),
+        Some(spec) => resolve_field("input.from", spec, &cx.flowing, Site::TaskInput, &cx.scope),
+    }
+}
+
+/// The first `switch` case whose `when` is true, else the case without a `when`, else none.
+fn pick_case<'c>(
+    cx: &RunCtx<'_>,
+    cases: &'c [SwitchCase],
+) -> Result<Option<&'c SwitchCase>, String> {
+    let vars = cx.scope.vars(Site::Condition);
+    for case in cases {
+        let Some(when) = &case.when else { continue };
+        match expr::evaluate_condition(when, &cx.flowing, &vars) {
+            Ok(true) => return Ok(Some(case)),
+            Ok(false) => {}
+            Err(error) => return Err(format!("case `{}`: `when` {error}", case.name)),
+        }
+    }
+    Ok(cases.iter().find(|case| case.when.is_none()))
+}
+
+/// The directive of a `switch` decision read from its recorded result.
+fn replayed_directive(
+    task: &Task,
+    cases: &[SwitchCase],
+    path: &str,
+    recorded: &Value,
+) -> Result<FlowDirective, EngineError> {
+    let unknown = |case: String| EngineError::UnknownSwitchCase {
+        path: path.to_owned(),
+        case,
+    };
+    let case = match recorded.get("case") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(
+            cases
+                .iter()
+                .find(|case| case.name == *name)
+                .ok_or_else(|| unknown(name.clone()))?,
+        ),
+        Some(other) => return Err(unknown(other.to_string())),
+    };
+    Ok(case
+        .map(|case| case.then.clone())
+        .or_else(|| task.then.clone())
+        .unwrap_or(FlowDirective::Continue))
+}
+
+/// A flow directive as the text the decision of a `switch` records.
+fn directive_text(directive: &FlowDirective) -> String {
+    match directive {
+        FlowDirective::Continue => "continue".to_owned(),
+        FlowDirective::Exit => "exit".to_owned(),
+        FlowDirective::End => "end".to_owned(),
+        FlowDirective::Task(name) => name.clone(),
     }
 }
 
@@ -434,15 +950,16 @@ impl Scope {
     /// `$output` set for the caller.
     fn output_flow(
         &mut self,
-        step: &Step<'_>,
+        output_as: Option<&Value>,
+        export_as: Option<&Value>,
         raw_output: &Value,
     ) -> Result<(Value, Option<Value>), String> {
-        let transformed = match &step.output_as {
+        let transformed = match output_as {
             None => raw_output.clone(),
             Some(spec) => resolve_field("output.as", spec, raw_output, Site::TaskOutput, self)?,
         };
         self.output = transformed.clone();
-        let context = match &step.export_as {
+        let context = match export_as {
             None => None,
             Some(spec) => Some(resolve_field(
                 "export.as",
@@ -526,6 +1043,8 @@ pub(crate) struct RunState {
     pub(crate) finished: Option<Value>,
     /// Output of each completed step, by step path.
     pub(crate) completed: BTreeMap<String, Value>,
+    /// Why each skipped step was passed over, by step path.
+    pub(crate) skipped: BTreeMap<String, SkipReason>,
     /// Number of `step_started` events per step path.
     pub(crate) attempts: BTreeMap<String, u32>,
     /// The workflow name stored in `run_started`, when there is one.
@@ -549,6 +1068,8 @@ pub(crate) struct StepTrace {
     pub(crate) attempts: u32,
     /// The message of the latest `step_failed`, kept while the step is failed.
     pub(crate) error: Option<String>,
+    /// Why the step was passed over, while the step is skipped.
+    pub(crate) skip_reason: Option<SkipReason>,
 }
 
 /// The latest step event for a step.
@@ -557,6 +1078,47 @@ pub(crate) enum StepOutcome {
     Started,
     Completed,
     Failed,
+    Skipped,
+}
+
+/// Why a step was passed over without running. Stored as `snake_case` text in the `reason` field
+/// of `step_skipped`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// The task's `if` condition was false.
+    Condition,
+    /// A `then` jump went past the step.
+    Jumped,
+    /// A `then: exit` left the task list.
+    Exited,
+    /// A `then: end` ended the workflow.
+    Ended,
+}
+
+impl SkipReason {
+    /// The text stored in the `reason` payload field.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Condition => "condition",
+            Self::Jumped => "jumped",
+            Self::Exited => "exited",
+            Self::Ended => "ended",
+        }
+    }
+
+    /// Parse the stored text.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "condition" => Self::Condition,
+            "jumped" => Self::Jumped,
+            "exited" => Self::Exited,
+            "ended" => Self::Ended,
+            _ => return None,
+        })
+    }
 }
 
 fn message_of(event: &Event) -> String {
@@ -577,6 +1139,18 @@ fn field(event: &Event, name: &'static str) -> Result<Value, EngineError> {
             seq: event.seq,
             kind: event.kind,
             field: name,
+        })
+}
+
+/// The `reason` of a `step_skipped` event; a missing or unknown one is a corrupt log.
+fn skip_reason_of(event: &Event) -> Result<SkipReason, EngineError> {
+    field(event, "reason")?
+        .as_str()
+        .and_then(SkipReason::parse)
+        .ok_or(EngineError::CorruptLog {
+            seq: event.seq,
+            kind: event.kind,
+            field: "reason",
         })
 }
 
@@ -611,7 +1185,10 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                 state.failure = Some((step_path, message_of(event)));
                 state.ended_at = Some(event.at.clone());
             }
-            EventKind::StepStarted | EventKind::StepCompleted | EventKind::StepFailed => {
+            EventKind::StepStarted
+            | EventKind::StepCompleted
+            | EventKind::StepFailed
+            | EventKind::StepSkipped => {
                 // The log refuses step events without a path, so a missing one means a foreign
                 // writer; treat it as corrupt rather than guess.
                 let path = event.step_path.clone().ok_or(EngineError::CorruptLog {
@@ -627,6 +1204,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                         phase: StepOutcome::Started,
                         attempts: 0,
                         error: None,
+                        skip_reason: None,
                     });
                     state.steps.len() - 1
                 };
@@ -636,6 +1214,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                         trace.phase = StepOutcome::Started;
                         trace.attempts += 1;
                         trace.error = None;
+                        trace.skip_reason = None;
                         // A re-run after a failure has begun.
                         state.failure = None;
                         state.ended_at = None;
@@ -644,11 +1223,23 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                     EventKind::StepCompleted => {
                         trace.phase = StepOutcome::Completed;
                         trace.error = None;
+                        trace.skip_reason = None;
                         state.completed.insert(path, field(event, "output")?);
+                    }
+                    EventKind::StepSkipped => {
+                        let reason = skip_reason_of(event)?;
+                        trace.phase = StepOutcome::Skipped;
+                        trace.error = None;
+                        trace.skip_reason = Some(reason);
+                        state.skipped.insert(path, reason);
+                        // A skip is progress, like a start: a re-run has moved on.
+                        state.failure = None;
+                        state.ended_at = None;
                     }
                     _ => {
                         trace.phase = StepOutcome::Failed;
                         trace.error = Some(message_of(event));
+                        trace.skip_reason = None;
                     }
                 }
             }
@@ -663,46 +1254,45 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
     Ok(state)
 }
 
-/// An agent step in execution order.
-struct Step<'a> {
-    path: String,
-    name: &'a str,
-    call: &'a AgentSession,
-    input_from: &'a Option<Value>,
-    output_as: &'a Option<Value>,
-    export_as: &'a Option<Value>,
-}
-
-/// Reject, anywhere in the tree, what this slice cannot execute.
+/// Reject, anywhere in the tree, what this slice cannot execute: unsupported constructs, data flow
+/// on containers and switches, and a `then` that does not jump forward.
 fn validate(tasks: &[Task], list_path: &str) -> Result<(), EngineError> {
     for (index, task) in tasks.iter().enumerate() {
-        let path = format!("{list_path}/{index}/{}", task.name);
+        let path = task_path(list_path, index, task);
         let unsupported = |construct: String| EngineError::NotExecutableYet {
             path: path.clone(),
             construct,
         };
-        if task.condition.is_some() {
-            return Err(unsupported("`if` condition".to_owned()));
-        }
         if let Some(FlowDirective::Task(target)) = &task.then {
-            return Err(unsupported(format!("`then: {target}`")));
+            check_target(tasks, index, target, &path)?;
         }
-        if !matches!(task.kind, TaskKind::AgentSession(_))
-            && (task.input_from.is_some() || task.output_as.is_some() || task.export_as.is_some())
-        {
-            return Err(unsupported(
-                "`input`, `output` or `export` on a task that is not an agent step".to_owned(),
-            ));
-        }
+        let has_data_flow =
+            task.input_from.is_some() || task.output_as.is_some() || task.export_as.is_some();
+        let flow_refused = || {
+            unsupported("`input`, `output` or `export` on a container or switch task".to_owned())
+        };
         let construct = match &task.kind {
-            TaskKind::AgentSession(_) => continue,
+            TaskKind::AgentSession(_) | TaskKind::Set(_) => continue,
             TaskKind::Do(inner) => {
-                validate(inner, &format!("{path}/do"))?;
+                if has_data_flow {
+                    return Err(flow_refused());
+                }
+                validate(inner, &nested_list_path(&path))?;
+                continue;
+            }
+            TaskKind::Switch(cases) => {
+                if has_data_flow {
+                    return Err(flow_refused());
+                }
+                for case in cases {
+                    if let FlowDirective::Task(target) = &case.then {
+                        check_target(tasks, index, target, &path)?;
+                    }
+                }
                 continue;
             }
             TaskKind::Fork(_) => "fork",
             TaskKind::For(_) => "for",
-            TaskKind::Switch(_) => "switch",
             TaskKind::Listen(_) => "listen",
             TaskKind::Wait(_) => "wait",
             TaskKind::Try(_) => "try",
@@ -712,42 +1302,20 @@ fn validate(tasks: &[Task], list_path: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Whether the walk goes on after a task list.
-#[derive(PartialEq)]
-enum Flow {
-    Continue,
-    End,
-}
-
-/// Flatten a validated task list into the agent steps that run, in order, honouring `then`.
-fn plan<'a>(tasks: &'a [Task], list_path: &str, out: &mut Vec<Step<'a>>) -> Flow {
-    for (index, task) in tasks.iter().enumerate() {
-        let path = format!("{list_path}/{index}/{}", task.name);
-        match &task.kind {
-            TaskKind::AgentSession(call) => out.push(Step {
-                path,
-                name: &task.name,
-                call,
-                input_from: &task.input_from,
-                output_as: &task.output_as,
-                export_as: &task.export_as,
-            }),
-            TaskKind::Do(inner) => {
-                let flow = plan(inner, &format!("{path}/do"), out);
-                if flow == Flow::End {
-                    return Flow::End;
-                }
-            }
-            // `validate` rejected every other kind before planning.
-            _ => {}
-        }
-        match task.then {
-            Some(FlowDirective::Exit) => return Flow::Continue,
-            Some(FlowDirective::End) => return Flow::End,
-            _ => {}
-        }
+/// A jump from the task at `index` must land on a later task of the same list.
+fn check_target(tasks: &[Task], index: usize, target: &str, path: &str) -> Result<(), EngineError> {
+    let later = tasks
+        .iter()
+        .position(|task| task.name == target)
+        .is_some_and(|at| at > index);
+    if later {
+        Ok(())
+    } else {
+        Err(EngineError::BackwardJump {
+            path: path.to_owned(),
+            target: target.to_owned(),
+        })
     }
-    Flow::Continue
 }
 
 #[cfg(test)]
@@ -812,6 +1380,104 @@ mod tests {
 
     fn two_steps() -> Workflow {
         parse_workflow(&format!("{HEAD}{}{}", agent("one"), agent("two"))).unwrap()
+    }
+
+    fn logged(seq: u64, path: Option<&str>, kind: EventKind, payload: Value) -> Event {
+        Event {
+            seq,
+            run_id: "r".to_owned(),
+            step_path: path.map(str::to_owned),
+            attempt: path.map(|_| 0),
+            kind,
+            payload,
+            at: format!("t{seq}"),
+        }
+    }
+
+    fn run_started(seq: u64) -> Event {
+        let payload = json!({ "workflow": { "document": { "name": "n" } }, "input": {} });
+        logged(seq, None, EventKind::RunStarted, payload)
+    }
+
+    #[test]
+    fn fold_records_a_skipped_step_without_an_attempt() {
+        let events = [
+            run_started(1),
+            logged(
+                2,
+                Some("/do/0/a"),
+                EventKind::StepSkipped,
+                json!({"reason": "jumped"}),
+            ),
+        ];
+        let state = fold(&events).unwrap();
+        assert_eq!(state.steps.len(), 1);
+        let trace = &state.steps[0];
+        assert!(trace.phase == StepOutcome::Skipped);
+        assert_eq!(trace.attempts, 0);
+        assert_eq!(trace.skip_reason, Some(SkipReason::Jumped));
+        assert_eq!(trace.error, None);
+        assert_eq!(state.skipped["/do/0/a"], SkipReason::Jumped);
+        assert!(state.attempts.is_empty());
+        assert!(state.completed.is_empty());
+    }
+
+    #[test]
+    fn fold_rejects_a_missing_or_unknown_skip_reason() {
+        for payload in [json!({}), json!({"reason": "bored"}), json!({"reason": 3})] {
+            let events = [
+                run_started(1),
+                logged(2, Some("/do/0/a"), EventKind::StepSkipped, payload),
+            ];
+            assert!(matches!(
+                fold(&events),
+                Err(EngineError::CorruptLog {
+                    seq: 2,
+                    kind: EventKind::StepSkipped,
+                    field: "reason"
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn fold_finishes_a_run_with_a_skipped_step() {
+        let events = [
+            run_started(1),
+            logged(
+                2,
+                Some("/do/0/a"),
+                EventKind::StepSkipped,
+                json!({"reason": "condition"}),
+            ),
+            logged(3, None, EventKind::RunCompleted, json!({"output": "done"})),
+        ];
+        let state = fold(&events).unwrap();
+        assert_eq!(state.finished, Some(json!("done")));
+        assert_eq!(state.ended_at.as_deref(), Some("t3"));
+        assert!(state.failure.is_none());
+    }
+
+    #[test]
+    fn fold_treats_a_skip_after_a_failure_as_progress() {
+        let events = [
+            run_started(1),
+            logged(
+                2,
+                None,
+                EventKind::RunFailed,
+                json!({"message": "x", "step_path": "/do/0/a"}),
+            ),
+            logged(
+                3,
+                Some("/do/1/b"),
+                EventKind::StepSkipped,
+                json!({"reason": "condition"}),
+            ),
+        ];
+        let state = fold(&events).unwrap();
+        assert!(state.failure.is_none());
+        assert!(state.ended_at.is_none());
     }
 
     fn kinds(log: &EventLog) -> Vec<EventKind> {
@@ -1311,5 +1977,103 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
+    }
+
+    // ---- control flow ----
+
+    fn skips(log: &EventLog) -> Vec<(String, String)> {
+        log.events("r")
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == EventKind::StepSkipped)
+            .map(|e| {
+                (
+                    e.step_path.clone().unwrap(),
+                    e.payload["reason"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_false_if_skips_the_task_and_the_run_goes_on() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let w = flow_workflow(
+            "",
+            &[
+                flow_step("one", "p", ""),
+                flow_step("two", "p", "      if: '${ false }'\n"),
+                flow_step("three", "p", ""),
+            ],
+            "",
+        );
+        let outcome = run_with(&fake, &log, &w, json!(null)).await;
+        assert_eq!(
+            outcome,
+            RunOutcome::Completed {
+                output: json!("out:three")
+            }
+        );
+        let calls: Vec<String> = fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.0.clone())
+            .collect();
+        assert_eq!(calls, ["/do/0/one", "/do/2/three"]);
+        assert_eq!(
+            skips(&log),
+            [("/do/1/two".to_owned(), "condition".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_switch_case_jumps_forward_and_lists_the_tasks_it_passed_over() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let route = "  - route:\n      switch:\n        - hit:\n            when: '${ true }'\n            then: three\n";
+        let w = flow_workflow(
+            "",
+            &[
+                flow_step("one", "p", ""),
+                route.to_owned(),
+                flow_step("two", "p", ""),
+                flow_step("three", "p", ""),
+            ],
+            "",
+        );
+        run_with(&fake, &log, &w, json!(null)).await;
+        let calls: Vec<String> = fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.0.clone())
+            .collect();
+        assert_eq!(calls, ["/do/0/one", "/do/3/three"]);
+        assert_eq!(skips(&log), [("/do/2/two".to_owned(), "jumped".to_owned())]);
+        let state = fold(&log.events("r").unwrap()).unwrap();
+        assert_eq!(
+            state.completed["/do/1/route"],
+            json!({ "case": "hit", "then": "three" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_set_task_exports_its_value_to_the_context() {
+        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
+        let build = "  - build:\n      set:\n        mode: quick\n      export:\n        as: '${ $context + . }'\n";
+        let w = flow_workflow(
+            "",
+            &[
+                build.to_owned(),
+                flow_step("two", r#"'${ "mode=\($context.mode)" }'"#, ""),
+            ],
+            "",
+        );
+        run_with(&fake, &log, &w, json!({})).await;
+        assert_eq!(prompts(&fake), ["mode=quick"]);
+        let state = fold(&log.events("r").unwrap()).unwrap();
+        assert_eq!(state.completed["/do/0/build"], json!({ "mode": "quick" }));
     }
 }
