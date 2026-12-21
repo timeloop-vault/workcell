@@ -170,8 +170,8 @@ Completed spikes:
   [ADR-0011](docs/adr/0011-claude-subscription-auth.md).
 - `spikes/permission-policy/`: a generic permission policy answering ACP permission requests.
   [ADR-0013](docs/adr/0013-harness-permission-policy.md).
-- `spikes/git-route/`: git smart HTTP through agentgateway with injected forge auth. Accepted ADR
-  in `spikes/git-route/ADR-proposal.md` (no number yet).
+- `spikes/git-route/`: git smart HTTP through agentgateway with injected forge auth.
+  [ADR-0026](docs/adr/0026-forge-token-only-in-agentgateway.md).
 
 ## Docs and diagrams
 

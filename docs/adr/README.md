@@ -42,6 +42,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0023 | [`workcell serve` starts and supervises agentgateway, and the generator emits the hardening baseline](0023-serve-starts-and-supervises-agentgateway.md) | Accepted | 2026-12-20 |
 | 0024 | [A Workcell runs one task](0024-a-workcell-runs-one-task.md) | Accepted | 2026-12-21 |
 | 0025 | [Run input, step results and runtime expressions](0025-run-input-step-results-and-expressions.md) | Accepted | 2026-12-21 |
+| 0026 | [The forge token lives only in agentgateway behind per-repository git routes](0026-forge-token-only-in-agentgateway.md) | Accepted | 2026-12-21 |
 
 ## Status vocabulary
 

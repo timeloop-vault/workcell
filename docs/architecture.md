@@ -1320,8 +1320,8 @@ an ADR.
   the engine can decide harness tool calls over ACP. See
   [ADR-0013](adr/0013-harness-permission-policy.md) (Accepted).
 - **Spike F, git route** (`spikes/git-route/`): git clone, fetch and push through agentgateway
-  with the forge credential injected there, one strict route per endpoint. See the accepted ADR
-  in [spikes/git-route/ADR-proposal.md](../spikes/git-route/ADR-proposal.md) (no number yet).
+  with the forge credential injected there, one strict route per endpoint. See
+  [ADR-0026](adr/0026-forge-token-only-in-agentgateway.md).
 
 ## Open questions
 

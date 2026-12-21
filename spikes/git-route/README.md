@@ -10,7 +10,7 @@ per-step network profiles). It tests the forge-git profile of
 
 Verdict: the route works, end to end, on a local fake forge and on real GitHub. A prefix route is
 not safe. A strict route per endpoint is. The ADR, accepted by the
-project owner, is in [ADR-proposal.md](ADR-proposal.md) (no number yet).
+project owner, is [ADR-0026](../../docs/adr/0026-forge-token-only-in-agentgateway.md).
 
 Evidence (the source of truth for every row ID below):
 [results/local-run.txt](results/local-run.txt) and

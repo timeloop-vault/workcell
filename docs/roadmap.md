@@ -35,8 +35,8 @@ the design is in [`architecture.md`](architecture.md).
   - E, `spikes/permission-policy/`: a generic permission policy for ACP requests. Result:
     [ADR-0013](adr/0013-harness-permission-policy.md).
   - F, `spikes/git-route/`: git clone, fetch and push through agentgateway with the forge
-    credential injected there. Result: an accepted ADR, not numbered yet
-    ([ADR-proposal.md](../spikes/git-route/ADR-proposal.md)).
+    credential injected there. Result: an accepted ADR
+    ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)).
 - First implementation slices:
   - Engine skeleton: [ADR-0014](adr/0014-workflow-engine-skeleton.md).
   - ACP step executor: [ADR-0015](adr/0015-acp-step-executor.md).
@@ -183,8 +183,8 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) and to edge egress above.
   - **Spike: git smart HTTP through agentgateway with injected auth** (N6). Done: see Done,
     `spikes/git-route/` and its accepted ADR
-    ([ADR-proposal.md](../spikes/git-route/ADR-proposal.md)). Clone, fetch and push work through
-    a git route that injects the credential.
+    ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)). Clone, fetch and push work
+    through a git route that injects the credential.
   - **A2A server on the control plane** (N7). `Waiting` maps to `input-required`, and the human's
     answer is a message with the same task id. Builds on "Approval API and the `Waiting`
     outcome" above. REST authentication is required before a launcher on another host can reach
