@@ -1,6 +1,6 @@
 # 0031. Editor crate outside the workspace build, with gpui-component for text input
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context

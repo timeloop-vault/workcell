@@ -291,7 +291,7 @@ What exists today is the stage 2 canvas prototype in
 zoom, box dragging and a prompt field. It does not read or write workflow YAML, and it does not
 use `workcell-workflow` yet. It is outside the workspace build, so `just check` does not build
 it. A separate CI job, `editor`, does
-([ADR-0031](adr/0031-editor-crate-outside-the-workspace.md), Proposed). See the
+([ADR-0031](adr/0031-editor-crate-outside-the-workspace.md), Accepted). See the
 [results](editor-canvas-prototype.md) and the
 [explainer](explainers/editor-canvas.html).
 
