@@ -9,8 +9,9 @@ Workcell is a general-purpose, self-contained unit that takes a task and works t
 designable workflow and agent definitions, inside one container, with security built in. It is
 early design with a first implementation: a Rust workspace with a workflow engine, an ACP step
 executor, a config generator and a harness environment (srt launch, session directories), plus an
-ADR log and an architecture doc. The control plane has a REST API (`workcell serve`). The proxies
-are not built yet. A canvas prototype of the visual workflow editor sits beside the workspace.
+ADR log and an architecture doc. The control plane has a REST API (`workcell serve`). The proxy is
+agentgateway; its MCP part is not built yet. A canvas prototype of the visual workflow editor sits
+beside the workspace.
 
 - Architecture: [docs/architecture.md](docs/architecture.md)
 - Decisions: [docs/adr/README.md](docs/adr/README.md)

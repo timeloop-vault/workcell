@@ -4,7 +4,7 @@
 > design against a use case unlike [plan to pull request](reference-workflow.md): a short,
 > mostly deterministic run that fires on a schedule or an event, usually finds nothing, and
 > sometimes acts on a home system. The engine refuses the sketch below: `call: http` is outside
-> the subset, `listen` is not executable yet, and the `profile` field is a proposal. Beyond
+> the subset, `listen` is not executable yet, and `profile` on an HTTP step is a proposal. Beyond
 > that, the YAML was never parsed or compiled by the engine. The parts that should run are the
 > data flow, `set`, `switch`, `if`, `for`, `try` and `then`
 > ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md),
@@ -110,7 +110,7 @@ The result shape of HTTP steps (`.body`) is illustrative.
 # Target sketch. The engine refuses this file today, for these reasons:
 #   - `call: http` is outside the subset (steps fetch, history, post, send);
 #   - `listen` is not executable yet (step await-approval);
-#   - the `metadata.profile` field is a proposal (network profile per step).
+#   - `metadata.profile` on an HTTP step is a proposal (only `run` steps take a profile today).
 # The rest uses only supported keys, but this YAML was never parsed or compiled by the engine.
 document:
   dsl: 1.0.0
@@ -392,8 +392,9 @@ places. Open.
 The routes are on no sandbox's allow-list, as in the other reference. Only the engine process
 calls them. That keeps the confused deputy closed: an agent step cannot reach a route that
 injects the token. The one exception would be the optional read-only MCP route for the agent,
-which would be a profile of its own. The per-profile allow-lists are not measured; see the
-roadmap item "Forge routes and per-step network profiles".
+which would be a profile of its own. The built profiles are agent, workspace and forge-git
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). None of them
+lists these routes, and the `ha-*` profiles above are a proposal.
 
 ## Gap analysis
 

@@ -124,6 +124,9 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   ([ADR-0016](adr/0016-workcell-config-and-generator.md)). The model path is covered by ADR-0018.
   The MCP proxy and the egress are not.
 - Secret injection on the way out, so the sandbox never sees a secret.
+- Check what the model listener forwards for paths that are not model API paths, and whether the
+  credential is attached (seen during a live measurement on 2026-12-23, not caused by the change
+  of [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md)).
 - An OpenAI-compatible model provider
   ([ADR-0021](adr/0021-openai-compatible-model-provider.md)): generated agentgateway
   config for a self-hosted server with a Bearer key, and opencode model settings through the
@@ -238,6 +241,10 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     output, and `a_process_that_left_the_group_does_not_hold_up_the_step` needs output that was
     already written to be read before the drain wait ends. Closing it needs a setting for these
     limits, or reading what is already buffered after the drain deadline.
+  - A command step fails to start when the run id is long enough that srt's socket path under
+    `<sessions_root>/runs/<run id>/_command/tmp` exceeds 108 bytes (seen on 2026-12-23 with a
+    33-character id in the live bed; the REST API accepts ids up to 128 characters). Not caused by
+    ADR-0037.
   - Clean-up of failed sessions' directories
     ([ADR-0017](adr/0017-harness-environment-contract.md)). The uid split adds a case: a run
     killed by stopping `serve` leaves its directory behind, and nothing was checked on restart.
@@ -254,14 +261,14 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     - A configurable step-result size limit. It is fixed at 1 MiB now.
 - One cell, one task ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The gap
   analysis, step by step, is in [`reference-workflow.md`](reference-workflow.md). Of the items
-  below, N1, N3, N4 and N6 are done, and N10 partly.
+  below, N1, N3, N4 and N6 are done, and N5 and N10 partly.
   - A second reference workflow, [`reference-workflow-monitor.md`](reference-workflow-monitor.md),
     tests the design against a timer-started, mostly-quiet scheduled monitor. Its gap analysis adds
     items for a launcher, run-to-run state and overlapping runs.
   - **Command step (`run: shell`) in a secret-free sandbox** (N1). A deterministic step that runs a
     command, such as git or the test suite, in its own srt sandbox with no harness and no secrets.
     Done: `run: shell` with a time limit, bounded output, and no network unless
-    `command_allowed_domains` lists hosts. Clone and push through the forge git route wait for N5.
+    `command_allowed_domains` lists hosts. Clone and push use the `forge-git` profile (N5).
   - **HTTP step (`call: http`) through a gateway route** (N2). A deterministic step where the engine
     makes an HTTP call to the forge through an agentgateway route that injects the token. Today
     the parser rejects any `call` other than `agent-session`.
@@ -284,8 +291,38 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     see [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (Accepted). Follow-ups are
     listed under "Data flow between steps" above.
   - **Forge routes and per-step network profiles** (N5). The generator and the srt settings give
-    each step kind its own network profile: agent, workspace and forge-git. Relates to
-    [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) and to edge egress above.
+    each step its own network profile: agent, workspace and forge-git. Relates to
+    [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) and to edge egress above. Partly
+    done, shown live in container mode only
+    ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed): the three
+    profiles, `metadata.profile` on `run` steps, the `forge.git` config and the git route on
+    `127.0.0.1`. Shown live in container mode on 2026-12-23 (ADR-0037, "Live results"). The live
+    bed is adapted, and its checks 9 and 10 pass in container mode. Pod mode is not tested with
+    this change. Open:
+    - first after the move to the build VM: run the sandbox profile and `.git` protection checks
+      in pod mode. Repeat these proofs in a pod:
+      - clone and push through the git route;
+      - the route's limits;
+      - the per-profile refusals, with their controls;
+      - no listener reachable from outside the pod;
+      - no secret in logs or session files;
+      - the guard through `setpriv` with the pod's uids;
+      - the attacks and the later git run;
+      - hard link, symbolic link, planted submodule marker, glob character, dot component;
+      - a repository created during a step;
+      - behaviour after a kill.
+
+      A pod adds: `hostAliases` for `git-route.workcell.internal`; the AppArmor and seccomp
+      profiles of [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md) and
+      [ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) with the start
+      directory layout; a volume-mounted workspace with a `lost+found` directory;
+    - the API route, with the HTTP step (N2);
+    - the residual risks that ADR-0037 accepts (see its "Consequences");
+    - a live check that an agent step with a planted link fails before the sandbox starts (today
+      check 10 shows the guard's refusal through its helper only);
+    - `git_identity` drops same-named pass-through entries ignoring letter case, on Unix too;
+    - on Windows a rooted path without a drive letter counts as an absolute command;
+    - check 10's cleanup says "could not verify", not "gone", if no workspace was ever created.
   - **Spike: git smart HTTP through agentgateway with injected auth** (N6). Done: see Done,
     `spikes/git-route/` and its accepted ADR
     ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)). Clone, fetch and push work
@@ -299,11 +336,13 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     end of its life.
   - **Workspace provisioning and git hardening** (N10). Who creates the workspace, and how
     `.git/config` and `.git/hooks` are kept out of reach of agent steps. Partly done: the engine
-    creates the configured `workspace`. Open: the git hardening against agent steps. Measured in
-    the pod bed, for a later attempt: an srt `denyWrite` on `.git` held against writes, renames,
-    deletes and symlinks. srt masks an absent `.git` and leaves an empty file behind when killed.
-    A hard link made beforehand bypasses it. `git add -A` trips over srt's mask files when srt
-    starts in the repository.
+    creates the configured `workspace`. The `.git` protection of agent steps is built, covered
+    by tests and shown live in container mode only
+    ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md),
+    Proposed): srt starts outside the repository, a git guard runs before it and srt denies writes
+    to `config`, `hooks` and the other listed paths. Shown live in container mode, not tested in
+    pod mode (ADR-0037, "Live results"). Open: the pod run (see N5), and the
+    residual risks it accepts (command steps have no `.git` rule).
   - **Durable waits** (N11). A `wait` or a `Waiting` run must survive a restart of `serve`. Open.
     Until then, a `wait` and a retry delay start again in full after a restart, unless the next
     attempt already has events ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).

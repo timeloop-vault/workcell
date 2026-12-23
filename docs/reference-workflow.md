@@ -113,7 +113,8 @@ restart in full after a restart of `serve`, until durable waits (N11). A rerun s
 delay when the next attempt already has events. The parser rejects top-level
 `input.schema` and `timeout`, `call: http`, and `timeout` and `metadata` on any task but `run`. The
 spelling of everything that does not run today is illustrative. The `profile` field on command
-steps is a proposal for N5; it would sit in `metadata`, and the parser refuses it today. The human
+steps sits in `metadata`: `workspace` (the default) or `forge-git`
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). The human
 pauses are shown as `listen`; the final form depends on the A2A work.
 
 The sketch assumes `workspace: /work` in the engine config. The repository is in `/work/repo`, a
@@ -169,9 +170,10 @@ The step-result names (`plan`, `review`, `intent`) follow the decided data model
 depends on the HTTP step (N2) stays illustrative, such as response bodies like `pr.number`.
 
 ```yaml
-# Target sketch. The engine refuses this file today. The loops, `wait` and `then: exit` run;
-# command steps run too, but with no network, so `clone` and `push` cannot work yet (N5).
-# The human pauses (`listen`), the HTTP steps, `session` and `metadata.profile` do not run.
+# Target sketch. The engine refuses this file today. The loops, `wait` and `then: exit` run.
+# Command steps run too: no network by default, and the git route with `profile: forge-git`.
+# `clone` and `push` need a cell with `forge.git` configured; shown live in container mode only (N5).
+# The human pauses (`listen`), the HTTP steps and `session` do not run.
 document:
   dsl: 1.0.0
   namespace: example
@@ -194,15 +196,15 @@ input:
         max_work_rounds: { type: integer, default: 5 }
         max_watch_rounds: { type: integer, default: 6 }
 do:
-  - clone:                        # not possible yet: no network for a command step (N5)
+  - clone:                        # reaches the git route by name, never by 127.0.0.1
       run:
         shell:
           command: git clone "$URL" repo && git -C repo checkout -b "$BRANCH"
           environment:
-            URL: '${ "http://127.0.0.1:4101/\($workflow.input.repository)" }'
+            URL: '${ "http://git-route.workcell.internal:4101/\($workflow.input.repository).git" }'
             BRANCH: '${ "cell/\($workflow.id)" }'
       metadata:
-        profile: forge-git        # proposed field (N5), refused today
+        profile: forge-git
   - plan:
       call: agent-session:1.0.0@default
       with:
@@ -314,14 +316,14 @@ do:
               - findings:
                   when: '${ $context.review.text | contains("CLEAN") | not }'
                   then: exit              # ends this round; next work round
-        - push:                                     # not possible yet: no network (N5)
+        - push:
             run:
               shell:
                 command: git -C repo push "$URL" "HEAD:$BRANCH"
                 environment:
-                  URL: '${ "http://127.0.0.1:4101/\($workflow.input.repository)" }'
+                  URL: '${ "http://git-route.workcell.internal:4101/\($workflow.input.repository).git" }'
                   BRANCH: '${ "cell/\($workflow.id)" }'
-            metadata: { profile: forge-git }        # proposed field (N5), refused today
+            metadata: { profile: forge-git }
         - open-pr:
             if: '${ $context.pr == null }'          # only the first time
             call: http
@@ -422,26 +424,40 @@ output:
 
 ## Network profiles
 
-Three profiles are set per step kind through the srt allow-list. This is the target (N5). Today
-all command steps share one list, `command_allowed_domains`, empty by default. Loopback is not
-reachable, and `metadata.profile` is refused.
+Every sandboxed step has one of three profiles, set through the srt allow-list. The step kind
+decides, and a command step may ask for `forge-git`
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed;
+[explainer](explainers/step-sandbox-profiles.html)). This is built and covered by tests, and was
+shown live in container mode on 2026-12-23, not in pod mode (ADR-0037, "Live results").
 
 | Profile | Used by | Reaches |
 |---|---|---|
-| agent | every agent step | the model listener; controlled egress when built |
-| workspace | commit, test | no forge route; controlled egress for dependencies when built |
+| agent | every agent step | the model listener and configured hosts; controlled egress when built |
+| workspace | commit, test | hosts in `command_allowed_domains`, none by default; no forge route |
 | forge-git | clone, push | the git route only |
 
-The API route is on no sandbox's allow-list. Only the engine process calls it. That closes the
-confused deputy for sandboxed steps: an agent step cannot reach a route that injects the forge
-token. Two residual risks remain. First, the push step runs git over a `.git` that an agent could
-influence; the bound is the token's scope and branch protection on the forge. Second, the forge
-routes are unauthenticated loopback listeners, so any process in the container that runs outside
-srt can reach them. The design relies on every agent step and every command step running under
-srt. The result "every other loopback port is refused" was measured for the model-listener setup
-in [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) only. The per-profile allow-lists
-are not measured yet; that belongs to the roadmap item "Forge routes and per-step network
-profiles". See [ADR-0003](adr/0003-no-secrets-in-the-sandbox.md).
+The git route is there when the cell is configured with `forge.git` (`port`, `upstream`,
+`repository`, `secret`, `push`). It serves one repository, which must be the run input
+`repository`. Steps use it by name, `http://git-route.workcell.internal:<port>/<repository>.git`,
+and the name must resolve to `127.0.0.1` in the container. A URL with `127.0.0.1` does not work
+through srt's proxy.
+
+An agent step cannot write `.git/config`, `.git/hooks` and the other protected paths. So it cannot
+run `git config`. An agent that commits by itself needs `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+`GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` in its environment (ADR-0037, D5). Set
+`agents.<name>.git_identity` (`name`, `email`) and the generator writes all four; or pass them
+through with `harnesses.<name>.env`.
+
+The API route is not built. No sandbox profile lists it; only the engine process is to call it.
+That closes the confused deputy for sandboxed steps: an agent step cannot reach a route that
+injects the forge token. Two residual risks remain. First, the push step runs git over a `.git`
+that an agent could influence: `test` can write all of it, and some holes stay open against agent
+steps. The bound is confinement, the token's scope and branch protection on the forge (ADR-0037,
+D6). Second, the forge routes are unauthenticated loopback listeners, so any process in the
+container that runs outside srt can reach them. The design relies on every agent step and every
+command step running under srt. See [ADR-0003](adr/0003-no-secrets-in-the-sandbox.md).
+
+Still missing: proof in a pod, the HTTP step and the API route.
 
 ## Gap analysis
 
@@ -452,15 +468,15 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | Step | What the engine can do today | What is missing | Roadmap item |
 |---|---|---|---|
 | input | `POST /v1/runs` takes `input` (any JSON). Steps read it as `$workflow.input`, through `input.from` and expressions. | `input.schema` validation and early rejection of a bad input; today a bad input fails the first step that reads it. | run input and step results (N4, done), data flow and the expression language (done); JSON Schema validation |
-| clone | Not possible through the forge git route: a command step cannot reach loopback. A public repository could be cloned over HTTPS from a host in `command_allowed_domains` (not run live). The workspace is created by the engine. | A git route that a command step can reach, the forge-git profile; `.git` protection against agent steps. | forge routes and profiles (N5); command step (N1, done), git-route spike (N6, done), workspace and git hardening (N10, partly done) |
+| clone | Runs as a command step with `profile: forge-git`, through the git route, in a cell configured with `forge.git`. Shown live with the generated config in container mode on 2026-12-23, not in pod mode (ADR-0037, "Live results"). | A pod-mode run; a real forge. | forge routes and profiles (N5, partly done); command step (N1, done), git-route spike (N6, done), workspace and git hardening (N10, partly done) |
 | plan | Runs as an agent step with `agent`, `prompt`, `cwd`, `permissions`. `result: json` gives a structured result, and `export.as` puts it into `$context`. The `session` field is refused (`SessionUnsupported`). | Session meaning, a way to ask the human. | The `session` step field, A2A server (N7); run input and step results (N4, done) |
 | approve-plan | `listen` parses but is refused (`NotExecutableYet`). Outcomes are `Completed` and `Failed` only. | The `Waiting` outcome, an approval path, a restart-safe wait. | Approval API and the `Waiting` outcome, control flow (N3), A2A server (N7), durable waits (N11) |
-| create-issue | `call` other than agent-session is rejected. | An HTTP step, an API route with injected Bearer auth. | HTTP step (N2), forge routes and profiles (N5) |
+| create-issue | `call` other than agent-session is rejected. | An HTTP step, an API route with injected Bearer auth (neither is built). | HTTP step (N2), forge routes and profiles (N5) |
 | implement | Runs as an agent step. Data from earlier steps reaches the prompt through `$context` and `$workflow.input`. `if` gates it, and `for` with `while` loops it; each pass has its own step path. | A kept session, "needs input" versus "done", a pause for a human at the cap (today the run fails). | the `session` step field, approval API and the `Waiting` outcome; control flow (N3, done); run input and step results (N4, done) |
-| commit | Runs as a command step, hooks off. A commit with nothing to commit, such as after an agent committed itself, exits non-zero and fails the step. | `.git/config` and `.git/hooks` unwritable for agent steps. | command step (N1, done), workspace and git hardening (N10, partly done) |
-| test | Runs as a command step with `nonZeroExit: result`; `if` and the `for` loop read `code`. No network unless `command_allowed_domains` lists the hosts, such as a package registry. | A pause for a human at the cap; a network list per step. | forge routes and profiles (N5), approval API and the `Waiting` outcome; command step (N1, done), control flow (N3, done), run input and step results (N4, done) |
+| commit | Runs as a command step, hooks off. Agent steps cannot write `.git/config`, `.git/hooks` and the other protected paths (shown live in container mode on 2026-12-23, not in pod mode). A commit with nothing to commit, such as after an agent committed itself, exits non-zero and fails the step. | A pod-mode run of the `.git` protection. Command steps have no `.git` rule. | command step (N1, done), workspace and git hardening (N10, partly done) |
+| test | Runs as a command step in the workspace profile with `nonZeroExit: result`; `if` and the `for` loop read `code`. No network unless `command_allowed_domains` lists the hosts, such as a package registry. It can write all of `.git`. | A pause for a human at the cap. | forge routes and profiles (N5, partly done), approval API and the `Waiting` outcome; command step (N1, done), control flow (N3, done), run input and step results (N4, done) |
 | review | Read-only `permissions` work (they may only narrow). Sessions are not reused. The reply text is the step result; `export.as` keeps it in `$context`. A `switch` can branch on the result, and `then: exit` ends a loop pass (N3, done). | Nothing for the control flow. | control flow (N3, done); run input and step results (N4, done) |
-| push | Not possible: a command step cannot reach the git route on loopback, and has no credential of its own. | A network on the forge-git profile and a git route. The git-route spike showed the route works; config generation is N5. | forge routes and profiles (N5); command step (N1, done), git-route spike (N6, done) |
+| push | Runs as a command step with `profile: forge-git`; agentgateway injects the credential. Shown live with the generated config in container mode on 2026-12-23, not in pod mode (ADR-0037, "Live results"). | A pod-mode run; a real forge. | forge routes and profiles (N5, partly done); command step (N1, done), git-route spike (N6, done) |
 | open-pr | Nothing. The result path exists (`output`, `export`, `$context`), but no HTTP step produces a result. | An HTTP step, an API route. | HTTP step (N2), forge routes and profiles (N5); run input and step results (N4, done) |
 | intent-check | Runs as an agent step with read-only permissions. The ask is passed in as `$workflow.input.ask`, and the comment text is the step result (`.text`). | Nothing for the data flow. | run input and step results (N4, done) |
 | post-intent-comment | Nothing. An earlier step's text can be read from `$context`, but there is no HTTP step to send it. | An HTTP step. | HTTP step (N2); run input and step results (N4, done) |
@@ -476,12 +492,12 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | N2 | HTTP step (`call: http`) through a gateway route |
 | N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps (done: `if`, `switch`, `then`, `set`, `for` with `while`, `try` with `retry`, `wait`, container data flow; see ADR-0028, Accepted) |
 | N4 | Run input and structured step results (done) |
-| N5 | Forge routes and per-step network profiles |
+| N5 | Forge routes and per-step network profiles (partly done: profiles and git route, shown live in container mode only) |
 | N6 | Spike: git smart HTTP through agentgateway with injected auth (done: spikes/git-route/) |
 | N7 | A2A server on the control plane |
 | N8 | Event stream on the control plane |
 | N9 | One run per cell |
-| N10 | Workspace provisioning and git hardening (partly done: the workspace) |
+| N10 | Workspace provisioning and git hardening (partly done: the workspace and the `.git` rule for agent steps) |
 | N11 | Durable waits |
 
 ### Existing roadmap items this workflow depends on
@@ -501,9 +517,9 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 
 This is a suggestion, not a decision. Run input and structured step results (N4) are done.
 The command step (N1), the workspace (part of N10) and control flow (N3) are done too, and give
-commit and test loops with no forge. The git-route spike (N6) is done. Forge routes and per-step network
-profiles (N5) then give clone and push, and the HTTP step (N2) the pull request. Then the
-`Waiting` outcome and
+commit and test loops with no forge. The git-route spike (N6) is done. The git route and the
+per-step profiles (part of N5) give clone and push, shown live in container mode only. The HTTP step (N2) then gives the
+pull request. Then the `Waiting` outcome and
 the A2A server (N7) put the human in the
 loop. The event stream (N8), one run per cell (N9) and durable waits (N11) follow.
 

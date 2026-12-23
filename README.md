@@ -14,7 +14,8 @@ generator (`workcell generate [--harness <name>] <config-dir> <out-dir>`). The h
 environment is built too: srt launch and per-run session directories
 ([ADR-0017](docs/adr/0017-harness-environment-contract.md)). The control plane has a REST API
 (`workcell serve`, [ADR-0019](docs/adr/0019-control-plane-rest-api.md)) that starts, reads and
-lists runs. The proxies are not built yet. See [docs/roadmap.md](docs/roadmap.md).
+lists runs. The proxy is agentgateway: the generator writes its model listener and forge git route,
+and the MCP proxy is not built yet. See [docs/roadmap.md](docs/roadmap.md).
 
 ```
 workcell serve --config <engine.json> --workflows <dir> --db <file> \
@@ -26,7 +27,8 @@ Every request needs `Authorization: Bearer <token>`
 token from the file: 32 to 512 visible ASCII characters, and on Unix no access for group or others.
 It listens on `127.0.0.1:8080` by default. A non-loopback address is refused unless you pass
 `--allow-non-loopback`. `serve` speaks plain HTTP, so put TLS in front of it for any use beyond
-loopback. Workflows are loaded by name from the directory. `serve` does not start the model proxy.
+loopback. Workflows are loaded by name from the directory. `serve` starts agentgateway only when
+the engine config has a `gateway` block.
 
 ```
 (umask 077; openssl rand -hex 32 > api-token)

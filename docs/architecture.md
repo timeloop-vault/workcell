@@ -25,8 +25,17 @@ directory), then serves `POST /v1/runs` (start, answers 202), `GET /v1/runs/{run
 reads from a file at start-up
 ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted; Figure 13). It listens on
 `127.0.0.1:8080` by default, speaks plain HTTP, and refuses a non-loopback address unless
-`--allow-non-loopback` is given. A2A and MCP, cancel and the approval API are not built. Figure 8
-shows one run.
+`--allow-non-loopback` is given. It also refuses to start when the workflows directory, the engine
+config file, the gateway config file or a program it starts lies inside the workspace or the
+session directories, or contains one of them: an agent can write there
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). The programs are
+the gateway command, the srt command, each agent's command and the `workcell` binary (skipped if
+its path cannot be determined). A bare name is looked up in `PATH` (the agent's fixed one, else
+`serve`'s) and skipped if not found. Not covered: script paths passed in an agent's arguments,
+`setpriv`, a `PATH` directory inside the workspace that does not yet hold the program, the database
+path, the token file and the secret files, a single workflow file that is a symbolic link, a
+dangling link whose target lies inside a guarded directory, and bind mounts of the same directory
+under another path. A2A and MCP, cancel and the approval API are not built. Figure 8 shows one run.
 
 Accepted, not built: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) decides that
 one Workcell, a "cell", runs one task, started and removed by a generic launcher (for example an IDE
@@ -45,7 +54,8 @@ Serverless Workflow ([ADR-0008](adr/0008-workflow-format-serverless-workflow-sub
 step is the custom call `agent-session:<version>@default`; a session lives inside one task, and a
 later step can continue it. A command step is `run: shell`: one shell script in its own sandbox,
 with no harness, no secrets and by default no network, in the configured workspace (Figure 14;
-[ADR-0034](adr/0034-command-step.md), Accepted). The engine is the single decision point for
+[ADR-0034](adr/0034-command-step.md), Accepted). Every sandboxed step has one of three sandbox
+profiles (see "Sandbox profiles" below). The engine is the single decision point for
 harness permission requests
 and answers each one from the step's policy ([ADR-0013](adr/0013-harness-permission-policy.md),
 Accepted). Crate: [`crates/workcell-engine`](../crates/workcell-engine). The typed model, the
@@ -165,9 +175,45 @@ version it has not measured
 ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Accepted). `workcell
 serve` does not check the version. The engine launches it as
 `srt --settings <file> -- env TMPDIR=<session tmp> <harness command>`. It writes the settings
-file for each session, and the file names only that session's writable paths. The harness gets the engine-built session
-environment, with its home and scratch directories inside the session directory
+file for each session, and the file names only that session's writable paths and the protected
+`.git` paths. srt is started outside the repository, in `<session>/start`; a small `sh` wrapper
+inside srt changes into the step's working directory and becomes the harness command. Before srt
+starts, the git guard checks the repositories the step can reach (see "`.git` in agent steps"
+below). The harness gets the engine-built session environment, with its home and scratch
+directories inside the session directory
 ([ADR-0017](adr/0017-harness-environment-contract.md), Accepted).
+
+**Sandbox profiles.** [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md)
+(Proposed; [explainer](explainers/step-sandbox-profiles.html)) gives every sandboxed step one of
+three profiles. The step kind decides. The one choice in a workflow is
+`metadata: { profile: forge-git }` on a `run` step. It is built and covered by tests. It was shown
+live in container mode on 2026-12-23, and the permanent live checks passed there on the final code
+(ADR-0037, "Live results"). Pod mode is not tested with this change.
+
+| Profile | Step | Network (srt `allowedDomains`) |
+|---|---|---|
+| agent | every agent step | the configured `allowed_domains` and, for a harness that uses the model proxy, `127.0.0.1:<model port>` |
+| workspace | a `run` step, the default | `command_allowed_domains`, empty by default |
+| forge-git | a `run` step that asks for it | `git-route.workcell.internal:<git port>` and `127.0.0.1:<git port>`, nothing else |
+
+A command step's sandbox has one srt settings file per run and profile. A forge-git step also gets
+`GIT_ALLOW_PROTOCOL=file:http`. The engine refuses at run start a workflow with a forge-git step
+when the engine config has no `git_route` or has sandbox kind `none`.
+
+**`.git` in agent steps.** Agent steps only; a command step has no `.git` rule. Before an agent
+step under srt, the git guard looks for repositories: in the step's working directory and its
+ancestors up to the workspace root, and in every directory down to three levels below the root and
+below the working directory. With a working directory outside the workspace, it looks there and
+three levels below. Every `.git` directory found is protected, and one without a `config` fails the
+step. So does a `.` or `..` component in the working directory (the engine normalises the configured
+workspace itself), and a symbolic link, a hard link or another unsafe state at a protected path. It
+creates `hooks`, `commondir` and `config.worktree` where they are missing. It returns the
+`denyWrite` list: `config`, `hooks`, `commondir`, `config.worktree`, and the `config` and `hooks` of
+each submodule present. The search below `.git/modules` has its own limits and costs (ADR-0037,
+D4). With `harness_user` set, the guard runs as that uid, through the hidden subcommand
+`workcell git-guard`. The rule is defence in depth and does not make `.git` clean. ADR-0037 lists
+the holes it accepts, such as command steps, a bare repository an agent builds and a repository
+created during a step.
 
 **Start step and uids.** The container runs three uids
 ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md)): a gateway uid for
@@ -193,7 +239,8 @@ the [explainer](explainers/separate-uids.html) show it.
 agentgateway ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). Without
 the block, `serve` is unchanged. The order is fixed. `serve` installs its signal handlers first,
 before anything else. Then it resolves the proxy hostname (10 s limit) and refuses to start unless
-every address is IPv4 127.0.0.1 (fail closed). Then it refuses to start if `127.0.0.1:15021` already
+every address is IPv4 127.0.0.1 (fail closed). It checks the git route name, if any, in the same
+way, also without the block. Then it refuses to start if `127.0.0.1:15021` already
 answers, so a leftover gateway is never taken for the new one. Then it launches the gateway behind a
 `setpriv` drop to the gateway uid, with a cleared environment that holds only a fresh `SESSION_KEY`
 (32 random bytes as 64 hex characters, never on disk or in a log), and waits up to 30 s for
@@ -234,11 +281,27 @@ the sandbox would need its own ADR amending ADR-0003. srt's proxy refuses a targ
 loopback or to the container's own addresses. The proposed answer is to bind the model listener to
 `127.0.0.1` and allow-list exactly one loopback address and port in srt, so that every other
 loopback port, the container's own addresses and every unlisted name stay refused (Figure 7;
-[ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). The key is read by
+[ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Only the agent profile
+gets this entry. The key is read by
 reference, from a mounted file. Measured end to end with a stub upstream and a fake key, including
 one engine-driven Claude Code step under srt; a real upstream is not tested. The subscription
 form and the management block were measured separately with a stub and fake credentials; a real
 subscription token through agentgateway is not tested.
+
+**Forge routes.** The forge credential stays in agentgateway
+([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)). The git route is built: with a
+`forge.git` section the generator writes a second listener, bound to `127.0.0.1`, with three
+exact-path, exact-method routes for one repository's smart HTTP endpoints. agentgateway injects
+`Authorization: Basic` from a file or variable by reference. The secret holds the pre-encoded
+value. `push: false` leaves out the push endpoint. Steps reach the route by name,
+`http://git-route.workcell.internal:<port>/<repository>.git`, which must resolve to `127.0.0.1` in
+the container. `serve` refuses to start when the engine config has a `git_route` and its name does
+not resolve to 127.0.0.1 only (10 s limit), whether or not `serve` launches the gateway (ADR-0037,
+D3). The generated route ran under srt in container mode against a fake forge (ADR-0037, "Live
+results"). Not measured: a real forge. Not built: the API route listener and the HTTP step that
+would call it. Every
+generated gateway file normalises paths (ADR-0026, rule 2). agentgateway 1.8.1 takes that setting
+for the whole file only, so it applies to the model listener too (ADR-0037, D3).
 
 **Controlled egress.** The route out for the harness's own HTTPS traffic. It allows CONNECT to
 listed hosts and refuses the rest, and it holds no secret. The two proxies call the upstreams
@@ -262,7 +325,15 @@ serve command steps: `workspace` (one absolute path), `command_timeout_seconds` 
 zero; 600 when unset) and `command_allowed_domains` (the hosts command steps may reach; empty when
 unset, which means no network). They are carried to `engine.json` when set (Figure 14). The engine
 refuses a `workspace` that equals, contains or lies inside `sessions_root`. Instruction files
-and skills will sit beside it later. One harness is selected per config, in the file or with
+and skills will sit beside it later. An optional `forge.git` section (`port`, `upstream`,
+`repository`, `secret`, `push`) configures the git route and needs `model_proxy.gateway`
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). An entry in
+`allowed_domains` or `command_allowed_domains` that names this host, or could be read so, is
+refused: `localhost` and names under it, loopback and unspecified addresses, numeric spellings that
+are not a plain dotted quad (also under a wildcard), and entries with `%`, whitespace, control or
+non-ASCII characters (ADR-0037, D2). Under srt a model proxy host of that kind is refused too, and
+the git route's port must differ from the model port and the gateway's proxy and readiness ports.
+One harness is selected per config, in the file or with
 `--harness`, so switching harness needs no edit to any agent. The generator writes the same
 ask-for-everything permission config for the selected harness only and carries the agents'
 permission ceilings and launch data to `engine.json`, which the engine loads. That file also
@@ -280,18 +351,21 @@ Claude Code settings itself, into the session's Claude config directory
 section, the generator also writes `agentgateway/config.yaml` (the model listener bound to
 `127.0.0.1`, the stats and readiness endpoints on loopback with admin off, the key or token as a
 file path or variable name, never a value; `model_proxy.gateway.auth` picks `api-key` or
-`subscription`), adds the literal `127.0.0.1:<port>` to Claude Code's allowed domains, and adds a
-file-source secret path to `deny_read`
+`subscription`), writes `sandbox.model_loopback_port` to `engine.json` for a harness that uses the
+model proxy (Claude Code, or opencode with `openai-compatible`; the engine adds
+`127.0.0.1:<port>` to the agent profile only), and adds a file-source secret path to `deny_read`
 ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted;
 [ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md), Accepted). The
 same file always carries the header allowlist on the model route. With
 `model_proxy.gateway.egress` (`port`, `hosts`) it also carries a CONNECT egress listener pinned to
-port 443. A `launch` block (`command`, `config`, `user`) goes to `engine.json` for `serve`
+port 443. With `forge.git` it also carries the git listener and its routes, `engine.json` gets
+`git_route` (`host`, `port`), and a file-source forge secret joins `deny_read`. A `launch` block
+(`command`, `config`, `user`) goes to `engine.json` for `serve`
 ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). The MCP proxy config
 and the MCP stdio wrapper are not generated yet, so ADR-0009's baseline is still not complete. The
-`workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand runs it.
-Crate: [`crates/workcell-config`](../crates/workcell-config), which
-depends on `workcell-engine` for the shared types.
+`workcell generate [--harness <name>] <config-dir> <out-dir>` subcommand runs it. Crate:
+[`crates/workcell-config`](../crates/workcell-config), which depends on `workcell-engine` for the
+shared types.
 
 **Workflow editor (accepted; only a canvas prototype is built).** A desktop authoring tool that
 runs outside the container. It is a visual canvas over the workflow YAML, which stays the source
@@ -335,19 +409,26 @@ container ([ADR-0001](adr/0001-one-container.md)). The implementation language i
 flowchart LR
     EXT["External clients, for example a launcher"]
     UP["Upstreams: model APIs, MCP servers"]
+    FORGE["Forge: git host"]
     subgraph POD["Pod: the single container"]
         APIT["API token file: staged by the deployment"]
         CP["Control plane"]
         ENG["Workflow engine"]
-        subgraph SBX["srt sandbox: strict mode (target), weak mode (fallback), AppArmor (ADR-0012)"]
+        GUARD["Git guard: checks .git, returns the paths to deny"]
+        subgraph SBX["srt sandbox: agent profile, strict (target) or weak mode (ADR-0012)"]
             HARN["Harness: coding agent, placeholder token only"]
         end
-        subgraph CMD["srt sandbox: command step, no secrets, no network by default"]
+        subgraph CMD["srt sandbox: workspace profile, no secrets, no network by default"]
             SH["sh: a script from the workflow"]
         end
+        subgraph FCMD["srt sandbox: forge-git profile, no secrets"]
+            GITC["sh: a script that runs git"]
+        end
         subgraph AGW["agentgateway (ADR-0009), hardening baseline"]
-            MCPP["MCP proxy"]
-            MODP["Model proxy: listener on 127.0.0.1, holds the real credential"]
+            MCPP["MCP proxy: not built"]
+            MODP["Model listener on 127.0.0.1: holds the model credential"]
+            GITR["Git route on 127.0.0.1: holds the forge credential"]
+            APIR["API route: not built"]
             EGR["Controlled egress: HTTPS CONNECT only, holds no secret"]
         end
     end
@@ -363,12 +444,16 @@ flowchart LR
     CP -.->|"10. starts and supervises, fail fast (ADR-0023)"| AGW
     CP -.->|"11. reads once at start-up (ADR-0032)"| APIT
     ENG -->|"12. run: shell step"| SH
+    ENG -->|"13. before an agent step"| GUARD
+    ENG -->|"14. run: shell step, profile forge-git"| GITC
+    GITC -->|"15. git smart HTTP, no credential"| GITR
+    GITR -->|"16. Basic auth injected"| FORGE
 ```
 
 *Figure 1: a request enters the control plane, the engine drives a sandboxed harness, and the
 harness reaches the outside through the two secret-injecting proxies or, for its own HTTPS traffic,
-through the allowlisting egress. A command step runs in its own sandbox and by default reaches
-nothing outside.*
+through the allowlisting egress. A command step runs in its own sandbox. It reaches nothing outside
+by default, and only the git route with the forge-git profile.*
 
 1. External clients call the control plane over A2A, MCP or REST. Only REST is built so far
    (Figure 8). Every REST request carries a bearer token (Figure 13).
@@ -405,7 +490,13 @@ nothing outside.*
 11. `serve` reads the API token from a file that the deployment stages, once at start-up (dashed:
     a read, [ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted).
 12. For a `run: shell` step the engine runs the script in its own srt sandbox, with no harness, no
-    secrets. It has no network unless `command_allowed_domains` lists hosts (Figure 14).
+    secrets. In the workspace profile it has no network unless `command_allowed_domains` lists
+    hosts (Figure 14).
+13. Before an agent step the git guard checks the repositories the step can reach and gives the
+    engine the paths the sandbox must not write (see "`.git` in agent steps").
+14. A `run` step with `metadata: { profile: forge-git }` runs in the forge-git profile.
+15. git in that sandbox speaks smart HTTP to the git route, by name, and sends no credential.
+16. The route injects the forge credential and forwards to the one repository on the forge.
 
 The harness's only routes out are the ACP link to the engine, the two proxies, and HTTPS through
 srt's proxy to the edge egress allowlist. No route carries a secret value.
@@ -417,14 +508,14 @@ authoritative.
 
 ```mermaid
 flowchart LR
-    CFG["Config directory: workcell.yaml (agents, harnesses, selected harness, secrets, sessions_root, sandbox, model_proxy)"]
+    CFG["Config directory: workcell.yaml (agents, harnesses, selected harness, secrets, sessions_root, sandbox, model_proxy, forge)"]
     FLAG["Command flag: --harness name"]
     LATER["Instruction files and skills: later"]
     GENR["Generator: crates/workcell-config"]
     EJ["engine.json: agent table, sessions_root, sandbox"]
     CCS["claude-code/.claude/settings.json: reference copy"]
     OCJ["opencode/opencode.json: reference copy"]
-    PXY["agentgateway/config.yaml: only with model_proxy gateway, key by reference"]
+    PXY["agentgateway/config.yaml: only with model_proxy gateway, git routes with forge.git, keys by reference"]
     MPX["MCP proxy config: later, not built. Egress listener: only with gateway egress set"]
     ENG["Workflow engine"]
     SESS["Session home: .claude/settings.json, written by the engine"]
@@ -450,8 +541,8 @@ harness files in the tree are reference copies.*
 
 1. The generator reads `workcell.yaml` in the config directory. It holds harness-neutral agents
    (the permission ceiling for now), a `harnesses` section with each harness's settings side by
-   side, the selected `harness`, and named secrets. It may also hold `sessions_root`, `sandbox`
-   and `model_proxy`. Instruction files and skills are later; this slice does not read them.
+   side, the selected `harness`, and named secrets. It may also hold `sessions_root`, `sandbox`,
+   `model_proxy` and `forge`. Instruction files and skills are later; this slice does not read them.
 2. `workcell generate --harness <name>` overrides the selected harness for one run. Without the
    flag the file's `harness` is used. The command prints the harness it used.
 3. It writes `engine.json`, always: the agent table, with every agent bound to the selected
@@ -460,9 +551,9 @@ harness files in the tree are reference copies.*
    `command_timeout_seconds` and `command_allowed_domains` when the config sets them. With a model
    proxy and Claude Code selected, it
    adds the model base URL and placeholder token to the agent's pairs and the proxy host to the
-   allowed domains. With a `gateway` section it also adds the literal `127.0.0.1:<port>` to the
-   allowed domains and, for a file-source secret, that path to `deny_read`. Secret values never
-   appear in it.
+   allowed domains. With a `gateway` section it also writes `sandbox.model_loopback_port` for a
+   harness that uses the model proxy and, for a file-source secret, adds that path to `deny_read`.
+   With `forge.git` it writes `git_route`. Secret values never appear in it.
 4. It writes `claude-code/.claude/settings.json` only if Claude Code is the selected harness. The
    content is the ask-for-everything form of ADR-0013. This file is a reference copy for review
    (step 10); nothing reads it.
@@ -474,7 +565,9 @@ harness files in the tree are reference copies.*
    the model listener bound to `127.0.0.1` on the port of `model_proxy.url`, the provider and the
    key as a reference (a file path, or a variable name for an `env` source), never a value. This is
    the first consumer of the named secrets
-   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted).
+   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). With `forge.git` the
+   same file has the git listener on `127.0.0.1` and its routes
+   ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed).
 7. Config for the MCP proxy is a later slice and is not built. The egress listener is written
    only when `model_proxy.gateway.egress` is set (off by default; ADR-0023). The model route
    always carries the header allowlist.
@@ -586,7 +679,7 @@ flowchart LR
     REC{"Recorded in the log?"}
     IF{"if is true or absent?"}
     KIND["Execute by kind: agent step, command step, set, switch, for, try, wait"]
-    CMD["CommandRunner: sh in its own sandbox (Figure 14)"]
+    CMD["CommandRunner: sh in its own sandbox, by profile (Figure 14)"]
     THEN["Apply then: continue, forward jump, exit, end"]
     SKP["Record skipped, with a reason"]
     EXE["StepExecutor trait"]
@@ -631,8 +724,9 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
 4. Before it writes anything, the engine checks the whole tree with `validate` from
    `workcell-workflow`. `fork`, `listen`, data-flow keys (`input`, `output`, `export`) on a
    `switch`, a `then` that jumps to the same or an earlier task, a bad wait, retry or command
-   time limit duration, a command step with no workspace configured and a command step that sets a
-   reserved variable fail with a typed error. `if`, `switch`, `set`, `for`, `try`, `wait`,
+   time limit duration, a command step with no workspace configured, a command step that sets a
+   reserved variable and a `forge-git` step without a git route or without a sandbox fail with a
+   typed error. `if`, `switch`, `set`, `for`, `try`, `wait`,
    `run: shell`, data flow on `do`, `for` and `try`, `exit`, `end` and a forward `then` are
    allowed. It then asks the executor to validate the workflow, still before anything is written.
 5. The engine walks the tasks at run time, one at a time, depth first. There is no plan made up
@@ -713,7 +807,7 @@ sequenceDiagram
     alt a logged turn ended with end_turn
         EXE-->>ENG: finish from the log, no harness launched
     else no finished turn
-        EXE->>HAR: launch the child, cleared environment, in its session directory
+        EXE->>HAR: launch the child, cleared environment (with srt, after the git guard)
         EXE->>HAR: initialize
         EXE->>HAR: session/resume, else session/load, else session/new
         EXE->>LOG: session_started and prompt_sent, through the sink
@@ -752,12 +846,14 @@ logs the turn; the engine then records the step result.*
 4. The executor reads the resume plan from those earlier events.
 5. If the latest logged turn ended with `end_turn`, the step finishes from that record. No harness
    is launched and nothing is sent. The run goes to message 24.
-6. Otherwise the executor creates or reuses the session directory for this run and agent, writes
-   the harness settings into it, and launches the harness as a child process, wrapped in srt with
-   a per-session settings file. The environment is cleared. The child gets only the variables the
-   harness lists by name, its fixed pairs, a small per-platform base (`PATH` and the like) and
-   engine-owned variables that point `HOME` and the scratch directory into the session directory.
-   Nothing else of the engine's environment reaches it
+6. Otherwise the executor creates or reuses the session directory for this run and agent and writes
+   the harness settings into it. Under srt it then runs the git guard, which may fail the step, and
+   writes the per-session srt settings file with the `.git` deny list. It launches the harness as a
+   child process, wrapped in srt. srt starts in the session's `start` directory, and the harness
+   starts in the step's working directory (Figure 6). The environment is cleared. The child gets
+   only the variables the harness lists by name, its fixed pairs, a small per-platform base (`PATH`
+   and the like) and engine-owned variables that point `HOME` and the scratch directory into the
+   session directory. Nothing else of the engine's environment reaches it
    ([ADR-0017](adr/0017-harness-environment-contract.md)).
 7. It sends `initialize` and reads the advertised capabilities.
 8. With a stored session id it tries `session/resume`, then `session/load`. If neither works, or
@@ -812,9 +908,11 @@ Renders: "Workflow engine" and Figure 3 in this document
 flowchart LR
     subgraph ENGS["Engine, outside the sandbox"]
         ENG["Workflow engine"]
-        SESS["Session dir: sessions_root, run_id, agent. Holds home, tmp, srt-settings.json"]
+        SESS["Session dir: sessions_root, run_id, agent. Holds home, tmp, start, srt-settings.json"]
         MARK["Run marker: .workcell-run in the run_id directory"]
+        GUARD["Git guard: workcell git-guard when there is a harness user"]
     end
+    REPO["Repositories of the workspace: .git"]
     subgraph SBX["srt sandbox"]
         subgraph HENV["Harness environment, cleared first"]
             E1["1 base: PATH, LANG"]
@@ -825,9 +923,9 @@ flowchart LR
             E5["5 added by srt: proxy and tool variables"]
         end
         HARN["Harness"]
-        FS["Writable: step cwd, home, tmp. Elsewhere read-only. deny_read paths unreadable"]
+        FS["Writable: step cwd, home, tmp, start. Not writable: protected .git paths. deny_read unreadable"]
     end
-    SPX["srt proxy: allowed domains only, address guard on"]
+    SPX["srt proxy: the agent profile's allow-list, address guard on"]
     MODP["agentgateway model proxy on 127.0.0.1: injects the real credential"]
     EGR["agentgateway egress: HTTPS CONNECT only"]
     UP["Upstreams"]
@@ -845,20 +943,22 @@ flowchart LR
     ENG -->|"7. run completed: delete run_id directory only if marked"| SESS
     MARK -.- SESS
     NEVER -.- HARN
+    ENG -->|"8. before srt starts"| GUARD
+    GUARD -->|"9. check, create missing paths"| REPO
 ```
 
-*Figure 6: the engine builds a session directory and a cleared environment, runs the harness under
-srt with writable paths limited to that session, and deletes the marked directory when the run
-completes. Edge 5 reaches the in-container model proxy through one allow-listed loopback port
-(ADR-0018, Accepted).*
+*Figure 6: the engine builds a session directory and a cleared environment, checks `.git`, runs the
+harness under srt with writes limited and the protected `.git` paths denied, and deletes the marked
+directory when the run completes. Edge 5 reaches the in-container model proxy through one
+allow-listed loopback port (ADR-0018, Accepted).*
 
 1. The engine creates `<sessions_root>/<run_id>/<agent>/` on the first step of that run and agent,
    and an empty marker file `.workcell-run` in the run directory. The step working directory must
    be absolute and must exist, or the launch fails first. The session holds `home/` (for Claude
-   Code, `home/.claude/settings.json`), `tmp/` and, under srt, `srt-settings.json`. Placing a file
-   never follows links, since the harness can write in `home/`: a link or non-directory where a
-   directory is needed is replaced, and a `home`, `tmp` or run directory that is a link is
-   refused. Later steps and retries reuse the session, so resume finds its history.
+   Code, `home/.claude/settings.json`), `tmp/` and, under srt, `start/` and `srt-settings.json`.
+   Placing a file never follows links, since the harness can write in `home/`: a link or
+   non-directory where a directory is needed is replaced, and a `home`, `tmp` or run directory that
+   is a link is refused. Later steps and retries reuse the session, so resume finds its history.
 2. The engine builds the child's environment in groups, and a later group wins. Group 1 is a small
    base copied from the engine (`PATH`, `LANG`, plus a few names on Windows). Group 2 is the
    harness's pass-through names. Group 3 is its fixed pairs. Model settings (the placeholder token
@@ -875,12 +975,14 @@ completes. Edge 5 reaches the in-container model proxy through one allow-listed 
 3. The engine drives the harness over ACP on stdio. Every tool call arrives as a permission
    request that goes to the engine (Figure 3).
 4. The harness has no network interface. All traffic leaves through srt's proxy, which enforces
-   `allowed_domains`. srt may write only to the step's working directory, the session `home/` and
-   `tmp/`. It may read everywhere except the `deny_read` paths.
+   the agent profile's allow-list. The harness may write only to the step's working directory and
+   the session `home/`, `tmp/` and `start/`, and not to the protected `.git` paths. It may read
+   everywhere except the `deny_read` paths.
 5. Model calls go to the agentgateway model proxy, which injects the real credential
    ([ADR-0011](adr/0011-claude-subscription-auth.md)). For Claude Code the generated
-   `allowed_domains` holds the model proxy's hostname and the literal `127.0.0.1:<port>`, and the
-   hostname resolves to `127.0.0.1` in the container. See Figure 7
+   `allowed_domains` holds the model proxy's hostname, the engine adds the literal
+   `127.0.0.1:<port>` from `model_loopback_port`, and the hostname resolves to `127.0.0.1` in the
+   container. See Figure 7
    ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted).
 6. The harness's other HTTPS goes to the agentgateway CONNECT egress
    ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)).
@@ -888,13 +990,18 @@ completes. Edge 5 reaches the in-container model proxy through one allow-listed 
    there. An absent directory is success. A directory without the marker, or a link, is refused
    and nothing is deleted. A failed run keeps its directory so a retry can reattach. Removing
    abandoned ones is a later control-plane job.
+8. Before it writes the srt settings, the engine runs the git guard. With `harness_user` it is the
+   helper `workcell git-guard`, run as the harness uid outside srt.
+9. The guard refuses unsafe states at protected `.git` paths, creates the missing ones and returns
+   the list to deny (see "`.git` in agent steps"). It takes no lock, so its guarantees hold only
+   while one run uses the workspace at a time.
 
 With separate uids (Figure 9, ADR-0022) the session directories stay owned by the control-plane
-uid, and the harness gets in through its group: run and agent directories are 0750, `home` and
-`tmp` are 2770, and the srt settings file is 0640 in a directory the harness cannot write. A forced
-stop of a harness and the clean-up of files it created go through the same drop to the harness uid,
-because `serve` cannot signal or delete across uids. The group and mode changes run on a handle
-opened without following symlinks, after a check through the handle that the entry has the
+uid, and the harness gets in through its group: run and agent directories are 0750, `home`, `tmp`
+and `start` are 2770, and the srt settings file is 0640 in a directory the harness cannot write. A
+forced stop of a harness and the clean-up of files it created go through the same drop to the
+harness uid, because `serve` cannot signal or delete across uids. The group and mode changes run on
+a handle opened without following symlinks, after a check through the handle that the entry has the
 expected type and the engine's uid as owner. A harness can write to its `home`, so it could
 otherwise swap an entry there for a symlink between the two changes. A symlink, a wrong type or a
 foreign owner is refused with a typed error and is not followed. After the forced kill the engine
@@ -915,8 +1022,9 @@ read permission on every parent of a bind destination. A deployment needs the sa
 Outside srt, the harness uid can then list run ids
 ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Accepted).
 
-Renders: Figure 5 and the harness environment contract
-([ADR-0017](adr/0017-harness-environment-contract.md)). Non-normative: the text is authoritative.
+Renders: Figure 5, the harness environment contract
+([ADR-0017](adr/0017-harness-environment-contract.md)) and the `.git` protection of
+[ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Proposed). Non-normative: the text is authoritative.
 
 ## Figure 7: model call path
 
@@ -928,7 +1036,7 @@ flowchart LR
         subgraph SBX["Sandbox boundary: srt, no network interface"]
             HARN["Harness: Claude Code or opencode, placeholder token only"]
         end
-        SPX["srt proxy: allow-list plus address guard, one loopback port exempt"]
+        SPX["srt proxy: agent allow-list plus address guard, one loopback port exempt"]
         subgraph AGW["agentgateway"]
             MODP["Model listener on 127.0.0.1 only"]
             INJ["Drop placeholder, add real credential: x-api-key or Authorization: Bearer"]
@@ -952,11 +1060,11 @@ listen on loopback only and its admin interface is off; they are not on the allo
    to `127.0.0.1` inside the container (pod `hostAliases` or a hosts entry). The harness sends the
    call to srt's proxy because the hostname is not in `NO_PROXY`. An IP literal base URL would
    bypass the proxy and fail.
-2. srt's proxy checks the name against `allowed_domains`, resolves it, and runs its address guard,
+2. srt's proxy checks the name against its allow-list, resolves it, and runs its address guard,
    which refuses loopback and the container's own addresses. The literal `127.0.0.1:<port>` in the
-   allow-list exempts exactly that address and port. Every other loopback port, `localhost`, the
-   pod IP and every unlisted name stay refused. The listener is bound to `127.0.0.1` only, so the
-   key-injecting port is not offered to the pod network.
+   agent profile's allow-list exempts exactly that address and port. Every other loopback port,
+   `localhost`, the pod IP and every unlisted name stay refused. The listener is bound to
+   `127.0.0.1` only, so the key-injecting port is not offered to the pod network.
 3. agentgateway reads the key from a mounted file named in its generated config. The file sits
    under `deny_read`, so the sandbox cannot read it. The config holds the path (or a variable
    name), never the value. With separate uids the file is also readable by the gateway uid and gid
@@ -1122,7 +1230,8 @@ harness can neither read the token file nor switch uid.*
 3. agentgateway reads the token file and its config. Both are readable by the gateway uid and gid
    only.
 4. For each harness, `serve` drops to the harness uid (groups cleared, all capabilities cleared)
-   and only then starts srt and the harness.
+   and only then starts srt and the harness. The git guard runs through the same drop, before srt
+   (Figure 6).
 5. The session directories stay owned by the control-plane uid. The harness enters through its
    group (Figure 6).
 6. The harness uid cannot read the token file or the gateway config. srt's `deny_read` stays as a
@@ -1146,7 +1255,7 @@ Renders: "Start step and uids" and "Security model in brief" in this document
 ```mermaid
 flowchart TD
     A["serve starts: signal handlers first; engine.json has a gateway block"]
-    B["1. Resolve the proxy hostname, 10 s"]
+    B["1. Resolve the proxy hostname (and the git route name, if any), 10 s each"]
     X1["Refuse to start"]
     P["2. Is 127.0.0.1:15021 already answering?"]
     X3["Refuse to start: something already listens"]
@@ -1177,8 +1286,8 @@ stopped last.*
    Signal handlers are installed before step 1. A SIGINT or SIGTERM during steps 1 to 5 stops the
    gateway (if started) and exits 0.
 
-1. `serve` resolves the proxy hostname (10 s limit) and refuses to start unless every address is
-   IPv4 127.0.0.1.
+1. `serve` resolves the proxy hostname, and the git route name if the config has one (10 s limit
+   each), and refuses to start unless every address is IPv4 127.0.0.1.
 2. It refuses to start if `127.0.0.1:15021` already answers. A leftover gateway holds that port.
 3. It launches agentgateway behind a single `setpriv` drop to the gateway uid, in its own process
    group, with a cleared environment that holds only a fresh `SESSION_KEY`. Its output goes into
@@ -1204,9 +1313,12 @@ text is authoritative.
 
 ## Figure 11: one cell, one task (target)
 
-Target, mostly not built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Accepted. The
-command step for commit and test and the workspace are built (Figure 14). The protection of `.git`
-against agent steps, the forge routes, the network profiles, clone, push and the HTTP step are not.
+Target, partly built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Accepted. Built and
+covered by tests: the command step, the workspace (Figure 14), the three sandbox profiles, the git
+route and the `.git` protection against agent steps
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). Clone and push
+ran live through the built parts in container mode, not in pod mode. Not built: the API route and
+the HTTP step.
 
 ```mermaid
 flowchart LR
@@ -1216,6 +1328,7 @@ flowchart LR
     subgraph POD["Cell: one container, one task"]
         CP["Control plane: REST, A2A, event stream"]
         ENG["Workflow engine"]
+        GUARD["Git guard"]
         subgraph SBA["srt sandbox: agent step"]
             HARN["Harness"]
         end
@@ -1226,9 +1339,9 @@ flowchart LR
             GCMD["clone, push"]
         end
         subgraph AGW["agentgateway: holds the forge token"]
-            MODL["Model listener"]
-            GITR["Forge git route"]
-            APIR["Forge API route"]
+            MODL["Model listener on 127.0.0.1"]
+            GITR["Forge git route on 127.0.0.1"]
+            APIR["Forge API route: not built"]
         end
     end
     LAUNCH -->|"1. start run, answer input"| CP
@@ -1239,15 +1352,16 @@ flowchart LR
     ENG -->|"6. run git"| GCMD
     HARN -->|"7. model calls, placeholder token"| MODL
     GCMD -->|"8. smart HTTP, no credential"| GITR
-    ENG -->|"9. HTTP step, secret reference only"| APIR
+    ENG -.->|"9. HTTP step, not built"| APIR
     MODL -->|"10. model credential injected"| MODEL
     GITR -->|"11. Basic auth injected"| FORGE
-    APIR -->|"12. Bearer token injected"| FORGE
+    APIR -.->|"12. Bearer token injected, not built"| FORGE
+    ENG -->|"13. before an agent step"| GUARD
 ```
 
 *Figure 11: a launcher starts one cell for one task. The engine runs agent steps and two kinds of
 deterministic step in separate sandboxes. Only the engine and the forge-git sandbox reach a forge
-route, and the forge token stays in agentgateway.*
+route, and the forge token stays in agentgateway. Dashed edges are not built.*
 
 1. The launcher starts the run with its input (`POST /v1/runs` today, with the bearer token of
    Figure 13; A2A send-message as the target) and later sends the human's answers.
@@ -1267,14 +1381,15 @@ route, and the forge token stays in agentgateway.*
     repository path.
 12. The API route injects a Bearer token and forwards to the forge. It is limited to that
     repository's paths.
+13. Before an agent step the git guard protects `.git` (see "`.git` in agent steps").
 
 There is no edge from the agent sandbox or the workspace sandbox to either forge route. The
 network profile is set per step kind through the srt allow-list:
 
 | Profile | Used by | Reaches |
 |---|---|---|
-| agent | every agent step | model listener; controlled egress when built |
-| workspace | commit, test | no forge route; controlled egress for dependencies when built |
+| agent | every agent step | model listener and configured hosts; controlled egress when built |
+| workspace | commit, test | no forge route; hosts in `command_allowed_domains` |
 | forge-git | clone, push | the git route only |
 
 **Confused deputy.** A route that injects a token acts for whoever can call it. If an agent
@@ -1283,20 +1398,20 @@ comments with the cell's token. So the API route is on no sandbox's allow-list, 
 engine process calls it. The same holds for the git route and the workspace sandbox. That closes
 the confused deputy for sandboxed steps only. Two residual risks remain.
 
-- The push step runs git over a `.git` that an agent may have influenced. Git runs with hardening
-  settings, but they answer only some of the known vectors (hooks, `core.fsmonitor`,
-  `core.sshCommand`, `credential.helper`, `alias.*` entries that start with `!`, and more).
-  `GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL=/dev/null` shut out system and user config, not the
-  repository's own `.git/config`. Each `-c` override covers only the key it names. The rest depends
-  on `.git/config` and `.git/hooks` being unwritable, and that must hold for every step that runs
-  agent-controlled code, including the `test` command step. The mechanism is part of the roadmap
-  item "Workspace provisioning and git hardening". What remains is bounded by the token's scope
-  (one repository, no admin) and by branch protection on the forge.
+- The push step runs git over a `.git` that an agent may have influenced. Git in command steps runs
+  with hardening settings, but they answer only some of the known vectors. A command step that runs
+  agent-written code, such as `test`, can write all of `.git`, and some holes stay open against
+  agent steps too. So no later step may rely on `.git` being clean. The bound is confinement: the
+  forge-git sandbox holds no secret and reaches one route for one repository. Code that runs there
+  can still create, move or delete any ref the token may write, so the token's scope and branch
+  protection on the forge are what limit it
+  ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), D6, Proposed). This
+  narrows ADR-0024, which asked for the protection in every step that runs agent-controlled code.
 - The forge routes are unauthenticated loopback listeners. Any process in the container that runs
   outside srt can reach them. The design relies on every agent step and every command step running
-  under srt. The result that every other loopback port is refused was measured for the
-  model-listener setup of ADR-0018 only. The per-profile allow-lists are not measured yet; that
-  belongs to the roadmap item "Forge routes and per-step network profiles".
+  under srt. That other loopback ports are refused was measured with throwaway setups (ADR-0018;
+  ADR-0037, M2), and with the engine and the generated files together in container mode (ADR-0037,
+  "Live results"). Pod mode is not tested.
 
 **Lifecycle.** The launcher starts the container with the cell's config and secret references. It
 starts the run. The run works through its steps and may pause as `Waiting` (the engine's planned
@@ -1309,10 +1424,12 @@ review on the pull request.
 Apart from the parts named at the top of this section, all of this is target, not built. Git
 through the gateway is measured: the git-route spike
 (Spike F below) showed that agentgateway passes smart HTTP, including large pushes, with injected
-Basic auth, behind a strict route per endpoint. The weaker fallback (the engine holds the token
-and hands it to git through a credential helper outside the sandbox) is not needed.
+Basic auth, behind a strict route per endpoint. It did not run git under srt. The weaker fallback
+(the engine holds the token and hands it to git through a credential helper outside the sandbox) is
+not needed.
 
-Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) and
+Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted),
+[ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Proposed) and
 [reference-workflow.md](reference-workflow.md). Non-normative: the text is authoritative.
 
 ## Figure 12: data flow between steps
@@ -1465,8 +1582,10 @@ authoritative.
   file, and only for the model proxy so far
   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Not yet decided: how
   references are resolved for the other proxies, and how the allowlist is configured and audited.
-- The model proxy path opens exactly one loopback address and port in srt's allow-list. Other
-  loopback ports, the container's own addresses and unlisted names stay refused, and it needs no
+- Each sandbox profile opens at most one loopback address and port in srt's allow-list: the model
+  listener for agent steps, the git route for forge-git steps, none for workspace steps
+  ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). Other loopback
+  ports, the container's own addresses and unlisted names stay refused. The model path needs no
   change to the AppArmor or seccomp profiles (Figure 7).
   Threat modelling and logging are not yet written down.
 - Every request to the REST API needs `Authorization: Bearer <token>`, on loopback too, with no
@@ -1486,15 +1605,20 @@ authoritative.
   layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
   human a say. It must never be relied on to contain a compromised or misbehaving harness, to limit
   paths or hosts, to protect secrets, or to limit what an allowed shell command does.
-- [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted; Figure 11). Built: deterministic
-  workspace steps (commit, test) run in their own srt sandboxes with no secrets and by default no
-  network (Figure 14). Not built: forge credentials stay in the proxy layer, in agentgateway only,
-  and no sandbox could reach the forge API route. That closes the confused deputy for sandboxed
-  steps only. The forge routes are unauthenticated loopback listeners, so a process that runs
-  outside srt could reach them. The git hardening settings answer only some git vectors; the rest
-  depends on `.git/config` and `.git/hooks` being unwritable for every step that runs
-  agent-controlled code, including `test`. That is not built. The per-profile allow-lists are not
-  measured yet.
+- [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted; Figure 11) and
+  [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Proposed). Built and
+  covered by tests, shown live in container mode and not in pod mode: the three sandbox profiles,
+  the git route with the forge credential in agentgateway only, and the `.git` deny list for agent
+  steps. No sandbox profile
+  lists a forge API route, which is not built. That closes the confused deputy for sandboxed steps
+  only. The forge routes are unauthenticated loopback listeners, so a process that runs outside srt
+  can reach them. Command steps have no `.git` rule, so a later git step must not rely on `.git`
+  being clean; confinement bounds it (ADR-0037, D6 and its residual risks).
+- `serve` refuses to start when the workflows directory, a config file or a program it starts
+  lies inside a directory an agent can write, or when its `PATH` or an agent's fixed `PATH` has an
+  empty or relative entry. The config loader refuses a relative command path. These checks are
+  made at load and start-up and have limits (ADR-0037, D2 and its residual risks). That the harness
+  uid cannot write those files stays a rule for the deployment (ADR-0022).
 
 ## Figure 13: who can reach the REST API and how a call is authenticated
 
@@ -1527,7 +1651,8 @@ it is routed. A sandboxed harness does not reach the port at all, and cannot rea
    `--allow-non-loopback`, and TLS in front of `serve`.
 3. A local process outside srt can connect over loopback, but it cannot read the file (with the
    three uids of Figure 9), so it has no token to send.
-4. A harness inside srt cannot connect: the port is not on its allow-list (Figure 7). It cannot
+4. A harness inside srt cannot connect: the port is on no profile's allow-list (Figure 7). It
+   cannot
    read the token file either: `serve` puts the file on its read deny-list. A command step's
    sandbox gets the same list (Figure 14).
 5. A matching token goes on to the routes.
@@ -1552,18 +1677,21 @@ steps, and it has its own sandbox.
           TEST_COMMAND: '${ $workflow.input.test_command }'
     timeout: { after: PT30M }               # optional
     metadata: { nonZeroExit: result }       # optional; fail (default) or result
+    # metadata.profile: workspace (default) or forge-git
 ```
 
 **The step.** `command` is a literal script and never an expression, so run values cannot become
 script text. `arguments` (a list) and `environment` (a map) take literals or whole-string
 expressions. They reach the script as `$1`, `$2` and so on, and as variables. `timeout` and
-`metadata` are accepted on `run` tasks only. `nonZeroExit` is the only `metadata` key.
+`metadata` are accepted on `run` tasks only. The `metadata` keys are `nonZeroExit` and `profile`.
 
 **The sandbox.** The script runs under srt as the harness uid, with no harness and no secrets. A
 command is the workflow author's own action, so the sandbox is as open as srt allows. srt is kept
 for the network: the gateway's routes are unauthenticated loopback listeners that add real
 credentials, a test command runs code an agent wrote, and a separate uid does not block loopback.
-srt does. It may reach only the hosts in `command_allowed_domains`, and none by default. srt is
+srt does. What it may reach is the step's profile. In the workspace profile that is only the hosts
+in `command_allowed_domains`, and none by default. In the forge-git profile it is the git route
+only, not even those hosts. srt is
 started in a scratch directory, `start`, inside the command session directory, and the command
 changes into the workspace. So srt's mask files, such as `.bashrc` and `.mcp.json`, do not land in
 the workspace. The script may write the workspace and its session `home/`, `tmp/` and `start/`,
@@ -1571,13 +1699,15 @@ which all command steps of the run share, and it may read everywhere outside `de
 the list agent steps get, so under `serve` it holds the API token file (Figure 13). The
 environment is cleared. It holds `PATH`, `LANG`, an engine-owned `HOME` and `TMPDIR`, git
 hardening variables (no system or global config, `core.hooksPath=/dev/null`,
-`core.fsmonitor=false`, no prompts, local files only, or files and HTTPS when hosts are listed),
+`core.fsmonitor=false`, no prompts, and local files only; files and HTTPS for a workspace step
+when hosts are listed; files and HTTP for a forge-git step),
 git's `safe.directory` for the workspace and the step's own
 variables. A step may not set an engine-owned name, a hardening variable or a `GIT_CONFIG*` name.
 Under srt, a script, arguments and variables of more than 100,000 bytes together fail the step
 before it starts. All command steps of a run share one session directory,
-`<sessions_root>/<run_id>/_command/`, so no agent may be named `_command`. With sandbox kind
-`none` there is no sandbox and no network limit.
+`<sessions_root>/<run_id>/_command/`, so no agent may be named `_command`; each profile has its own
+srt settings file there. With sandbox kind `none` there is no sandbox and no network limit, so a
+forge-git step is refused.
 
 **Did not start.** The fixed wrapper that changes into the workspace prints a start marker to
 stderr right before it runs the script. The engine takes the marker out of the stored stderr. When
@@ -1604,14 +1734,18 @@ too.
 ```mermaid
 flowchart LR
     ENG["Workflow engine"]
-    MODP["Model route through agentgateway"]
+    MODP["Model listener in agentgateway"]
+    GITR["Git route in agentgateway"]
     HOSTS["Listed hosts, none by default"]
     WS[("Shared workspace")]
-    subgraph AS["srt sandbox: agent step"]
+    subgraph AS["srt sandbox: agent profile"]
         HARN["Harness"]
     end
-    subgraph CS["srt sandbox: command step, started in its scratch directory"]
+    subgraph CS["srt sandbox: workspace profile, started in its scratch directory"]
         SH["sh, in the workspace, no harness"]
+    end
+    subgraph FS["srt sandbox: forge-git profile"]
+        FSH["sh that runs git"]
     end
     ENG -->|"1. create if missing"| WS
     ENG -->|"2. agent step over ACP"| HARN
@@ -1620,10 +1754,14 @@ flowchart LR
     ENG -->|"5. command step"| SH
     SH <-->|"6. read and write"| WS
     SH -.->|"7. allowed hosts only"| HOSTS
+    ENG -->|"8. forge-git step"| FSH
+    FSH <-->|"9. read and write"| WS
+    FSH -->|"10. git smart HTTP only"| GITR
 ```
 
-*Figure 14: a command step runs next to an agent step: same workspace, own sandbox, no harness,
-no network by default (dashed: only when hosts are listed).*
+*Figure 14: command steps run next to an agent step: same workspace, own sandbox, no harness.
+A workspace step has no network by default (dashed: only when hosts are listed). A forge-git step
+reaches the git route only.*
 
 1. The engine creates the workspace directory if it is missing, before the first step of the run.
 2. For an agent step the engine drives a harness inside srt over ACP (Figures 5 and 6).
@@ -1632,18 +1770,24 @@ no network by default (dashed: only when hosts are listed).*
    allow it.
 5. For a command step the engine runs `/bin/sh -c` in its own srt sandbox.
 6. The script reads and writes the same workspace.
-7. The script may reach the hosts in `command_allowed_domains`. The list is empty by default, and
-   then nothing is reachable, loopback included. A loopback entry is not refused, so never list
-   one: it would open a gateway route to the command.
+7. A workspace script may reach the hosts in `command_allowed_domains`. The list is empty by
+   default, and then nothing is reachable, loopback included. A loopback entry in the list is
+   refused when the config is loaded.
+8. A step with `metadata: { profile: forge-git }` runs in the forge-git profile.
+9. It reads and writes the same workspace, for example to clone into it or push from it.
+10. It may reach the git route and nothing else (Figure 1, edges 15 and 16).
 
-Agent steps are unchanged by the command step. An agent may run any git command on a repository in
-the workspace. Keeping `.git/config` and `.git/hooks` out of their reach, as ADR-0024 requires, is
-not built (roadmap N10). Also not built: network profiles per step. So clone and push through the
-forge git route wait for them (N5). The HTTP step (N2) is not built either.
+An agent step is kept from writing `.git/config`, `.git/hooks` and the other protected paths (see
+"`.git` in agent steps"). A command step has no such rule. An agent that commits by itself cannot
+set `user.name` in the config, so it needs `GIT_AUTHOR_*` and `GIT_COMMITTER_*` in its environment
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), D5). The generator writes
+them from `agents.<name>.git_identity`. The HTTP step (N2) is not built. Clone and
+push through the git route were shown live in container mode, not in pod mode (N5).
 
-Renders: `crates/workcell-engine/src/command.rs`, `engine.rs` and `config.rs`, and the "Workflow
-engine" component above ([ADR-0034](adr/0034-command-step.md), Accepted). Non-normative: the text
-is authoritative.
+Renders: `crates/workcell-engine/src/command.rs`, `profile.rs`, `engine.rs` and `config.rs`, and
+the "Workflow engine" and "Sandbox profiles" parts above
+([ADR-0034](adr/0034-command-step.md), Accepted; ADR-0037, Proposed). Non-normative: the text is
+authoritative.
 
 ## Platforms and hardware
 
@@ -1781,13 +1925,16 @@ policy (ADR-0013).
   ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).
 - **Live session attach.** A2A covers answering an input request. It does not cover watching or
   steering the live harness session. That would need an ACP session relay or an A2A extension.
-- **Git smart HTTP through agentgateway.** Not measured. A spike must show a clone and a push of
-  a large pack through a git route with injected Basic auth (Figure 11;
-  [reference-workflow.md](reference-workflow.md)).
-- **Forge route exposure and per-profile allow-lists.** The forge routes are unauthenticated
-  loopback listeners, and the refusal of every other loopback port was measured only for the
-  model listener ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The per-profile
-  allow-lists need the same measurement.
+- **Git route and profiles, live.** Smart HTTP through agentgateway with injected Basic auth is
+  measured ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)), and git through srt's proxy
+  was measured against a plain git server
+  ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), M2). The generated files
+  ran under srt in container mode on 2026-12-23 (ADR-0037, "Live results"). Still open: pod mode,
+  which is not tested with this change, permanent live checks, a real forge, and the API route with
+  the HTTP step.
+- **Forge route exposure.** The forge routes are unauthenticated loopback listeners, so any
+  process in the container outside srt can use them
+  ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).
 - **A2A payload convention.** A2A has no way to mark a message as an approval request rather than
   a free question, so the payload needs a convention (a structured data part). The task state
   after a reply is presumed `working`; the spec text is not verified.
@@ -1813,6 +1960,7 @@ policy (ADR-0013).
 The engine crate and the workflow crate hold the first slice described above. The generator crate
 reads the config directory and writes the output tree of Figure 2. The `workcell` binary has
 two subcommands,
-`generate` and `serve` (REST only, Figure 8). There is no product Dockerfile or manifest yet. The
+`generate` and `serve` (REST only, Figure 8), and a hidden helper, `git-guard`, that the engine
+runs as the harness uid (Figure 6). There is no product Dockerfile or manifest yet. The
 only ones are test-bed files under `scripts/live-e2e/` and `spikes/`. The product ones follow the
 spikes, because the spikes decided what the image contains and which privileges the pod needs.
