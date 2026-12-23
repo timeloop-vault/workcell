@@ -25,7 +25,7 @@ the design is in [`architecture.md`](architecture.md).
 - The command step (`run: shell`, roadmap N1) and the creation of the workspace (part of N10),
   recorded in [ADR-0034](adr/0034-command-step.md) (Accepted). See
   [Figure 14](architecture.md#figure-14-a-command-step-next-to-an-agent-step).
-- Seven spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
+- Eight spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
     profile narrowed to the resolved default plus five syscalls.
@@ -42,6 +42,9 @@ the design is in [`architecture.md`](architecture.md).
     ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)).
   - G, `spikes/visual-editor/`: a visual canvas editor over the workflow YAML. Result:
     [ADR-0029](adr/0029-visual-workflow-editor.md), Accepted.
+  - H, `spikes/remote-tools/`: a game built and run on a Windows machine with a GPU from a Linux
+    cell, in two ways. Result:
+    [ADR-0038](adr/0038-remote-tools-workcell-builds-the-route.md), Accepted.
 - First implementation slices:
   - Engine skeleton: [ADR-0014](adr/0014-workflow-engine-skeleton.md).
   - ACP step executor: [ADR-0015](adr/0015-acp-step-executor.md).

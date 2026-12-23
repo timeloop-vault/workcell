@@ -1661,7 +1661,7 @@ The design, its figure and the trust classes are in
 
 ## Spikes
 
-Seven spikes are done. Each is throwaway code in its own directory under `spikes/` and ended with
+Eight spikes are done. Each is throwaway code in its own directory under `spikes/` and ended with
 an ADR.
 
 - **Spike A, sandbox in a pod** (`spikes/sandbox-in-pod/`): sandbox-runtime runs in a pod. See
@@ -1682,6 +1682,9 @@ an ADR.
 - **Spike G, visual editor** (`spikes/visual-editor/`): a visual canvas editor over the workflow
   YAML fits the accepted ADRs, with layout in a sidecar file. See
   [ADR-0029](adr/0029-visual-workflow-editor.md) (Accepted).
+- **Spike H, remote tools** (`spikes/remote-tools/`): a game built and run on a Windows machine
+  with a GPU from a Linux cell, in two ways. Workcell builds the route, not the tool server. See
+  [ADR-0038](adr/0038-remote-tools-workcell-builds-the-route.md) (Accepted).
 
 ## Open questions
 
@@ -1799,10 +1802,11 @@ policy (ADR-0013).
   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Open: the same for the
   MCP proxy and the egress allowlist, and how srt's proxy chains to the CONNECT egress.
 - **External environments** ([platforms-and-hardware.md](platforms-and-hardware.md), accepted, not
-  built). Two spikes, neither run: `spikes/remote-tools/`, a game run on a Windows machine with a
-  GPU from inside srt, once through a tool server there and once over SSH from the cell, and one
-  configured Windows or macOS environment end to end (roadmap, "Platforms and hardware", stages 1
-  and 5).
+  built). Two spikes, one run. `spikes/remote-tools/`, a game run on a Windows machine with a GPU,
+  once through a tool server there and once over SSH from the cell, was run (see its
+  [README](../spikes/remote-tools/README.md) and
+  [ADR-0038](adr/0038-remote-tools-workcell-builds-the-route.md)). Not run: one configured Windows
+  or macOS environment end to end (roadmap, "Platforms and hardware", stages 1 and 5).
 
 ## Placeholders
 
