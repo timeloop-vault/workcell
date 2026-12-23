@@ -280,8 +280,9 @@ error (exit 1) if that pid is still alive after `serve` exited.
 
 `workcell serve` needs `--auth-token-file`, and every request needs
 `Authorization: Bearer <token>`. Otherwise the answer is 401. This holds in both modes. These
-script changes have not been run live yet, so the results recorded below were made without API
-authentication.
+script changes were run once, in container mode only; see
+"Result of the container run with the API token on 2026-12-23". The results dated before that were
+made without API authentication.
 
 - `in-pod/start.sh` makes a new token on every start (also `start.sh restart`): 64 hex characters
   from `/dev/urandom`, in `state/serve/api-token`.
@@ -515,7 +516,8 @@ parts as the uid it tests (ADR-0022):
      directory) are unreadable, and the database and `state/serve` are not writable (a file
      cannot be created in `state/serve`). Uids 1000 and 1001 cannot read the API token file or
      the header file. `GET /v1/runs` on 8080 as uid 1000, outside srt and without a credential,
-     gets 401. The same call with the header as uid 1002 gets 200. (Not yet run live.)
+     gets 401. The same call with the header as uid 1002 gets 200. (Run live once, in container
+     mode, on 2026-12-23.)
    - C, uid 1000 has all of CapInh, CapPrm, CapEff and CapAmb at zero. The uid switch and the
      group switches are tested separately: `setpriv --reuid`, `--regid --keep-groups` and
      `--groups` to 1001, 1002 and 0 each fail. Root makes each of the nine switches first (a root
@@ -610,6 +612,9 @@ list below.
   cannot read the token. Inside srt the port is blocked (check 3). The uid split protects
   `serve`'s files (database, event log, `state/`), its process (signals, ptrace, memory) and its
   environment.
+- When check 4 is skipped, `in-pod/sandbox.sh` reproduces the srt settings as uid 1000 in a 0700
+  directory, then reads the file as root. It prints "Permission denied" and an empty settings
+  block. This decides no verdict and is not fixed.
 - A harness can make its own next step fail by replacing an engine-placed directory or file in
   its `home` with one it owns. The engine refuses (`ForeignOwner`) and does not repair it. This
   is an availability effect, limited to that run.
@@ -1211,3 +1216,55 @@ lines and no 64-hex string. No `config.session.key` exists anywhere.
 
 In this run the claude-mode `down` failed because the VM had been stopped first, which had already
 removed the pod. The opencode cycle built a fresh pod and its `down` ran normally.
+
+## Result of the container run with the API token on 2026-12-23
+
+Test bed: a Debian 13 host with Docker 29 (29.10) and AppArmor, kernel 6.12. The image was built
+from `Dockerfile.container` and got bubblewrap 0.12.0. The model token was a placeholder. One
+attempt, container mode: `up`, `probe`, `check`, `down`.
+
+| Part | Result |
+| --- | --- |
+| Start | PASS. The readiness loop in `in-pod/start.sh` got 200 from an authenticated `GET /v1/runs` once `serve` and the gateway were up |
+| Check 6 | PASS, all parts. The second `serve` on port 18080 exited 1 for its intended reason, with nothing listening |
+| Check 7, A, B, C | PASS, with the API token assertions. Uid 1002 reads the token file and the header file. Uids 1000 and 1001 cannot read either. `GET /v1/runs` as uid 1000 outside srt without a credential got 401; with the header as uid 1002 it got 200 |
+| Checks 2 and 3 | FAIL, srt did not start (see below) |
+| Check 7, D (control), E, F, H | FAIL, same cause |
+| Check 7, G | NOT RUN. No harness ran |
+| Checks 1 and 4 | NOT RUN. No model token was placed |
+| Check 5 | NOT RUN (always, in container mode) |
+
+Also observed: the engine's `srt-settings.json` for a run listed the API token file in
+`filesystem.denyRead`, next to the configured gateway secret path. The `serve` log held no
+`Authorization` text and no token.
+
+Why srt did not start: AppArmor denied bubblewrap's mount of `/proc` under the `workcell-srt`
+profile (`bwrap: mounting proc: Permission denied`), so every harness exited at start. The denied
+operation was a `mount` of `/proc/` from `/oldroot/proc/`, flags `rw, rbind`. The API token change
+touches neither the AppArmor profile nor the Dockerfile.
+
+The earlier passing runs recorded here used bubblewrap 0.8.0. The image installs bubblewrap from
+apt without a version and now gets `0.12.0-1~deb12u1`. That is a Debian LTS security update,
+[DLA-4998-1](https://lists.debian.org/debian-lts-announce/2026/12/msg00041.html) of 2026-12-21. It
+fixes [CVE-2026-87766](https://security-tracker.debian.org/tracker/CVE-2026-87766): during sandbox
+setup, creating files or directories could follow a symlink onto the host and write outside the
+sandbox. The older bookworm version, 0.8.0-2+deb12u1, is listed as vulnerable. So going back to
+0.8.0 is not a fix.
+
+Upstream bubblewrap 0.12.0 added a setup step,
+[Mount /proc during setup](https://github.com/containers/bubblewrap/commit/01e94325d2e692ea298818854ecea923a8603071).
+It recursively bind-mounts the old root's `/proc` before the sandbox's own fresh proc mount. That
+matches the denied operation. It is an inference, not tested, that the profile denies this added
+mount and that nothing else is missing. The likely fix is a profile rule for it, which changes the
+sandbox boundary and needs an ADR. The bed has not been rerun with a changed profile or with
+0.8.0.
+
+Not verified:
+
+- That real srt enforces the deny-list entry for the token file. Nothing ran inside a sandbox.
+- How srt treats a symlinked or glob-like denied path.
+- A real agent run started through the API with authentication, end to end.
+- That the settings `mksettings.js` reproduces match the live ones. No run had a session directory
+  to compare with.
+- `start.sh restart` rewriting the token files.
+- Pod mode (`run.sh`). It was not run with the token changes.

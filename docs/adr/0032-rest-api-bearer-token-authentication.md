@@ -41,8 +41,19 @@ The two "cannot read the token file" rows hold only when the deployment keeps th
 the `serve` uid alone and the three uids are in use.
 
 The project owner decided the points below on 2026-12-23. Where this ADR describes behaviour, it
-describes the code. It is verified by `cargo test` on Windows and on Linux (WSL). The live-e2e bed scripts were updated for it but have
-not yet been run live in a container or pod.
+describes the code. It is verified by `cargo test` on Windows and on Linux (WSL). The live-e2e bed
+was run once with it, in container mode, on 2026-12-23, with a placeholder model token, on a Debian
+13 host with Docker 29 and AppArmor
+([result](../../scripts/live-e2e/README.md#result-of-the-container-run-with-the-api-token-on-2026-12-23)):
+
+- Passed: authenticated readiness, check 6, and check 7 items A to C. Only the `serve` uid could
+  read the token file. A call without a credential got 401. The engine's `srt-settings.json` listed
+  the token file in `denyRead`.
+- Failed, for a cause outside this change: srt could not start in the container (AppArmor denied
+  bubblewrap's mount of `/proc`). So checks 2 and 3 and check 7 items D, E, F and H failed.
+- Not run: checks 1, 4 and 5, check 7 item G, and pod mode.
+- So still unverified: that real srt enforces the deny-list entry for the token file, a real agent
+  run started with authentication, and `start.sh restart` rewriting the token files.
 
 ## Decision
 
@@ -106,7 +117,9 @@ The deny-list has limits:
 - Under sandbox kind `none` there is no srt, so nothing is denied. That is the opt-out for
   Windows development and tests (ADR-0017).
 - We did not verify whether srt follows symlinks for a denied path. That is why both forms are
-  listed.
+  listed. We also did not verify how srt treats a denied path that looks like a glob.
+- That real srt enforces the entry for the token file has not been observed. In the one live run
+  nothing ran inside a sandbox.
 - A process of the same uid outside srt can still read the file. The uid split (ADR-0022) is what
   protects the token from a harness that gets out of srt.
 
@@ -214,4 +227,5 @@ Bad:
 - Reload of the token without a restart.
 - An owner check on the token file.
 - Whether anything should enforce TLS before a non-loopback bind.
-- The live run of the updated live-e2e bed, in a container and in a pod.
+- The live checks that did not pass or did not run: the sandbox and model checks in container
+  mode, and all of pod mode.

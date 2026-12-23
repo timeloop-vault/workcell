@@ -51,8 +51,9 @@ the design is in [`architecture.md`](architecture.md).
     of one run id, auto-resume of interrupted runs, and an event log in WAL mode. Loopback by
     default ([ADR-0019](adr/0019-control-plane-rest-api.md)).
   - REST authentication: a bearer token read from a file, required on every request
-    ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Covered by tests;
-    not yet run live.
+    ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Covered by tests.
+    One live container run passed the authentication checks; srt could not start there, so the
+    sandbox checks failed, and pod mode was not run.
 - First live end-to-end run, 2026-12-20, with `scripts/live-e2e/`
   ([README](../scripts/live-e2e/README.md)). One strict ADR-0012 pod in a local colima VM, a real
   subscription token, real Claude Code under srt, agentgateway and `workcell serve` in the pod.
@@ -111,8 +112,17 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - REST authentication follow-ups
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher
-    on another host, logging of failed attempts, token reload without a restart, and the live run
-    of the updated bed.
+    on another host, logging of failed attempts, and token reload without a restart.
+  - The live bed's sandbox cannot start with bubblewrap 0.12 under the current `workcell-srt`
+    AppArmor profile. 0.12.0 here is a Debian security update
+    ([DLA-4998-1](https://lists.debian.org/debian-lts-announce/2026/12/msg00041.html),
+    CVE-2026-87766), so going back to 0.8.0 would keep a known vulnerability and is not a fix.
+    Upstream 0.12.0 also
+    [adds a recursive bind](https://github.com/containers/bubblewrap/commit/01e94325d2e692ea298818854ecea923a8603071)
+    of the old root's `/proc` during setup, which the profile, written for 0.8.0, does not allow.
+    The likely fix is a profile rule for that mount. That changes the sandbox boundary and needs
+    an ADR. Neither the cause nor the fix is tested yet.
+  - Once it starts, rerun the sandbox and model checks with the API token, and run pod mode.
   - Mark caught failures in the run status
     ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
   - Built, verified live in pod mode, both harness modes: `serve` starts and supervises
