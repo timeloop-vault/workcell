@@ -336,20 +336,6 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    /// Starts the gateway and returns once it answers 200 on its readiness endpoint. A gateway
-    /// that exits first, or is not ready within `limit`, is stopped and reported.
-    #[cfg(test)]
-    pub async fn start(config: &GatewayConfig, limit: Duration) -> Result<Self, GatewayError> {
-        let gateway = Self::spawn(config)?;
-        match gateway.wait_ready(limit).await {
-            Ok(()) => Ok(gateway),
-            Err(error) => {
-                gateway.stop();
-                Err(error)
-            }
-        }
-    }
-
     /// Launches the gateway without waiting for it. Refuses when something already listens on the
     /// readiness address: the probe would take that listener's answer for the new gateway's.
     pub fn spawn(config: &GatewayConfig) -> Result<Self, GatewayError> {
@@ -574,22 +560,59 @@ mod tests {
             })
     }
 
+    /// Held while a test spawns a fake or briefly listens on a readiness address. On Unix a child
+    /// forked in between has a copy of the listener until it execs, so the address would still
+    /// answer after the test dropped it.
+    static SPAWN_OR_LISTEN: Mutex<()> = Mutex::new(());
+
+    /// Listens on `addr` and stops again. Works only when no process has the address.
+    fn listen_briefly(addr: SocketAddr) -> io::Result<()> {
+        let _no_spawn = locked(&SPAWN_OR_LISTEN);
+        std::net::TcpListener::bind(addr).map(drop)
+    }
+
+    /// A readiness address that belongs to one test until this is dropped.
+    struct ReadyAddr {
+        addr: SocketAddr,
+        /// Listens on the port below `addr`. Whoever holds it owns the pair.
+        _claim: std::net::TcpListener,
+    }
+
+    /// Claims a readiness address. The test itself cannot listen on it, because the fake must, so
+    /// the claim is held on the neighbouring port instead. The pairs lie below the ephemeral
+    /// ranges and below the range in `tests/serve.rs`. A port from `127.0.0.1:0` that is dropped
+    /// for the fake to bind is not reserved: the system soon hands it to another test as well.
+    fn claim_ready_addr() -> ReadyAddr {
+        let at = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
+        (10_000..15_000)
+            .step_by(2)
+            .find_map(|port| {
+                let claim = std::net::TcpListener::bind(at(port)).ok()?;
+                // Skip a pair whose second port some other program uses. Windows lets a test
+                // listen beside a program on 0.0.0.0, so look for an answer too.
+                let addr = at(port + 1);
+                listen_briefly(addr).ok()?;
+                let answers = StdTcpStream::connect_timeout(&addr, Duration::from_millis(100));
+                answers.is_err().then_some(ReadyAddr {
+                    addr,
+                    _claim: claim,
+                })
+            })
+            .expect("a free pair of ports")
+    }
+
     /// A gateway config for the fake with the given behaviour, in a fresh temp directory.
     /// Returns the config, the readiness address and the directory to remove.
-    fn fake_config(
-        behaviour: serde_json::Value,
-    ) -> (GatewayConfig, SocketAddr, std::path::PathBuf) {
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let ready = probe.local_addr().unwrap();
-        drop(probe);
+    fn fake_config(behaviour: serde_json::Value) -> (GatewayConfig, ReadyAddr, std::path::PathBuf) {
+        let ready = claim_ready_addr();
         let dir = std::env::temp_dir().join(format!(
             "workcell-gateway-ut-{}-{}",
             std::process::id(),
-            ready.port()
+            ready.addr.port()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut behaviour = behaviour;
-        behaviour["readiness"] = ready.to_string().into();
+        behaviour["readiness"] = ready.addr.to_string().into();
         // A stray fake from a failed test ends by itself.
         behaviour["max_lifetime_ms"] = 20_000.into();
         let file = dir.join("behaviour.json");
@@ -597,16 +620,28 @@ mod tests {
         let mut config = config(None);
         config.command = fake_gateway().to_string_lossy().into_owned();
         config.config = file.to_string_lossy().into_owned();
-        config.readiness = ready.to_string();
+        config.readiness = ready.addr.to_string();
         (config, ready, dir)
     }
 
+    /// Starts the gateway and returns once it answers 200 on its readiness endpoint. A gateway
+    /// that exits first, or is not ready within `limit`, is stopped and reported.
     fn start(config: &GatewayConfig, limit: Duration) -> Result<Gateway, GatewayError> {
-        tokio::runtime::Builder::new_current_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .unwrap()
-            .block_on(Gateway::start(config, limit))
+            .unwrap();
+        let gateway = {
+            let _no_listener = locked(&SPAWN_OR_LISTEN);
+            Gateway::spawn(config)?
+        };
+        match runtime.block_on(gateway.wait_ready(limit)) {
+            Ok(()) => Ok(gateway),
+            Err(error) => {
+                gateway.stop();
+                Err(error)
+            }
+        }
     }
 
     #[test]
@@ -618,7 +653,7 @@ mod tests {
         assert!(began.elapsed() >= Duration::from_secs(2));
         assert!(error.to_string().contains("not ready within 2 seconds"));
         // The fake held the readiness port; it can be bound again only once the child is gone.
-        std::net::TcpListener::bind(ready).expect("the gateway process is gone");
+        listen_briefly(ready.addr).expect("the gateway process is gone");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -627,11 +662,12 @@ mod tests {
         let (config, ready, dir) =
             fake_config(serde_json::json!({"ready_after_ms": 600_000, "exit_after_ms": 200}));
         let error = start(&config, Duration::from_secs(20)).err().unwrap();
+        // Status 3 is the scripted exit. A fake that could not bind its port exits with another.
         assert!(
-            matches!(error, GatewayError::ExitedDuringStart(_)),
+            matches!(&error, GatewayError::ExitedDuringStart(status) if status.ends_with(": 3")),
             "{error}"
         );
-        std::net::TcpListener::bind(ready).expect("the gateway process is gone");
+        listen_briefly(ready.addr).expect("the gateway process is gone");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -726,7 +762,7 @@ mod tests {
         let (config, ready, dir) = fake_config(serde_json::json!({"ready_after_ms": 0}));
         let gateway = start(&config, Duration::from_secs(20)).unwrap();
         drop(gateway);
-        std::net::TcpListener::bind(ready).expect("the dropped gateway process is gone");
+        listen_briefly(ready.addr).expect("the dropped gateway process is gone");
         // After a normal stop the child is reaped: dropping afterwards signals nothing.
         let gateway = start(&config, Duration::from_secs(20)).unwrap();
         let shared = Arc::clone(&gateway.shared);
