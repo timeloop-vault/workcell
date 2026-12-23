@@ -7,10 +7,10 @@ version: 1
 harness: opencode
 harnesses:
   opencode:
-    # Workcell supports only opencode 2.x. The pod image (Dockerfile.pod) installs 2.x here.
+    # Workcell supports only opencode 2.x. The image (Dockerfile) installs 2.x here.
     command: /usr/local/bin/opencode
     args: [acp]
-    # Names only; start.sh sets the values in the engine's environment.
+    # Names only; `workcell-live-checks start` sets the values in the engine's environment.
     env: [OPENCODE_DISABLE_AUTOUPDATE, OPENCODE_DISABLE_MODELS_FETCH]
 agents:
   coder:
@@ -23,7 +23,7 @@ agents:
       move: deny
       execute: deny
       fetch: deny
-# ADR-0022: owned by the control-plane uid (start.sh creates it), traversable by the harness uid.
+# ADR-0022: owned by the control-plane uid (`workcell-live-checks start` creates it), traversable by the harness uid.
 sessions_root: /var/lib/wce2e/sessions/runs
 harness_user: {uid: 1000, gid: 1000}
 # Where command steps run (ADR-0034). serve creates it; no command_allowed_domains, so they have

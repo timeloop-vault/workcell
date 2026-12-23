@@ -2,11 +2,15 @@
 # token Secret and writable scratch volumes. The Secret `wce2e-model-token` (key `token`) is
 # created by run.sh; this file carries no value. run.sh writes its own image
 # (WORKCELL_E2E_IMAGE) and stage dir (WORKCELL_E2E_STAGE) over the defaults below when it applies
-# the file; the defaults keep the file valid YAML on its own.
+# the file, and the AppArmor profile name (WORKCELL_E2E_AA_NAME); the defaults keep the file valid
+# YAML on its own.
 apiVersion: v1
 kind: Pod
 metadata:
   name: wce2e
+  labels:
+    # run.sh deletes only a pod that carries this.
+    workcell-e2e.managed-by: run.sh
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
@@ -16,7 +20,7 @@ spec:
       hostnames: ["model-proxy.workcell.internal"]
   securityContext:
     # ADR-0022: the container starts as root in the pod's user namespace (hostUsers: false makes it
-    # an unprivileged uid on the node) and in-pod/start.sh drops to three uids: agentgateway 1001,
+    # an unprivileged uid on the node) and `workcell-live-checks start` drops to three uids: agentgateway 1001,
     # `workcell serve` 1002, harnesses 1000. No long-running process stays root.
     runAsUser: 0
     runAsGroup: 0

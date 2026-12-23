@@ -14,7 +14,7 @@ agents:
       move: deny
       execute: deny
       fetch: deny
-# ADR-0022: owned by the control-plane uid (start.sh creates it), traversable by the harness uid.
+# ADR-0022: owned by the control-plane uid (`workcell-live-checks start` creates it), traversable by the harness uid.
 sessions_root: /var/lib/wce2e/sessions/runs
 harness_user: {uid: 1000, gid: 1000}
 # Where command steps run (ADR-0034). serve creates it; no command_allowed_domains, so they have
@@ -36,7 +36,7 @@ model_proxy:
     secret: wce2e-model-token
     auth: subscription
     # `workcell serve` starts and supervises agentgateway (it makes the SESSION_KEY itself). The
-    # binary is the copy start.sh makes under the state dir; the config is the generated file in
+    # binary is the copy `workcell-live-checks start` makes under the state dir; the config is the generated file in
     # the read-only stage, owned by 1001 (ADR-0022), which only the gateway uid can read.
     launch:
       command: /var/lib/wce2e/state/bin/agentgateway
