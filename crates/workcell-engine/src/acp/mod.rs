@@ -7,6 +7,7 @@ mod approver;
 mod env_rules;
 mod error;
 mod executor;
+mod guard;
 mod harness;
 pub(crate) mod process;
 pub(crate) mod session;
@@ -26,8 +27,9 @@ pub use harness::{
     LaunchSpec, OPENCODE_CONFIG_ENV, Opencode, SessionFile,
 };
 pub use session::{
-    NameKind, SESSION_BASE_ENV, SRT_SETTINGS_FILE, SessionDir, SessionError, harness_user_command,
-    owned_env, remove_run, session_env, srt_settings_json, wrap_command,
+    AGENT_CWD_WRAPPER, NameKind, SESSION_BASE_ENV, SRT_SETTINGS_FILE, SessionDir, SessionError,
+    agent_launch, agent_srt_settings_json, owned_env, remove_run, session_env, srt_settings_json,
+    wrap_command,
 };
 pub use turn::{
     Answer, Attach, Capabilities, DeniedRequest, ResumePlan, Selection, ToolTracker, TurnOutcome,

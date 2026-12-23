@@ -1,6 +1,6 @@
 #!/bin/bash
 # Live end-to-end bed, container mode: ONE plain `docker run` container (`wce2e-container`) on a
-# Docker host instead of the k3s pod of run.sh. Same eight checks, same image, config and
+# Docker host instead of the k3s pod of run.sh. Same ten checks, same image, config and
 # workflows. Run it ON the Docker host, as root, from a copy of the repo (not from a Windows
 # checkout).
 #
@@ -13,11 +13,11 @@
 #          isolation-probe` in short-lived containers of the same image under the same strict
 #          flags, followed by the kernel audit lines since each run. Needs `up` to have built the
 #          image and loaded the profile.
-#   check  eight live checks in the running container (`workcell-live-checks run`). Refused unless
+#   check  ten live checks in the running container (`workcell-live-checks run`). Refused unless
 #          the last `up` finished, with the same image. Output is also
 #          saved under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL, or the run was refused
-#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7 or 8 is NOT RUN
+#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7, 8, 9 or 10 is NOT RUN
 #            0  otherwise (check 5 is always NOT RUN here and does not change the code)
 #   down   stop the processes, remove the container, the token copy and the stage dir, unload the
 #          AppArmor profile if the bed loaded it and pod mode does not use it. A failing step
@@ -99,7 +99,8 @@ guard_paths() {
 # The strict flag set (ADR-0012 as amended by ADR-0022, on plain Docker). $1 = unconfined|masked
 # for systempaths.
 # ADR-0022: the container starts as uid 0 holding only SETUID and SETGID, and `workcell-live-checks
-# start` drops to three uids (gateway 1001, serve 1002, harness 1000). RECORDED, ACCEPTED RISK of
+# start` drops to three uids (gateway 1001, serve 1002, harness 1000), and 1003 for the bed's git
+# forge. RECORDED, ACCEPTED RISK of
 # this mode: a plain Docker container has no user namespace here, so that uid 0 is real host root
 # (with just those two capabilities) until the program drops. The pod avoids this with
 # `hostUsers: false`; a user namespace for the container run is deferred (ADR-0022 Consequences).
@@ -109,6 +110,8 @@ strict_flags() {
     --security-opt no-new-privileges
     --security-opt "apparmor=$AA_NAME" --security-opt "seccomp=$SECCOMP_FILE"
     --add-host model-proxy.workcell.internal:127.0.0.1
+    --add-host git-route.workcell.internal:127.0.0.1
+    --add-host forge.workcell.internal:127.0.0.1
     --label "$LABEL_KEY=$LABEL_VAL")
   [ "${1:-$SYSTEMPATHS}" = unconfined ] && STRICT+=(--security-opt systempaths=unconfined)
   return 0
@@ -159,6 +162,7 @@ preflight() {
 }
 
 # Write the token copy: $SECDIR (0700, root) / wce2e (0755) / token (1001:1001, 0400), the dir that
+# also holds the fake forge credential `forge-basic` (same owner and mode) and
 # is bind-mounted read-only at /run/secrets/wce2e. Only the gateway uid (1001) can read it; root in
 # the container has no DAC_OVERRIDE, 1000 and 1002 are other. The token only moves as a stream.
 make_token() {
@@ -180,6 +184,10 @@ make_token() {
   fi
   chown 1001:1001 "$dest"
   chmod 0400 "$dest"
+  local forge=$SECDIR/wce2e/forge-basic
+  ( umask 077; printf '%s' "$FORGE_BASIC" > "$forge" ) || die "could not write the forge credential file"
+  chown 1001:1001 "$forge"
+  chmod 0400 "$forge"
   printf '%s\n' "$state" > "$WORK/token-state"
   echo "token state: $state"
 }

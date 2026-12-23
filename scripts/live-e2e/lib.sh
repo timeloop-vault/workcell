@@ -15,6 +15,10 @@
 LABEL_KEY=workcell-e2e.managed-by
 # shellcheck disable=SC2034 # read by cmd_up in container.sh and run.sh
 PLACEHOLDER=workcell-placeholder-not-a-secret
+# The credential file of the git route: base64 of the fake x-access-token:sk-test-not-a-real-key
+# that the bed's own forge takes (ADR-0026 wants it pre-encoded). Not a secret.
+# shellcheck disable=SC2034 # read by container.sh and run.sh
+FORGE_BASIC=eC1hY2Nlc3MtdG9rZW46c2stdGVzdC1ub3QtYS1yZWFsLWtleQ==
 AA_FILE=$REPO/spikes/sandbox-in-pod/apparmor/workcell-srt
 # shellcheck disable=SC2034 # read by run.sh, which installs the seccomp profile
 SECCOMP_FILE=$REPO/spikes/sandbox-in-pod/seccomp/spike-bwrap.json
@@ -479,7 +483,7 @@ wait_egress() {
     || die "the egress wait failed"
 }
 
-# Runs the eight checks. The output, already redacted by the program, is also saved under results/,
+# Runs the ten checks. The output, already redacted by the program, is also saved under results/,
 # and the program's exit code is the return code.
 run_checks() { # token-state
   mkdir -p "$WORK/results"

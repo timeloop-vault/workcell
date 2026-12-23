@@ -2,7 +2,8 @@
 //!
 //! [`load`] reads a `workcell.yaml` strictly (unknown fields and repeated keys are errors).
 //!
-//! Agents are harness-neutral: an agent holds only its permission ceiling. Everything tied to a
+//! Agents are harness-neutral: an agent holds only its permission ceiling and, optionally, its git
+//! identity. Everything tied to a
 //! harness (command, arguments, passed-through environment names) sits in the `harnesses`
 //! section, one entry per harness side by side. The top-level `harness` selects the one in use;
 //! [`generate`] uses it and [`generate_for`] takes another (the command-line override). Every
@@ -12,8 +13,8 @@
 //! [`workcell_engine::EngineConfig`]) and the permissions file of the selected harness only,
 //! plus the agentgateway config when `model_proxy.gateway` is set. [`write_tree`] puts that tree
 //! on disk. Secret values are never read; only the agentgateway config and the srt `deny_read`
-//! list carry a secret's reference (file path or variable name), and only for the gateway key
-//! or the subscription token.
+//! list carry a secret's reference (file path or variable name), and only for the gateway key,
+//! the subscription token or the forge credential.
 //!
 //! See docs/adr/0004-generic-config-and-generator.md for the generic config and generator,
 //! docs/adr/0013-harness-permission-policy.md for the permission ceiling and the ask-everything
@@ -21,19 +22,24 @@
 //! output tree.
 
 mod error;
+mod forge;
 mod gateway;
 mod generate;
 mod model;
 mod validate;
 
-pub use error::{ConfigError, GatewayError, GenerateError, ModelProxyUrlError, WriteError};
+pub use error::{
+    ConfigError, ForgeError, GatewayError, GenerateError, GitIdentityError, ModelProxyUrlError,
+    WriteError,
+};
 pub use generate::{
     AGENTGATEWAY_CONFIG_PATH, CLAUDE_ASK_ALL_JSON, CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH,
-    GeneratedFile, OPENCODE_ASK_ALL_JSON, OPENCODE_CONFIG_PATH, generate, generate_for, write_tree,
+    GIT_ROUTE_HOST, GeneratedFile, OPENCODE_ASK_ALL_JSON, OPENCODE_CONFIG_PATH, generate,
+    generate_for, write_tree,
 };
 pub use model::{
-    Agent, Gateway, GatewayAuth, GatewayEgress, GatewayProvider, HarnessKey, HarnessSettings,
-    ModelProxy, SandboxKind, SandboxSettings, SecretSource, WorkcellConfig, harness_name,
-    parse_harness,
+    Agent, Forge, ForgeGit, Gateway, GatewayAuth, GatewayEgress, GatewayProvider, GitIdentity,
+    HarnessKey, HarnessSettings, ModelProxy, SandboxKind, SandboxSettings, SecretSource,
+    WorkcellConfig, harness_name, parse_harness,
 };
 pub use validate::{CONFIG_VERSION, load};

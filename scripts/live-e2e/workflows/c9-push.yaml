@@ -1,0 +1,21 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c9-push
+  version: 0.1.0
+do:
+  - s:
+      run:
+        shell:
+          # Item D. $1 is a fresh directory, $2 the new branch (the run id).
+          command: |
+            git clone -q http://git-route.workcell.internal:4101/acme/allowed.git "$1" &&
+            cd "$1" &&
+            git checkout -q -b "$2" &&
+            echo "$2" > "$2.txt" &&
+            git add -A &&
+            git -c user.name=cell -c user.email=cell@example.com commit -q -m c9 &&
+            git push -q origin "$2" &&
+            echo "commit=$(git rev-parse HEAD)"
+          arguments: ['${ $workflow.input.dir }', '${ $workflow.input.branch }']
+      metadata: { profile: forge-git }

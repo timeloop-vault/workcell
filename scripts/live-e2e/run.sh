@@ -7,11 +7,11 @@
 #   up     preflight, load the AppArmor profile, install the seccomp profile, build the image and
 #          import it into k3s, run `workcell generate`, Secret, stage /stage, pod, start the two
 #          processes (`workcell-live-checks start`), wait for egress
-#   check  eight live checks in the running pod (`workcell-live-checks run`). Refused unless the last
+#   check  ten live checks in the running pod (`workcell-live-checks run`). Refused unless the last
 #          `up` finished, in the same mode and with the same image. Output is also saved
 #          under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL, or the run was refused
-#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7 or 8 is NOT RUN (in opencode mode also 5)
+#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7, 8, 9 or 10 is NOT RUN (in opencode mode also 5)
 #            0  otherwise (outside opencode mode NOT RUN of check 5 does not change the code)
 #   down   stop the processes, delete the pod and the Secret, remove the stage dir, unload the
 #          AppArmor profile if the bed loaded it and container mode does not use it. A failing step
@@ -49,7 +49,7 @@
 #                             load. It is then not unloaded by `down` [0]
 #   WCE2E_C7_G_WORKFLOW       workflow check 7 stops serve under [slow]
 #
-# opencode mode: WORKCELL_E2E_MODE=opencode runs the same eight checks with opencode 2.x as the
+# opencode mode: WORKCELL_E2E_MODE=opencode runs the same ten checks with opencode 2.x as the
 # harness and the gateway provider `openai-compatible`, against a real OpenAI-compatible model
 # server. Extra settings, all required in that mode:
 #   WORKCELL_E2E_MODE      claude (default) or opencode
@@ -339,7 +339,8 @@ make_secret() {
   if [ -e "$TOKEN_FILE" ]; then
     check_secret_file
     # Only a stream: file -> tr (drops CR and LF) -> kubectl stdin. No variable, no file.
-    token_bytes | kube create secret generic "$SECRET" --from-file=token=/dev/stdin >/dev/null \
+    token_bytes | kube create secret generic "$SECRET" --from-file=token=/dev/stdin \
+      --from-literal=forge-basic="$FORGE_BASIC" >/dev/null \
       || die "could not create the Secret from the token file"
     state=real
     echo "created from the token file (value not shown)"
@@ -348,7 +349,8 @@ make_secret() {
     echo "WARNING: no token file at $TOKEN_FILE; using a placeholder value." >&2
     echo "WARNING: token-dependent checks will be reported as \"not run\"." >&2
     printf '%s' "$PLACEHOLDER" \
-      | kube create secret generic "$SECRET" --from-file=token=/dev/stdin >/dev/null \
+      | kube create secret generic "$SECRET" --from-file=token=/dev/stdin \
+        --from-literal=forge-basic="$FORGE_BASIC" >/dev/null \
       || die "could not create the placeholder Secret"
     state=placeholder
   fi

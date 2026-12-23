@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "sessions_root": "/var/lib/workcell/sessions",
+  "sandbox": {
+    "kind": "srt",
+    "command": "srt",
+    "weaker_nested": false,
+    "allowed_domains": [
+      "registry.example.com"
+    ],
+    "deny_read": [
+      "/run/secrets/other",
+      "/run/secrets/example-model-key",
+      "/run/secrets/example-forge-basic"
+    ]
+  },
+  "gateway": {
+    "command": "/usr/local/bin/agentgateway",
+    "config": "/etc/workcell/agentgateway/config.yaml",
+    "user": {
+      "uid": 1001,
+      "gid": 1001
+    },
+    "proxy_host": "model-proxy.workcell.internal",
+    "proxy_port": 4000,
+    "readiness": "127.0.0.1:15021"
+  },
+  "git_route": {
+    "host": "git-route.workcell.internal",
+    "port": 4101
+  },
+  "agents": {
+    "coder": {
+      "harness": "opencode",
+      "command": "opencode",
+      "args": [
+        "acp"
+      ],
+      "env_passthrough": [],
+      "env_fixed": {
+        "GIT_AUTHOR_EMAIL": "agent@example.com",
+        "GIT_AUTHOR_NAME": "Workcell Agent",
+        "GIT_COMMITTER_EMAIL": "agent@example.com",
+        "GIT_COMMITTER_NAME": "Workcell Agent",
+        "OPENCODE_CONFIG_CONTENT": "{\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"ask\"}]}"
+      },
+      "permissions": {
+        "read": "allow",
+        "edit": "ask"
+      }
+    }
+  }
+}

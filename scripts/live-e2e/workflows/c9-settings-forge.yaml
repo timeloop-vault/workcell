@@ -1,0 +1,17 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c9-settings-forge
+  version: 0.1.0
+do:
+  - s:
+      run:
+        shell:
+          # Item E. The step holds itself while the check reads its srt settings file: it writes its
+          # TMPDIR to $1 and waits until the check makes $2.
+          command: |
+            echo "git-allow-protocol=$GIT_ALLOW_PROTOCOL"
+            printf '%s' "$TMPDIR" > "$1.part" && mv "$1.part" "$1" || exit 1
+            while [ ! -e "$2" ]; do sleep 0.1; done
+          arguments: ['${ $workflow.input.ready }', '${ $workflow.input.release }']
+      metadata: { profile: forge-git }

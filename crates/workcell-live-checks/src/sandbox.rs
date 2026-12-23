@@ -1,17 +1,28 @@
 //! The srt sandbox of a check, built with the engine's own code: the settings file, the launch
 //! command and the choice of which settings file to use.
 //!
+//! The settings are those of an agent step with no git repository in reach, so with an empty
+//! `denyWrite`: the bed's `/work` holds none when check 4 runs. A real file that denies writes
+//! differs, and the comparison says so. The git guard is not run here, because it creates files.
+//!
 //! `engine.json` does not list serve's API token file in `deny_read`: `workcell serve` adds it at
 //! start-up. [`SandboxRun::hide_token_file`] adds it with the same engine function.
+//!
+//! srt starts in `<session>/start`, which only the harness user and serve can enter. A check runs
+//! as a root without `CAP_DAC_OVERRIDE`, and [`Command::current_dir`] takes effect in that root
+//! process, before `setpriv` changes the user. So [`SandboxRun::command`] spawns in `/`, and a
+//! shell that is the harness user already enters `start` and becomes srt:
+//! `setpriv ... -- /bin/sh -c <`[`AGENT_CWD_WRAPPER`]`> sh <start> srt ...`. What srt is given is
+//! what [`agent_launch`] returns; the shell adds only `PWD` and `OLDPWD` to its environment.
 
 use std::ffi::OsString;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use workcell_engine::acp::{
-    LaunchSpec, PLACEHOLDER_CREDENTIAL, SessionDir, SessionError, harness_user_command,
-    srt_settings_json, wrap_command,
+    AGENT_CWD_WRAPPER, LaunchSpec, PLACEHOLDER_CREDENTIAL, SessionDir, SessionError, agent_launch,
+    agent_srt_settings_json,
 };
 use workcell_engine::{EngineConfig, EngineConfigError, HarnessUser, SandboxConfig};
 
@@ -52,6 +63,12 @@ pub enum SandboxError {
     TokenPathNotUtf8,
     #[error(transparent)]
     Session(#[from] SessionError),
+    #[error("the start directory is not UTF-8")]
+    StartNotUtf8,
+    #[error("the engine's launch command has no `--` after the change of user")]
+    NoUserSwitch,
+    #[error("the settings file cannot be written: {0}")]
+    SettingsWrite(io::Error),
 }
 
 /// Reads and validates `engine.json`.
@@ -77,6 +94,8 @@ pub struct SandboxRun {
     sandbox: SandboxConfig,
     user: HarnessUser,
     cwd: PathBuf,
+    /// Where the engine starts srt: `<session>/start` on Unix, else nowhere but `cwd`.
+    start: Option<PathBuf>,
 }
 
 impl SandboxRun {
@@ -101,8 +120,10 @@ impl SandboxRun {
             return Err(SandboxError::NoSrt);
         }
         let root = sessions_root.unwrap_or(&environment.sessions_root);
+        let dir = SessionDir::locate(root, run_id, agent)?;
         Ok(Self {
-            dir: SessionDir::locate(root, run_id, agent)?,
+            start: cfg!(unix).then(|| dir.start_dir()),
+            dir,
             sandbox: environment.sandbox,
             user: environment
                 .harness_user
@@ -138,7 +159,15 @@ impl SandboxRun {
     ///
     /// When the engine's code cannot make them.
     pub fn recreate_dirs(&self) -> Result<(), SandboxError> {
-        Ok(self.dir.prepare_as(&[], Some(self.user))?)
+        self.prepare(Some(self.user))
+    }
+
+    fn prepare(&self, share_with: Option<HarnessUser>) -> Result<(), SandboxError> {
+        self.dir.prepare_as(&[], share_with)?;
+        if self.start.is_some() {
+            self.dir.prepare_start_dir(share_with)?;
+        }
+        Ok(())
     }
 
     /// The settings the engine would write for this run.
@@ -147,21 +176,21 @@ impl SandboxRun {
     ///
     /// When a path is not UTF-8.
     pub fn settings_json(&self) -> Result<String, SandboxError> {
-        let SandboxConfig::Srt {
-            weaker_nested,
-            allowed_domains,
-            deny_read,
-            ..
-        } = &self.sandbox
-        else {
-            return Err(SandboxError::NoSrt);
-        };
-        Ok(srt_settings_json(
-            *weaker_nested,
-            allowed_domains,
-            deny_read,
+        self.settings_json_denying(&[])
+    }
+
+    /// The settings the engine would write for this run when its git guard names `deny_write`.
+    ///
+    /// # Errors
+    ///
+    /// When a path is not UTF-8.
+    pub fn settings_json_denying(&self, deny_write: &[PathBuf]) -> Result<String, SandboxError> {
+        Ok(agent_srt_settings_json(
+            &self.sandbox,
             &self.cwd,
             &self.dir,
+            self.start.as_deref(),
+            deny_write,
         )?)
     }
 
@@ -170,18 +199,20 @@ impl SandboxRun {
     ///
     /// # Errors
     ///
-    /// When the engine's code cannot make them.
+    /// When the engine's code cannot make them, or the file cannot be written.
     pub fn write(&self, share_with: Option<HarnessUser>) -> Result<(), SandboxError> {
-        self.dir.prepare_as(&[], share_with)?;
-        self.dir
-            .write_srt_settings_as(&self.sandbox, &self.cwd, share_with)?;
-        Ok(())
+        self.prepare(share_with)?;
+        let text = self.settings_json()?;
+        write_settings_file(&self.dir.srt_settings, &text, share_with)
+            .map_err(SandboxError::SettingsWrite)
     }
 
     /// `program args...` inside srt with the `settings` file, under the harness user, as the engine
-    /// wraps a harness. The environment is cleared but for what the bed scripts set: `PATH`, the
-    /// session `HOME` and `TMPDIR`, and the placeholders a Claude Code harness gets. A caller adds
-    /// its own with [`Command::env`].
+    /// wraps and starts a harness: on Unix srt starts in `<session>/start`, which must exist, and
+    /// the program in the working directory. The process itself is spawned in `/` and enters
+    /// `start` as the harness user (see the module comment). The environment is cleared but for
+    /// what the bed scripts set: `PATH`, the session `HOME` and `TMPDIR`, and the placeholders a
+    /// Claude Code harness gets. A caller adds its own with [`Command::env`].
     ///
     /// # Errors
     ///
@@ -193,11 +224,44 @@ impl SandboxRun {
         args: &[&str],
         path_variable: OsString,
     ) -> Result<Command, SandboxError> {
-        let (command, args) = self.argv(settings, program, args)?;
+        let wrapped = self.argv(settings, program, args)?;
+        // Elsewhere there is no start directory, and the program's directory is the only one.
+        let spawn_in = if self.start.is_some() {
+            Path::new("/")
+        } else {
+            &self.cwd
+        };
+        Ok(self.started(wrapped, spawn_in, path_variable))
+    }
+
+    /// [`SandboxRun::command`] for a caller that is the harness user already, so without the
+    /// change of user, and spawned in `start` itself.
+    ///
+    /// # Errors
+    ///
+    /// When the config does not use srt.
+    pub fn command_as_caller(
+        &self,
+        settings: &Path,
+        program: &str,
+        args: &[&str],
+        path_variable: OsString,
+    ) -> Result<Command, SandboxError> {
+        let wrapped = self.argv_as(None, settings, program, args)?;
+        let spawn_in = self.start.as_deref().unwrap_or(&self.cwd);
+        Ok(self.started(wrapped, spawn_in, path_variable))
+    }
+
+    fn started(
+        &self,
+        (command, args): (String, Vec<String>),
+        spawn_in: &Path,
+        path_variable: OsString,
+    ) -> Command {
         let mut command = Command::new(command);
         command
             .args(args)
-            .current_dir(&self.cwd)
+            .current_dir(spawn_in)
             .env_clear()
             .env("PATH", path_variable)
             .env("HOME", &self.dir.home)
@@ -205,11 +269,33 @@ impl SandboxRun {
             .env("ANTHROPIC_BASE_URL", BASE_URL)
             .env("CLAUDE_CODE_OAUTH_TOKEN", PLACEHOLDER_CREDENTIAL)
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-        Ok(command)
+        command
     }
 
     fn argv(
         &self,
+        settings: &Path,
+        program: &str,
+        args: &[&str],
+    ) -> Result<(String, Vec<String>), SandboxError> {
+        let (command, mut line) = self.argv_as(Some(self.user), settings, program, args)?;
+        if let Some(start) = &self.start {
+            let start = start.to_str().ok_or(SandboxError::StartNotUtf8)?;
+            // Behind the first `--`, which ends `setpriv`'s own options.
+            let at = line
+                .iter()
+                .position(|word| word == "--")
+                .ok_or(SandboxError::NoUserSwitch)?
+                + 1;
+            let enter = ["/bin/sh", "-c", AGENT_CWD_WRAPPER, "sh", start];
+            line.splice(at..at, enter.map(str::to_owned));
+        }
+        Ok((command, line))
+    }
+
+    fn argv_as(
+        &self,
+        user: Option<HarnessUser>,
         settings: &Path,
         program: &str,
         args: &[&str],
@@ -223,9 +309,36 @@ impl SandboxRun {
             srt_settings: settings.to_owned(),
             ..self.dir.clone()
         };
-        let (command, args) = wrap_command(&self.sandbox, &spec, &dir);
-        Ok(harness_user_command(self.user, &command, &args))
+        Ok(agent_launch(
+            &self.sandbox,
+            &spec,
+            &dir,
+            &self.cwd,
+            self.start.as_deref(),
+            user,
+        )?)
     }
+}
+
+/// A new file in place of what is there, as the engine writes its own: with `share_with` it gets
+/// the harness group and mode 0640.
+fn write_settings_file(path: &Path, text: &str, share_with: Option<HarnessUser>) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = std::fs::File::create_new(path)?;
+    file.write_all(text.as_bytes())?;
+    #[cfg(unix)]
+    if let Some(user) = share_with {
+        use std::os::unix::fs::{PermissionsExt as _, fchown};
+        fchown(&file, None, Some(user.gid))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o640))?;
+    }
+    // Elsewhere the engine's code has already refused a harness user.
+    #[cfg(not(unix))]
+    let _ = share_with;
+    Ok(())
 }
 
 /// Which settings file a check launches srt with.
@@ -290,7 +403,8 @@ mod tests {
             "version": workcell_engine::ENGINE_CONFIG_VERSION,
             "sessions_root": if cfg!(windows) { "C:\\sessions" } else { "/sessions" },
             "sandbox": {"kind": "srt", "command": "srt", "weaker_nested": true,
-                "allowed_domains": ["example.com"], "deny_read": ["/run/secrets"]},
+                "allowed_domains": ["example.com"], "deny_read": ["/run/secrets"],
+                "model_loopback_port": 4000},
             "harness_user": {"uid": 1000, "gid": 1000},
             "agents": {"coder": {"harness": "claude-code", "command": "claude-agent-acp",
                 "args": [], "env_passthrough": [], "env_fixed": {}, "permissions": {}}},
@@ -316,7 +430,8 @@ mod tests {
         run.hide_token_file(&token).unwrap();
         run.hide_token_file(&token).unwrap();
 
-        // The engine's side: its config with serve's two entries, its own writer.
+        // The engine's side: its config with serve's two entries, its own function for an agent
+        // step, which the engine's own tests compare with the file its executor writes.
         let mut sandbox = config(&temp.0).environment().sandbox;
         let SandboxConfig::Srt { deny_read, .. } = &mut sandbox else {
             panic!("srt");
@@ -330,17 +445,57 @@ mod tests {
                 deny_read.push(entry);
             }
         }
+        let denied = deny_read.clone();
         let dir = SessionDir::locate(&temp.0, "r1", "coder").unwrap();
-        dir.prepare(&[]).unwrap();
-        dir.write_srt_settings(&sandbox, Path::new("work")).unwrap();
-        let written = std::fs::read_to_string(&dir.srt_settings).unwrap();
+        let start = cfg!(unix).then(|| dir.root.join("start"));
+        let written =
+            agent_srt_settings_json(&sandbox, Path::new("work"), &dir, start.as_deref(), &[])
+                .unwrap();
 
         assert_eq!(run.settings_json().unwrap(), written);
+        let value: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(
+            value["network"]["allowedDomains"],
+            serde_json::json!(["example.com", "127.0.0.1:4000"])
+        );
+        assert_eq!(value["filesystem"]["denyRead"], serde_json::json!(denied));
+        let mut writable = vec![Path::new("work"), &dir.home, &dir.tmp];
+        writable.extend(start.as_deref());
+        assert_eq!(
+            value["filesystem"]["allowWrite"],
+            serde_json::json!(writable)
+        );
+        assert_eq!(value["filesystem"]["denyWrite"], serde_json::json!([]));
         run.write(None).unwrap();
         assert_eq!(
             std::fs::read_to_string(&run.dir.srt_settings).unwrap(),
             written
         );
+        assert_eq!(
+            start.map(|start| start.is_dir()),
+            cfg!(unix).then_some(true)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_settings_file_has_the_group_and_mode_0640() {
+        use std::os::unix::fs::MetadataExt as _;
+        let temp = TempDir::new("shared");
+        // This process's own ids, so that no privilege is needed.
+        let own = std::fs::metadata(&temp.0).unwrap();
+        let user = HarnessUser {
+            uid: own.uid(),
+            gid: own.gid(),
+        };
+        let run = run(&temp);
+        // The second time replaces the file.
+        for _ in 0..2 {
+            run.write(Some(user)).unwrap();
+            let written = std::fs::metadata(&run.dir.srt_settings).unwrap();
+            assert_eq!(written.mode() & 0o7777, 0o640);
+            assert_eq!(written.gid(), user.gid);
+        }
     }
 
     #[test]
@@ -352,7 +507,13 @@ mod tests {
             .unwrap();
         assert_eq!(command, "setpriv");
         let tmpdir = format!("TMPDIR={}", run.dir.tmp.to_string_lossy());
-        let expected = [
+        // Unix only: the engine starts srt elsewhere, so a shell enters the working directory.
+        let wrapper: &[&str] = if cfg!(unix) {
+            &["/bin/sh", "-c", AGENT_CWD_WRAPPER, "sh", "work"]
+        } else {
+            &[]
+        };
+        let mut expected = vec![
             "--reuid",
             "1000",
             "--regid",
@@ -361,16 +522,83 @@ mod tests {
             "--inh-caps=-all",
             "--ambient-caps=-all",
             "--",
-            "srt",
-            "--settings",
-            "captured.json",
-            "--",
-            "env",
-            &tmpdir,
-            "bash",
-            "probe.sh",
         ];
+        // Unix only: the harness user enters the start directory before it becomes srt.
+        let start = run.dir.root.join("start");
+        let start_text = start.to_string_lossy();
+        if cfg!(unix) {
+            expected.extend(["/bin/sh", "-c", AGENT_CWD_WRAPPER, "sh", &start_text]);
+        }
+        expected.extend(["srt", "--settings", "captured.json", "--", "env", &tmpdir]);
+        expected.extend(wrapper);
+        expected.extend(["bash", "probe.sh"]);
         assert_eq!(args, expected);
+
+        let started = run
+            .command(Path::new("captured.json"), "bash", &[], OsString::new())
+            .unwrap();
+        // Root cannot enter the start directory, so it does not spawn there.
+        let spawned_in = if cfg!(unix) { "/" } else { "work" };
+        assert_eq!(started.get_current_dir(), Some(Path::new(spawned_in)));
+    }
+
+    #[test]
+    fn settings_that_deny_writes_are_the_engines_own() {
+        let temp = TempDir::new("denying");
+        let run = run(&temp);
+        let deny = [temp.0.join(".git/config"), temp.0.join(".git/hooks")];
+        let sandbox = config(&temp.0).environment().sandbox;
+        let start = cfg!(unix).then(|| run.dir.start_dir());
+        let engine = agent_srt_settings_json(
+            &sandbox,
+            Path::new("work"),
+            &run.dir,
+            start.as_deref(),
+            &deny,
+        )
+        .unwrap();
+        let built = run.settings_json_denying(&deny).unwrap();
+        assert_eq!(built, engine);
+        let value: serde_json::Value = serde_json::from_str(&built).unwrap();
+        assert_eq!(value["filesystem"]["denyWrite"], serde_json::json!(deny));
+        assert_ne!(built, run.settings_json().unwrap());
+    }
+
+    #[test]
+    fn a_caller_that_is_the_harness_user_changes_no_user() {
+        let temp = TempDir::new("as-caller");
+        let run = run(&temp);
+        let file = Path::new("captured.json");
+        let started = run
+            .command_as_caller(file, "bash", &["probe.sh"], OsString::from("p"))
+            .unwrap();
+        assert_eq!(started.get_program(), "srt");
+        let args: Vec<_> = started.get_args().collect();
+        let (_, as_user) = run.argv(file, "bash", &["probe.sh"]).unwrap();
+        // The same line, without `setpriv`, its options and the `srt` that is the program here.
+        let after = as_user.iter().position(|a| a == "srt").unwrap() + 1;
+        assert_eq!(
+            args,
+            as_user[after..]
+                .iter()
+                .map(std::ffi::OsStr::new)
+                .collect::<Vec<_>>()
+        );
+        let spawned = run
+            .command(file, "bash", &["probe.sh"], OsString::from("p"))
+            .unwrap();
+        // A caller that is the harness user is spawned in the start directory itself.
+        let start = run.dir.start_dir();
+        let entered = if cfg!(unix) {
+            start.as_path()
+        } else {
+            Path::new("work")
+        };
+        assert_eq!(started.get_current_dir(), Some(entered));
+        assert_eq!(
+            started.get_envs().collect::<Vec<_>>(),
+            spawned.get_envs().collect::<Vec<_>>()
+        );
     }
 
     #[test]

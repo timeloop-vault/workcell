@@ -1949,9 +1949,11 @@ dependencies = [
 name = "workcell-live-checks"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "rustix",
  "serde_json",
  "thiserror",
+ "tokio",
  "workcell-engine",
 ]
 

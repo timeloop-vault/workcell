@@ -4,6 +4,8 @@
 //! itself: it is under the guard of its check already, and `run` redacts its lines. Neither
 //! hands a secret to it, as starting serve needs none.
 //!
+//! The git forge (`forge.rs`) is up before serve is started.
+//!
 //! Readiness has no deadline: it ends when the gateway and serve answer, or when one is gone.
 
 use std::ffi::OsString;
@@ -11,7 +13,7 @@ use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use super::{drop_to, find_on_path, sys};
+use super::{drop_to, find_on_path, forge, sys};
 use crate::api::{Api, ApiError};
 use crate::checks::API_TOKEN_FILE;
 use crate::checks::c7::helper;
@@ -51,6 +53,7 @@ const PID_FILE: &str = "/var/lib/wce2e/state/workcell.pid";
 const LOG: &str = "/var/lib/wce2e/state/serve/workcell.log";
 const HEADER: &str = "/var/lib/wce2e/state/serve/api-auth.header";
 const SECRET: &str = "/run/secrets/wce2e/token";
+pub(crate) const FORGE_SECRET: &str = "/run/secrets/wce2e/forge-basic";
 const GATEWAY_CONFIG: &str = "/stage/gen/agentgateway/config.yaml";
 const ENGINE_CONFIG: &str = "/stage/gen/engine.json";
 const WORKFLOWS: &str = "/stage/workflows";
@@ -91,6 +94,7 @@ pub struct Facts {
     pub missing: Vec<String>,
     pub gateway_reads_config: bool,
     pub gateway_reads_token: bool,
+    pub gateway_reads_forge_secret: bool,
     pub opencode_executable: bool,
     /// Where `claude` is on the `PATH`.
     pub claude: Option<OsString>,
@@ -116,6 +120,8 @@ pub fn refusal(facts: &Facts, mode: Mode) -> Option<String> {
         format!("gateway uid cannot read {GATEWAY_CONFIG}")
     } else if !facts.gateway_reads_token {
         format!("gateway uid cannot read {SECRET}")
+    } else if !facts.gateway_reads_forge_secret {
+        format!("gateway uid cannot read {FORGE_SECRET}")
     } else if mode == Mode::Opencode && !facts.opencode_executable {
         format!("missing or not executable {OPENCODE}")
     } else if mode == Mode::Claude && facts.claude.is_none() {
@@ -315,6 +321,7 @@ fn gather(mode: Mode) -> Result<Facts, Failure> {
         missing: Vec::new(),
         gateway_reads_config: false,
         gateway_reads_token: false,
+        gateway_reads_forge_secret: false,
         opencode_executable: mode == Mode::Opencode && sys::is_executable(Path::new(OPENCODE)),
         claude: found("claude").map(Into::into),
     };
@@ -332,6 +339,7 @@ fn gather(mode: Mode) -> Result<Facts, Failure> {
         |test: &str, file: &str| status_of(&drop_to(GATEWAY, GATEWAY, ["test", test, file]));
     facts.gateway_reads_config = as_gateway("-f", GATEWAY_CONFIG)?;
     facts.gateway_reads_token = as_gateway("-r", SECRET)?;
+    facts.gateway_reads_forge_secret = as_gateway("-r", FORGE_SECRET)?;
     Ok(facts)
 }
 
@@ -484,6 +492,8 @@ fn start(mode: Mode, restart: bool) -> Result<(), Failure> {
     let exe = this_program()?;
     if !restart {
         prepare(&exe)?;
+        // Before serve: agentgateway reads the trust store, with the forge's CA, when it starts.
+        forge::start(&exe).map_err(early)?;
     }
     // A fresh API token on every start. The value is never an argument, a variable or output.
     let token: [OsString; 4] = [
@@ -607,6 +617,7 @@ mod tests {
             missing: Vec::new(),
             gateway_reads_config: true,
             gateway_reads_token: true,
+            gateway_reads_forge_secret: true,
             opencode_executable: true,
             claude: Some("/usr/bin/claude".into()),
         }

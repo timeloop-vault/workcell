@@ -53,6 +53,19 @@ pub fn send_with_connect_timeout(request: &Request, seconds: u32) -> Result<Resp
     transfer(&limited_config(request, seconds)?)
 }
 
+/// [`send_with_connect_timeout`] with the URL's path sent as written: curl does not resolve `..`
+/// or `%2e%2e` segments itself.
+///
+/// # Errors
+///
+/// As [`send`].
+pub fn send_path_as_is(request: &Request, seconds: u32) -> Result<Response, HttpError> {
+    transfer(&format!(
+        "{}path-as-is\n",
+        limited_config(request, seconds)?
+    ))
+}
+
 fn limited_config(request: &Request, seconds: u32) -> Result<String, HttpError> {
     Ok(format!(
         "{}connect-timeout = \"{seconds}\"\n",
@@ -165,6 +178,76 @@ mod tests {
             };
             assert!(config(&request).is_err(), "{header:?}");
         }
+    }
+
+    /// curl itself, against a listener made here: the request lines it receives.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_sent_as_is_keeps_its_dot_segments() {
+        use std::io::{BufRead as _, BufReader, ErrorKind};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// The request line of the one request `send` makes to a port of its own.
+        fn request_line(path: &str, send: Send) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            // Set once curl is gone, so the server never waits for a client that will not come.
+            let gone = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    let mut stream = loop {
+                        let last_look = gone.load(Ordering::SeqCst);
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e) if e.kind() == ErrorKind::WouldBlock && !last_look => {
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                            Err(e) => panic!("no request came: {e}"),
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                    let head: Vec<String> = lines
+                        .by_ref()
+                        .map(Result::unwrap)
+                        .take_while(|l| !l.is_empty())
+                        .collect();
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\
+                              Connection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                    head[0].clone()
+                });
+                let request = Request {
+                    method: "GET".into(),
+                    url: format!("http://127.0.0.1:{port}{path}"),
+                    no_proxy: true,
+                    ..Request::default()
+                };
+                // A connect limit that cannot fire against a bound port.
+                let answer = send(&request, 3600);
+                gone.store(true, Ordering::SeqCst);
+                assert_eq!(answer.unwrap().status, 404);
+                server.join().unwrap()
+            })
+        }
+
+        type Send = fn(&Request, u32) -> Result<Response, HttpError>;
+        for path in ["/a/../b?x=1", "/a/%2e%2e/b"] {
+            assert_eq!(
+                request_line(path, send_path_as_is),
+                format!("GET {path} HTTP/1.1")
+            );
+        }
+        // Without it curl resolves the segments itself.
+        assert_eq!(
+            request_line("/a/../b", send_with_connect_timeout),
+            "GET /b HTTP/1.1"
+        );
     }
 
     #[test]

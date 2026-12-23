@@ -6,6 +6,7 @@ use thiserror::Error;
 
 use super::session::SessionError;
 use crate::executor::{StepError, StepEventsError};
+use crate::git_guard::GitGuardError;
 use crate::policy::PolicyError;
 
 /// Why the ACP executor could not run or validate a step.
@@ -55,6 +56,30 @@ pub enum AcpError {
     /// holds names and paths, never environment values.
     #[error("cannot prepare the harness session: {0}")]
     Session(#[from] SessionError),
+
+    /// The `.git` guard of agent steps refused the step before the harness was started.
+    #[error("the .git protection of agent steps refused the step (ADR-0037, D4): {0}")]
+    GitGuard(#[source] GitGuardError),
+
+    /// The task running the `.git` guard panicked or was cancelled.
+    #[error("the git guard task failed (ADR-0037, D4): {0}")]
+    GitGuardTask(#[source] tokio::task::JoinError),
+
+    /// The harness runs as another user and no program is configured to run the guard as it.
+    #[error(
+        "the .git protection of agent steps (ADR-0037, D4) needs a helper program to run as the \
+         harness user, and none is configured"
+    )]
+    GitGuardHelperMissing,
+
+    /// The guard's helper process did not answer as agreed.
+    #[error("the git guard helper failed (ADR-0037, D4): {reason}; stderr: {stderr:?}")]
+    GitGuardHelper {
+        /// What went wrong, with the exit status when there is one.
+        reason: String,
+        /// The first bytes the helper wrote to stderr.
+        stderr: String,
+    },
 
     /// The step's working directory is a relative path. It would resolve differently inside srt.
     #[error("the working directory {} is not absolute", path.display())]

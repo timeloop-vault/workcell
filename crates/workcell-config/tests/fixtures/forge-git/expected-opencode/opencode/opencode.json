@@ -1,0 +1,9 @@
+{
+  "permissions": [
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "ask"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-//! The driver: runs the eight checks and judges what they print.
+//! The driver: runs the ten checks and judges what they print.
 
 use std::io::Write;
 
@@ -89,6 +89,9 @@ pub fn check_args(n: u8, settings: &CheckSettings) -> Vec<String> {
         flag("--run-id", id);
     }
     flag("--c7-g-workflow", &settings.c7_g_workflow);
+    if !settings.token_state.is_empty() {
+        flag("--token-state", &settings.token_state);
+    }
     args
 }
 
@@ -159,13 +162,14 @@ pub fn run(
         output.text("mode: opencode (upstream shown as <upstream>)");
     }
 
-    let mut statuses: Statuses = [None; 8];
+    let mut statuses: Statuses = [None; summary::CHECKS as usize];
     let mut check = CheckSettings {
         bed,
         mode,
         model: settings.model.clone(),
         run_id: None,
         c7_g_workflow: settings.c7_g_workflow.clone(),
+        token_state: settings.token_state.clone(),
     };
     // Set once a process group may still be running: nothing more is started then.
     let mut left_alive = false;
@@ -309,7 +313,7 @@ mod tests {
             assert!(!args.join(" ").contains("example"));
             assert_eq!(
                 args.contains(&"run-1".to_owned()),
-                [2, 3, 5, 6, 8, 7].contains(n)
+                [2, 3, 5, 6, 8, 9, 10, 7].contains(n)
             );
             assert_eq!(stdin.starts_with("upstream="), *n == 1);
             assert_eq!(stdin.starts_with("key-pattern="), *n == 2);
@@ -325,7 +329,7 @@ mod tests {
         let mut fake = Fake::default();
         let (code, out) = drive(Mode::Claude, "placeholder", &mut fake);
         assert_eq!(code, 3);
-        assert_eq!(order(&fake), [2, 3, 6, 8, 7]);
+        assert_eq!(order(&fake), [2, 3, 6, 8, 9, 10, 7]);
         assert_eq!(fake.removed, 1);
         assert!(out.contains("CHECK 4: NOT RUN - the Secret holds the placeholder token"));
 
@@ -349,7 +353,7 @@ mod tests {
         assert_eq!(code, 1);
         assert_eq!(order(&fake), [1, 4]);
         assert!(out.contains("CHECK 4: FAIL - the check's process group could not be confirmed"));
-        for n in [2, 3, 5, 6, 8, 7] {
+        for n in [2, 3, 5, 6, 8, 9, 10, 7] {
             assert!(
                 out.contains(&format!("CHECK {n}: FAIL - not started:")),
                 "{n}"

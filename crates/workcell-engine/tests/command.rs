@@ -13,10 +13,10 @@ use workcell_engine::command::{
     COMMAND_SESSION_NAME, CommandRequest, CommandRunner, OUTPUT_TAIL_BYTES,
     SRT_COMMAND_LIMIT_BYTES, WORKSPACE_WRAPPER,
 };
-use workcell_engine::model::NonZeroExit;
+use workcell_engine::model::{NonZeroExit, SandboxProfile};
 use workcell_engine::{
-    Engine, EventLog, HarnessEnvironment, HarnessUser, LocalEngine, RunOutcome, SandboxConfig,
-    StepError, StepErrorKind, parse_workflow,
+    Engine, EventLog, GitRouteConfig, HarnessEnvironment, HarnessUser, LocalEngine, RunOutcome,
+    SandboxConfig, StepError, StepErrorKind, parse_workflow,
 };
 
 const RUN: &str = "r1";
@@ -78,6 +78,7 @@ impl Rig {
             environment: BTreeMap::new(),
             timeout: None,
             non_zero_exit: NonZeroExit::Fail,
+            profile: SandboxProfile::Workspace,
         }
     }
 
@@ -98,6 +99,7 @@ fn fake_srt() -> SandboxConfig {
         weaker_nested: false,
         allowed_domains: vec!["example.com".to_owned()],
         deny_read: vec!["/run/secrets/example".to_owned()],
+        model_loopback_port: None,
     }
 }
 
@@ -519,6 +521,28 @@ async fn the_allowed_domains_of_commands_reach_srt_and_open_https_for_git() {
 }
 
 #[tokio::test]
+async fn command_steps_never_get_the_model_listener() {
+    let rig = Rig::new("model-port");
+    let mut sandbox = fake_srt();
+    if let SandboxConfig::Srt {
+        model_loopback_port,
+        ..
+    } = &mut sandbox
+    {
+        *model_loopback_port = Some(4000);
+    }
+    rig.runner(sandbox)
+        .with_allowed_domains(vec!["git.example.com".to_owned()])
+        .run(&rig.request("true"))
+        .await
+        .unwrap();
+    assert_eq!(
+        srt_record(&rig)["settings"]["network"]["allowedDomains"],
+        json!(["git.example.com"])
+    );
+}
+
+#[tokio::test]
 async fn srt_gets_no_network_and_four_writable_paths() {
     let rig = Rig::new("settings");
     rig.runner(fake_srt())
@@ -568,6 +592,292 @@ async fn srt_gets_no_network_and_four_writable_paths() {
         "sh".to_owned(),
     ];
     assert_eq!(argv[1..], expected);
+}
+
+/// The `.git` protection is for agent steps only (docs/adr/0037, D4).
+#[tokio::test]
+async fn a_command_step_in_a_repository_is_denied_nothing_and_creates_nothing_in_git() {
+    let rig = Rig::new("command-git");
+    let git = rig.workspace().join(".git");
+    std::fs::create_dir(&git).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(git.join("config"), "[core]\n").unwrap();
+    let runner = rig.runner(fake_srt()).with_git_route(Some(git_route()));
+    for request in [rig.request("true"), forge(&rig, "true")] {
+        runner.run(&request).await.unwrap();
+        let settings = &srt_record(&rig)["settings"];
+        assert_eq!(settings["filesystem"]["denyWrite"], json!([]));
+        let mut names: Vec<_> = std::fs::read_dir(&git)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["HEAD", "config"]);
+    }
+}
+
+const WORKSPACE_SETTINGS: &str = "srt-settings.json";
+const FORGE_SETTINGS: &str = "srt-settings-forge-git.json";
+const ROUTE_ENTRIES: [&str; 2] = ["git-route.workcell.internal:4101", "127.0.0.1:4101"];
+
+fn git_route() -> GitRouteConfig {
+    GitRouteConfig {
+        host: "git-route.workcell.internal".to_owned(),
+        port: 4101,
+    }
+}
+
+/// `command` as a `forge-git` step.
+fn forge(rig: &Rig, command: &str) -> CommandRequest {
+    let mut request = rig.request(command);
+    request.profile = SandboxProfile::ForgeGit;
+    request
+}
+
+/// A settings file of the command session.
+fn settings_file(rig: &Rig, name: &str) -> Value {
+    let text = std::fs::read_to_string(rig.session().join(name)).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Runs the request and returns what `fake-srt` recorded, checking that srt was given `file`.
+async fn record_of(
+    runner: &CommandRunner,
+    rig: &Rig,
+    request: &CommandRequest,
+    file: &str,
+) -> Value {
+    runner.run(request).await.unwrap();
+    let record = srt_record(rig);
+    assert_eq!(record["argv"][1], "--settings");
+    assert_eq!(record["argv"][2], json!(rig.session().join(file)));
+    assert_eq!(record["settings"], settings_file(rig, file));
+    record
+}
+
+#[tokio::test]
+async fn a_forge_git_step_gets_its_own_settings_with_the_route_and_nothing_else() {
+    let rig = Rig::new("forge-settings");
+    let mut sandbox = fake_srt();
+    if let SandboxConfig::Srt {
+        model_loopback_port,
+        ..
+    } = &mut sandbox
+    {
+        *model_loopback_port = Some(4000);
+    }
+    let runner = rig
+        .runner(sandbox)
+        .with_allowed_domains(vec!["git.example.com".to_owned()])
+        .with_git_route(Some(git_route()));
+
+    let workspace = record_of(&runner, &rig, &rig.request("true"), WORKSPACE_SETTINGS).await;
+    let forge = record_of(&runner, &rig, &forge(&rig, "true"), FORGE_SETTINGS).await;
+
+    assert_eq!(
+        forge["settings"]["network"],
+        json!({"allowedDomains": ROUTE_ENTRIES, "deniedDomains": []})
+    );
+    let session = rig.session();
+    assert_eq!(
+        forge["settings"]["filesystem"],
+        json!({
+            "denyRead": ["/run/secrets/example"],
+            "allowWrite": [
+                rig.workspace(),
+                session.join("home"),
+                session.join("tmp"),
+                session.join("start")
+            ],
+            "denyWrite": []
+        })
+    );
+    assert_eq!(
+        forge["settings"]["filesystem"],
+        workspace["settings"]["filesystem"]
+    );
+}
+
+#[tokio::test]
+async fn a_forge_git_step_may_use_file_and_http_and_is_otherwise_hardened_like_any_step() {
+    let rig = Rig::new("forge-env");
+    for domains in [vec![], vec!["git.example.com".to_owned()]] {
+        let runner = rig
+            .runner(fake_srt())
+            .with_allowed_domains(domains)
+            .with_git_route(Some(git_route()));
+        let git_env = |result: &Value| {
+            let mut env = printed_env(text(result, "stdout"));
+            env.retain(|name, _| name.starts_with("GIT_") || name == "HOME" || name == "TMPDIR");
+            env
+        };
+        let mut workspace = git_env(&runner.run(&rig.request("env")).await.unwrap());
+        let mut forge = git_env(&runner.run(&forge(&rig, "env")).await.unwrap());
+
+        assert_eq!(forge.remove("GIT_ALLOW_PROTOCOL").unwrap(), "file:http");
+        workspace.remove("GIT_ALLOW_PROTOCOL").unwrap();
+        assert_eq!(forge["GIT_CONFIG_COUNT"], "3");
+        assert_eq!(forge, workspace);
+    }
+}
+
+#[tokio::test]
+async fn a_git_route_changes_nothing_for_a_workspace_step() {
+    let script = "printf %s \"$GIT_ALLOW_PROTOCOL\"";
+    for (domains, protocols) in [(vec![], "file"), (vec!["git.example.com"], "file:https")] {
+        let rig = Rig::new("forge-unused");
+        let runner = rig
+            .runner(fake_srt())
+            .with_allowed_domains(domains.iter().map(|d| (*d).to_owned()).collect())
+            .with_git_route(Some(git_route()));
+        let result = runner.run(&rig.request(script)).await.unwrap();
+        assert_eq!(text(&result, "stdout"), protocols);
+        let record = srt_record(&rig);
+        assert_eq!(
+            record["argv"][2],
+            json!(rig.session().join(WORKSPACE_SETTINGS))
+        );
+        assert_eq!(
+            record["settings"]["network"]["allowedDomains"],
+            json!(domains)
+        );
+        assert!(!rig.session().join(FORGE_SETTINGS).exists());
+    }
+}
+
+#[tokio::test]
+async fn each_profile_of_a_run_keeps_its_own_settings_in_either_order() {
+    use SandboxProfile::{ForgeGit, Workspace};
+    for order in [
+        [Workspace, ForgeGit, Workspace],
+        [ForgeGit, Workspace, ForgeGit],
+    ] {
+        let rig = Rig::new("both-profiles");
+        let runner = rig
+            .runner(fake_srt())
+            .with_allowed_domains(vec!["git.example.com".to_owned()])
+            .with_git_route(Some(git_route()));
+        let mut filesystems = Vec::new();
+        let mut homes = Vec::new();
+        for (done, profile) in order.iter().enumerate() {
+            let mut request = rig.request("printf '%s|%s|' \"$HOME\" \"$TMPDIR\"; pwd");
+            request.profile = *profile;
+            let result = runner.run(&request).await.unwrap();
+            homes.push(text(&result, "stdout").to_owned());
+            let record = srt_record(&rig);
+            filesystems.push((
+                record["settings"]["filesystem"].clone(),
+                record["cwd"].clone(),
+            ));
+            // Every file written so far still holds its own list.
+            for written in &order[..=done] {
+                let (file, domains) = match written {
+                    Workspace => (WORKSPACE_SETTINGS, json!(["git.example.com"])),
+                    ForgeGit => (FORGE_SETTINGS, json!(ROUTE_ENTRIES)),
+                };
+                assert_eq!(
+                    settings_file(&rig, file)["network"]["allowedDomains"],
+                    domains,
+                    "{order:?}, after step {done}"
+                );
+            }
+        }
+        assert!(homes.iter().all(|home| *home == homes[0]), "{homes:?}");
+        assert!(
+            filesystems.iter().all(|seen| *seen == filesystems[0]),
+            "{filesystems:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_symlinked_forge_git_settings_file_is_replaced() {
+    use std::os::unix::fs::MetadataExt;
+    let rig = Rig::new("forge-link");
+    let runner = rig.runner(fake_srt()).with_git_route(Some(git_route()));
+    let outside = rig.dir.join("outside.json");
+    std::fs::write(&outside, "outside").unwrap();
+    std::fs::create_dir_all(rig.session()).unwrap();
+    let planted = rig.session().join(FORGE_SETTINGS);
+    std::os::unix::fs::symlink(&outside, &planted).unwrap();
+
+    record_of(&runner, &rig, &forge(&rig, "true"), FORGE_SETTINGS).await;
+    runner.run(&rig.request("true")).await.unwrap();
+
+    let file = std::fs::symlink_metadata(&planted).unwrap();
+    assert!(file.file_type().is_file());
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
+    assert_eq!(
+        settings_file(&rig, FORGE_SETTINGS)["network"]["allowedDomains"],
+        json!(ROUTE_ENTRIES)
+    );
+    let other = std::fs::symlink_metadata(rig.session().join(WORKSPACE_SETTINGS)).unwrap();
+    assert_eq!((file.mode(), file.gid()), (other.mode(), other.gid()));
+}
+
+#[test]
+fn the_forge_git_settings_of_a_harness_user_have_its_group_and_replace_an_entry() {
+    let rig = Rig::new("forge-setpriv");
+    run_with_fake_setpriv(&rig, "inner_forge_settings_of_a_harness_user");
+}
+
+#[tokio::test]
+async fn inner_forge_settings_of_a_harness_user() {
+    use std::os::unix::fs::MetadataExt;
+    if std::env::var_os(STUB_DIR_ENV).is_none() {
+        return;
+    }
+    let rig = Rig::new("forge-setpriv-inner");
+    let gid = other_group(std::fs::metadata(&rig.dir).unwrap().gid());
+    let runner = CommandRunner::new(
+        HarnessEnvironment {
+            sessions_root: rig.dir.join("sessions"),
+            sandbox: fake_srt(),
+            harness_user: Some(HarnessUser { uid: 4242, gid }),
+        },
+        NO_LIMIT,
+    )
+    .with_git_route(Some(git_route()));
+    // A hard link to an outside file sits where the settings go.
+    let outside = rig.dir.join("outside.json");
+    std::fs::write(&outside, "outside").unwrap();
+    let before = std::fs::metadata(&outside).unwrap();
+    std::fs::create_dir_all(rig.session()).unwrap();
+    std::fs::hard_link(&outside, rig.session().join(FORGE_SETTINGS)).unwrap();
+
+    record_of(&runner, &rig, &forge(&rig, "true"), FORGE_SETTINGS).await;
+    runner.run(&rig.request("true")).await.unwrap();
+
+    for name in [FORGE_SETTINGS, WORKSPACE_SETTINGS] {
+        let file = std::fs::symlink_metadata(rig.session().join(name)).unwrap();
+        assert_eq!(file.mode() & 0o7777, 0o640, "{name}");
+        assert_eq!(file.gid(), gid, "{name}");
+        assert_eq!(file.nlink(), 1, "{name}");
+    }
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
+    let after = std::fs::metadata(&outside).unwrap();
+    assert_eq!((after.mode(), after.gid()), (before.mode(), before.gid()));
+}
+
+#[tokio::test]
+async fn the_runner_refuses_forge_git_without_a_route_or_without_a_sandbox() {
+    let rig = Rig::new("forge-refused");
+    for (runner, want) in [
+        (rig.runner(fake_srt()), "needs a git route"),
+        (rig.runner(SandboxConfig::None {}), "needs the srt sandbox"),
+        (
+            rig.runner(SandboxConfig::None {})
+                .with_git_route(Some(git_route())),
+            "needs the srt sandbox",
+        ),
+    ] {
+        let err = runner.run(&forge(&rig, "touch ran")).await.unwrap_err();
+        assert_eq!(err.kind, StepErrorKind::Failed);
+        assert!(err.message.contains(want), "{err}");
+        assert!(!rig.workspace().join("ran").exists());
+        // Refused before anything was prepared.
+        assert!(!rig.session().exists());
+    }
 }
 
 #[tokio::test]

@@ -116,14 +116,14 @@ fn control_failed(item: &'static str, detail: String) -> Finding {
 }
 
 /// One run of a `c8-*` workflow that ended.
-struct RunView {
-    state: RunState,
-    error: String,
-    output: Value,
+pub(super) struct RunView {
+    pub(super) state: RunState,
+    pub(super) error: String,
+    pub(super) output: Value,
 }
 
 impl RunView {
-    fn stdout(&self) -> &str {
+    pub(super) fn stdout(&self) -> &str {
         self.output["stdout"].as_str().unwrap_or_default()
     }
 
@@ -138,7 +138,7 @@ impl RunView {
         self.state == RunState::Completed && self.lines() == lines
     }
 
-    fn word(&self) -> &'static str {
+    pub(super) fn word(&self) -> &'static str {
         match self.state {
             RunState::Running => "running",
             RunState::Completed => "completed",
@@ -663,7 +663,7 @@ fn ran(argv: &[OsString]) -> Result<Ran, String> {
 }
 
 /// The stdout of a command that must succeed. Its arguments and messages are not repeated.
-fn output_of(argv: &[OsString]) -> Result<String, String> {
+pub(super) fn output_of(argv: &[OsString]) -> Result<String, String> {
     let ran = ran(argv)?;
     match ran.code {
         Some(0) => Ok(ran.out),
@@ -683,7 +683,7 @@ fn probe_as(mut drop: Vec<OsString>, what: &str, argument: &str) -> Result<Strin
     output_of(&drop)
 }
 
-fn probe(identity: Identity, what: &str, argument: &str) -> Result<String, String> {
+pub(super) fn probe(identity: Identity, what: &str, argument: &str) -> Result<String, String> {
     probe_as(identity.argv(Vec::<OsString>::new()), what, argument)
 }
 
@@ -1044,7 +1044,9 @@ impl Bed<'_, '_> {
 }
 
 /// Serve's process. Without it no run can be followed, and a failed lookup is not "gone".
-fn found_serve<E: Display>(found: Result<Option<ProcessId>, E>) -> Result<ProcessId, String> {
+pub(super) fn found_serve<E: Display>(
+    found: Result<Option<ProcessId>, E>,
+) -> Result<ProcessId, String> {
     match found {
         Ok(Some(serve)) => Ok(serve),
         Ok(None) => Err("serve's process was not found".into()),
@@ -1515,6 +1517,16 @@ mod tests {
             workflow!("c8-token"),
             workflow!("c8-uid"),
             workflow!("c8-values"),
+            workflow!("c9-clone"),
+            workflow!("c9-credential"),
+            workflow!("c9-push"),
+            workflow!("c9-reach"),
+            workflow!("c9-settings-forge"),
+            workflow!("c9-settings-workspace"),
+            workflow!("c9-workspace"),
+            workflow!("c10-agent"),
+            workflow!("c10-later"),
+            workflow!("c10-setup"),
         ];
         for yaml in all {
             workcell_engine::parse_workflow(yaml).unwrap();

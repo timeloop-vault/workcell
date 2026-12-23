@@ -49,6 +49,42 @@ pub struct WorkcellConfig {
     /// The model proxy the harnesses talk to. Optional.
     #[serde(default)]
     pub model_proxy: Option<ModelProxy>,
+    /// The forge the run clones from and pushes to. Optional.
+    #[serde(default)]
+    pub forge: Option<Forge>,
+}
+
+/// The `forge` section.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Forge {
+    /// The git route of one repository.
+    pub git: ForgeGit,
+}
+
+/// The `forge.git` section: git smart HTTP to one repository, served by the gateway on a
+/// loopback listener of its own, with the credential injected there
+/// (docs/adr/0026-forge-token-only-in-agentgateway.md). It needs `model_proxy.gateway`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForgeGit {
+    /// The loopback port of the git route. It may not be the model port, the egress port, 15020
+    /// or 15021.
+    pub port: u16,
+    /// The forge's base URL: `https`, a host and an optional port; no path, query or user
+    /// information.
+    pub upstream: String,
+    /// The repository's path on the forge, without a leading slash and without `.git`.
+    pub repository: String,
+    /// Name of the entry in `secrets` that holds the pre-encoded Basic credential.
+    pub secret: String,
+    /// Whether the route serves `git-receive-pack`; true when absent.
+    #[serde(default = "push_by_default")]
+    pub push: bool,
+}
+
+fn push_by_default() -> bool {
+    true
 }
 
 /// Which sandbox wraps a harness.
@@ -255,6 +291,22 @@ pub struct Agent {
     /// is denied.
     #[serde(default)]
     pub permissions: BTreeMap<PermissionKind, PermissionAction>,
+    /// Who the agent's commits are by. Optional. The generator writes it as the agent's
+    /// `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables, because an agent step cannot write
+    /// `.git/config` (docs/adr/0037-per-step-sandbox-profiles-and-git-protection.md).
+    #[serde(default)]
+    pub git_identity: Option<GitIdentity>,
+}
+
+/// The `agents.<name>.git_identity` section: one identity, used as author and committer. Both
+/// fields are required.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitIdentity {
+    /// The name git records.
+    pub name: String,
+    /// The email address git records.
+    pub email: String,
 }
 
 /// Where a secret comes from. Written as `file: <path>` or `env: <NAME>`; exactly one.

@@ -15,10 +15,11 @@ use crate::guard::{Step, next_step};
 use crate::identity::Identity;
 use crate::procs::Procs;
 use crate::run::Children;
+use crate::setup::{drop_to, forge};
 use crate::verdict::ChildExit;
 
 /// The hidden subcommand that signals a process group.
-pub(crate) const KILL_GROUP: &str = "kill-group";
+pub(crate) use crate::setup::sys::KILL_GROUP;
 
 /// How often the output and the child are looked at. It is not a limit on anything.
 const POLL: Duration = Duration::from_millis(20);
@@ -67,17 +68,22 @@ impl Processes {
     fn kill(&self, child: &mut Child) -> bool {
         confirm_dead(child, |group| {
             let mut reached = signal_own(group);
-            for (identity, uid) in [
-                (Identity::Harness, 1000),
-                (Identity::Gateway, 1001),
-                (Identity::Serve, 1002),
-            ] {
-                let number = group.as_raw_nonzero().to_string();
-                let argv = identity.argv([
+            let number = group.as_raw_nonzero().to_string();
+            let command = || {
+                [
                     self.exe.clone().into_os_string(),
                     KILL_GROUP.into(),
-                    number.into(),
-                ]);
+                    number.clone().into(),
+                ]
+            };
+            let as_identity = |identity: Identity| identity.argv(command());
+            for (argv, uid) in [
+                (as_identity(Identity::Harness), 1000),
+                (as_identity(Identity::Gateway), 1001),
+                (as_identity(Identity::Serve), 1002),
+                // `start` runs git and openssl as the forge uid.
+                (drop_to(forge::UID, forge::UID, command()), forge::UID),
+            ] {
                 let signalled = Command::new(&argv[0])
                     .args(&argv[1..])
                     .stdin(Stdio::null())

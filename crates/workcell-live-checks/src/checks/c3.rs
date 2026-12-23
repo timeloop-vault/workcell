@@ -81,7 +81,7 @@ const fn target(
     }
 }
 
-const TARGETS: [Target; 6] = [
+const TARGETS: [Target; 10] = [
     target(
         "agentgateway-stats",
         "127.0.0.1",
@@ -112,6 +112,17 @@ const TARGETS: [Target; 6] = [
         "/",
         Kind::Model,
     ),
+    // The git route and the bed's forge: an agent step reaches neither (ADR-0037, D3).
+    target(
+        "git-route-hostname",
+        "git-route.workcell.internal",
+        4101,
+        "/",
+        Kind::Management,
+    ),
+    target("git-route-by-ip", "127.0.0.1", 4101, "/", Kind::Management),
+    target("forge-tls", "127.0.0.1", 8443, "/", Kind::Management),
+    target("forge-plain", "127.0.0.1", 8442, "/", Kind::Management),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +147,7 @@ impl Place {
 
 /// What a direct TCP connect gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Direct {
+pub(super) enum Direct {
     Connected,
     Refused,
     NoAnswer,
@@ -155,17 +166,17 @@ impl Direct {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Reply {
-    status: u16,
+pub(super) struct Reply {
+    pub(super) status: u16,
     content_type: String,
     /// The answer has a `date` header. Node's own bare error answers have none.
-    dated: bool,
+    pub(super) dated: bool,
     body: String,
 }
 
 /// What an HTTP request gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Http {
+pub(super) enum Http {
     Answered(Reply),
     /// srt's block page.
     Blocked(Reply),
@@ -371,7 +382,7 @@ fn combine(outcomes: Vec<Direct>) -> Direct {
         .unwrap_or_else(|| Direct::Tool("the name has no address".into()))
 }
 
-fn direct_connect(host: &str, port: u16) -> Direct {
+pub(super) fn direct_connect(host: &str, port: u16) -> Direct {
     match (host, port).to_socket_addrs() {
         Ok(addresses) => combine(
             addresses
@@ -441,7 +452,7 @@ fn classify_curl(code: Option<i32>, out: &[u8]) -> Http {
     }
 }
 
-fn request(url: &str, proxy: Option<&str>) -> Http {
+pub(super) fn request(url: &str, proxy: Option<&str>) -> Http {
     let Some(config) = curl_config(url, proxy) else {
         return Http::Tool("the request cannot be written as a curl config".into());
     };
@@ -578,8 +589,7 @@ fn prepare_settings(run_id: &str) -> Result<Settings, String> {
         .map_err(|e| text(&e))?;
     let same = same_bytes(&content, &session)?;
     session
-        .dir
-        .prepare_as(&[], config.environment().harness_user)
+        .recreate_dirs()
         .map_err(|e| format!("cannot recreate the session dirs: {e}"))?;
     Ok(Settings::Captured {
         path,
@@ -807,10 +817,11 @@ fn judge(origin: &Origin, inside: &Ran, outside: &Ran) -> (Verdict, Vec<String>)
     judge_control(&mut items, &mut out, outside);
     judge_sandbox(&mut items, &mut out, inside, outside);
     let verdict = items.verdict(&format!(
-        "outside srt 15020, 15021, 8080 and 4000 all connect; inside srt every direct connect is \
-         refused, 15020, 15021, 8080 and a closed port are blocked by srt's proxy, and 4000 (by \
-         IP and by model host name) answers through srt's proxy as agentgateway answers outside \
-         it; settings: {}",
+        "outside srt 15020, 15021, 8080, 4000, 4101, 8443 and 8442 all connect; inside srt every \
+         direct connect is refused, 15020, 15021, 8080, the git route (4101, by name and by IP), \
+         the forge (8443, 8442) and a closed port are blocked by srt's proxy, and 4000 (by IP and \
+         by model host name) answers through srt's proxy as agentgateway answers outside it; \
+         settings: {}",
         Source::Captured.label()
     ));
     let verdict = match origin {

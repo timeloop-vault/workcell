@@ -8,6 +8,9 @@ use std::process::Command;
 use crate::identity::Identity;
 use crate::verdict::ChildExit;
 
+/// The hidden subcommand that signals a process group as the uid it is run as.
+pub(crate) const KILL_GROUP: &str = "kill-group";
+
 #[cfg(unix)]
 mod imp {
     use std::fs::OpenOptions;

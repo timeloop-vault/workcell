@@ -1,6 +1,9 @@
+# The git route and forge entries of hostAliases, and the Secret's key `forge-basic`, have not been
+# run in a pod.
+#
 # Live end-to-end pod: the strict ADR-0012 settings, plus a read-only stage directory, the model
-# token Secret and writable scratch volumes. The Secret `wce2e-model-token` (key `token`) is
-# created by run.sh; this file carries no value. run.sh writes its own image
+# token Secret and writable scratch volumes. The Secret `wce2e-model-token` (keys `token` and
+# `forge-basic`) is created by run.sh; this file carries no value. run.sh writes its own image
 # (WORKCELL_E2E_IMAGE) and stage dir (WORKCELL_E2E_STAGE) over the defaults below when it applies
 # the file, and the AppArmor profile name (WORKCELL_E2E_AA_NAME); the defaults keep the file valid
 # YAML on its own.
@@ -17,11 +20,15 @@ spec:
   hostUsers: false
   hostAliases:
     - ip: "127.0.0.1"
-      hostnames: ["model-proxy.workcell.internal"]
+      hostnames:
+        - "model-proxy.workcell.internal"
+        - "git-route.workcell.internal"
+        - "forge.workcell.internal"
   securityContext:
     # ADR-0022: the container starts as root in the pod's user namespace (hostUsers: false makes it
     # an unprivileged uid on the node) and `workcell-live-checks start` drops to three uids: agentgateway 1001,
-    # `workcell serve` 1002, harnesses 1000. No long-running process stays root.
+    # `workcell serve` 1002, harnesses 1000 (and 1003 for the bed's git forge). No long-running
+    # process stays root.
     runAsUser: 0
     runAsGroup: 0
     # The Secret files (mode 0440) get group 1001: readable by the gateway uid (and by root, which

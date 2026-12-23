@@ -267,8 +267,17 @@ struct Server {
 impl Server {
     /// Spawn `workcell serve <args>`.
     fn spawn(args: &[&str]) -> Self {
+        Self::spawn_in(None, args)
+    }
+
+    /// Spawn `workcell serve <args>` with `dir` as its working directory, else the test's.
+    fn spawn_in(dir: Option<&Path>, args: &[&str]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_workcell"));
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
         let mut child = spawn(
-            Command::new(env!("CARGO_BIN_EXE_workcell"))
+            command
                 .arg("serve")
                 .args(args)
                 .stdin(Stdio::null())
@@ -978,7 +987,11 @@ fn make_gateway_unlaunchable(world: &World) {
 /// Runs `serve` for this world to its end and returns what it printed. For starts that must fail:
 /// a server that listens instead is killed, and the caller sees its listening line.
 fn run_serve(world: &World) -> Output {
-    let mut server = world.spawn_serve();
+    run_to_end(world.spawn_serve())
+}
+
+/// [`run_serve`] for a server that was spawned some other way.
+fn run_to_end(mut server: Server) -> Output {
     let status = loop {
         if let Some(status) = server.exited() {
             break status;
@@ -1549,6 +1562,175 @@ fn under_srt_the_token_file_is_denied_to_a_command_step() {
         record["settings"]["filesystem"]["denyRead"],
         json!(expected)
     );
+}
+
+// The workflows directory and the config files must lie outside what agents write (ADR-0037, D2).
+
+/// Writes `changes` over the top-level keys of the world's engine config.
+fn change_config(world: &World, changes: &Value) {
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
+    for (key, value) in changes.as_object().unwrap() {
+        config[key] = value.clone();
+    }
+    std::fs::write(world.config(), config.to_string()).unwrap();
+}
+
+fn assert_refused_for_overlap(output: &Output, input: &str, dir: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty(), "nothing is listening");
+    assert!(stderr.contains("refusing to start"), "{stderr}");
+    assert!(stderr.contains(&format!("the {input} ")), "{stderr}");
+    assert!(stderr.contains(&format!("the {dir} ")), "{stderr}");
+}
+
+#[test]
+fn serve_refuses_a_workflows_directory_inside_the_workspace_before_listening() {
+    let world = World::new("overlapwf", &hello());
+    let workspace = world.dir.path("work");
+    let workflows = workspace.join("workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    change_config(&world, &json!({"workspace": workspace.to_string_lossy()}));
+    let output = run_to_end(Server::spawn(&[
+        "--config",
+        &world.config().to_string_lossy(),
+        "--workflows",
+        &workflows.to_string_lossy(),
+        "--db",
+        &world.db().to_string_lossy(),
+        "--auth-token-file",
+        &world.token_file().to_string_lossy(),
+        "--listen",
+        "127.0.0.1:0",
+    ]));
+    assert_refused_for_overlap(&output, "workflows directory", "workspace");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for path in [&workflows, &workspace] {
+        assert!(stderr.contains(&*path.to_string_lossy()), "{stderr}");
+    }
+    assert!(!world.db().exists(), "refused before the event log");
+}
+
+#[test]
+fn serve_refuses_relative_paths_that_resolve_inside_the_workspace() {
+    let world = World::new("overlaprel", &hello());
+    let workspace = world.dir.path("work");
+    std::fs::create_dir_all(workspace.join("workflows")).unwrap();
+    change_config(&world, &json!({"workspace": workspace.to_string_lossy()}));
+    std::fs::copy(world.config(), workspace.join("engine.json")).unwrap();
+    let run = |config: &str, workflows: &str| {
+        run_to_end(Server::spawn_in(
+            Some(&workspace),
+            &[
+                "--config",
+                config,
+                "--workflows",
+                workflows,
+                "--db",
+                &world.db().to_string_lossy(),
+                "--auth-token-file",
+                &world.token_file().to_string_lossy(),
+                "--listen",
+                "127.0.0.1:0",
+            ],
+        ))
+    };
+    assert_refused_for_overlap(
+        &run("../engine.json", "workflows"),
+        "workflows directory",
+        "workspace",
+    );
+    assert_refused_for_overlap(
+        &run("engine.json", "../workflows"),
+        "engine config file",
+        "workspace",
+    );
+}
+
+#[test]
+fn serve_refuses_an_agent_command_inside_the_workspace_before_listening() {
+    let world = World::new("overlapagent", &hello());
+    let workspace = world.dir.path("work");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let program = workspace.join("agent");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
+    config["workspace"] = json!(workspace.to_string_lossy());
+    config["agents"]["coder"]["command"] = json!(program.to_string_lossy());
+    change_config(&world, &config);
+    let output = run_serve(&world);
+    assert_refused_for_overlap(&output, "command of agent coder", "workspace");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for path in [&program, &workspace] {
+        assert!(stderr.contains(&*path.to_string_lossy()), "{stderr}");
+    }
+    assert!(!world.db().exists(), "refused before the event log");
+}
+
+#[test]
+fn serve_refuses_a_relative_entry_in_an_agents_fixed_path_before_listening() {
+    let world = World::new("searchpath", &hello());
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
+    config["agents"]["coder"]["env_fixed"] = json!({"PATH": "bin"});
+    change_config(&world, &config);
+    let output = run_serve(&world);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty(), "nothing is listening");
+    assert!(
+        stderr.contains(
+            "refusing to start: the PATH of agent coder has the entry bin, which is not an \
+             absolute path"
+        ),
+        "{stderr}"
+    );
+    assert!(!world.db().exists(), "refused before the event log");
+}
+
+/// A world whose one workflow has a `forge-git` command step, then a wait that keeps the run, and
+/// so its session directory, while a test reads it.
+fn forge_world(tag: &str) -> World {
+    let world = World::new(tag, &hello());
+    let workspace = world.dir.path("work");
+    std::fs::create_dir_all(&workspace).unwrap();
+    change_config(
+        &world,
+        &json!({
+            "workspace": workspace.to_string_lossy(),
+            // A time limit the command cannot reach.
+            "command_timeout_seconds": 24 * 60 * 60,
+            "sandbox": {
+                "kind": "srt",
+                "command": engine_fake("fake-srt").to_string_lossy(),
+                "weaker_nested": false,
+                "allowed_domains": [],
+                "deny_read": []
+            }
+        }),
+    );
+    let workflow = format!(
+        "document:\n  dsl: 1.0.0\n  namespace: example\n  name: {WORKFLOW_NAME}\n  \
+         version: 0.1.0\ndo:\n  - fetch:\n      run: {{ shell: {{ command: \"true\" }} }}\n      \
+         metadata: {{ profile: forge-git }}\n  - hold:\n      wait: PT24H\n"
+    );
+    std::fs::write(world.workflows().join("demo.yaml"), workflow).unwrap();
+    world
+}
+
+#[test]
+fn a_forge_git_workflow_is_not_runnable_when_the_config_has_no_git_route() {
+    let world = forge_world("noroute");
+    let server = world.serve();
+    let reply = server.post_run(&json!({"workflow": WORKFLOW_NAME, "run_id": "r"}));
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert!(
+        reply.body.contains("workflow_not_runnable"),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains("git_route"), "{}", reply.body);
 }
 
 /// The first file called `name` anywhere under `dir`.

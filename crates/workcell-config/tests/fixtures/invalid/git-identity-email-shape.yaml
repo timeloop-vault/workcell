@@ -1,0 +1,7 @@
+version: 1
+harness: claude-code
+agents:
+  coder:
+    git_identity:
+      name: Workcell Agent
+      email: agent.example.com

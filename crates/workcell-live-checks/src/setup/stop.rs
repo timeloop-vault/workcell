@@ -1,13 +1,14 @@
 //! `stop`: ends `workcell serve`, the process of the pid file and no other, signalled as the uid
 //! that owns it because root has no `CAP_KILL`. serve stops its gateway on the way out; the stop
-//! ends when both are gone. There is no deadline: what stays ends in the hang guard.
+//! ends when both are gone. There is no deadline: what stays ends in the hang guard. Then the git
+//! forge goes, with its files (`forge.rs`). [`INNER`] alone, which check 7 runs, stops only serve.
 
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::start::pid_of;
-use super::{drop_to, sys};
+use super::{drop_to, forge, sys};
 use crate::identity::Identity;
 use crate::procs::{ProcessId, Procs};
 use crate::redact::Redactor;
@@ -186,11 +187,18 @@ pub(crate) fn inner() -> u8 {
     }
 }
 
-/// `stop`: [`INNER`] under the hang guard, every line redacted.
+/// `stop`: [`INNER`] and then the forge's, each under the hang guard, every line redacted. A
+/// failure of the first does not leave the forge running.
 pub(crate) fn run(out: &mut dyn io::Write) -> u8 {
     let redactor = Redactor::default();
     let mut output = Output::new(&redactor, out);
-    let exit = sys::guarded(Identity::Root, &[INNER.to_owned()], &mut |line| {
+    let serve = guarded(INNER, &mut output);
+    let forge = guarded(forge::STOP_INNER, &mut output);
+    if serve == 0 { forge } else { serve }
+}
+
+fn guarded(inner: &str, output: &mut Output<'_>) -> u8 {
+    let exit = sys::guarded(Identity::Root, &[inner.to_owned()], &mut |line| {
         output.emit(line);
     });
     match exit {

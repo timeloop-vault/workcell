@@ -8,7 +8,8 @@
 //! A `claude` or `opencode` process alone is not enough: a version check or a start-up helper has
 //! such a name too and is soon gone. The long-lived agent is the step's command, the program that
 //! the engine told srt to start: srt's command line says `-- env TMPDIR=<tmp> <command>`, or the
-//! same with the shell wrapper [`WRAPPER`] before `<command>`, which ends in `exec`. The process
+//! same with the engine's shell wrapper [`AGENT_CWD_WRAPPER`] before `<command>`, which ends in
+//! `exec`. The process
 //! inside the sandbox that runs `<command>` (as `argv[0]`, or as the script of an interpreter in
 //! `argv[1]`) lives as long as the step. For opencode that is the harness itself, for Claude Code
 //! the `claude-agent-acp` adapter, the parent of its `claude` processes. So nothing is frozen
@@ -23,6 +24,8 @@
 //! session. So no group of a frozen process may have such a parent that is not frozen.
 
 use std::collections::{BTreeSet, HashMap};
+
+use workcell_engine::acp::AGENT_CWD_WRAPPER;
 
 use super::helper;
 use super::tree::{HARNESS_UID, Proc, Snapshot, is_bwrap_name};
@@ -70,12 +73,7 @@ fn waker<'a>(
         .map(|(_, parent)| parent)
 }
 
-/// The script of the shell wrapper the engine is to put before the harness:
-/// `/bin/sh -c <script> sh <cwd> <harness> <args..>`.
-// To be replaced by the engine's constant for this script once that exists.
-const WRAPPER: &str = "cd -P -- \"$1\" || exit 125; shift; exec \"$@\"";
-
-/// Programs that are never taken for the step's command: a shell is only known as [`WRAPPER`].
+/// Programs that are never taken for the step's command: a shell is only known as [`AGENT_CWD_WRAPPER`].
 const SHELLS: [&str; 3] = ["sh", "bash", "dash"];
 
 /// The command srt was told to start, of the command line the engine gave it.
@@ -89,11 +87,14 @@ fn step_command<'a>(tree: &[&'a Proc]) -> Option<&'a str> {
 }
 
 /// The program of what follows `env TMPDIR=<tmp>`: the first word, or the one behind the whole
-/// of [`WRAPPER`].
+/// of [`AGENT_CWD_WRAPPER`].
 fn launched(command: &[String]) -> Option<&str> {
     let program = match command {
         [shell, option, script, zero, _cwd, harness, ..]
-            if shell == "/bin/sh" && option == "-c" && script == WRAPPER && zero == "sh" =>
+            if shell == "/bin/sh"
+                && option == "-c"
+                && script == AGENT_CWD_WRAPPER
+                && zero == "sh" =>
         {
             harness
         }
@@ -528,7 +529,11 @@ mod tests {
 
     /// The words of the wrapped launch of `harness`.
     fn wrapped<'a>(harness: &[&'a str]) -> Vec<&'a str> {
-        [&["/bin/sh", "-c", WRAPPER, "sh", "/work/space"], harness].concat()
+        [
+            &["/bin/sh", "-c", AGENT_CWD_WRAPPER, "sh", "/work/space"],
+            harness,
+        ]
+        .concat()
     }
 
     /// The first pass over a bed whose srt was told to run `command`.

@@ -123,6 +123,30 @@ pub struct RunShell {
     pub timeout: Option<Duration>,
     /// `metadata.nonZeroExit`: what a non-zero exit status means.
     pub non_zero_exit: NonZeroExit,
+    /// `metadata.profile`: the sandbox profile the command runs under. Skipped when it is the
+    /// default, so a stored workflow from before the field existed compares equal on resume.
+    #[serde(skip_serializing_if = "SandboxProfile::is_workspace")]
+    pub profile: SandboxProfile,
+}
+
+/// What `metadata.profile` of a `run` task may ask for (ADR-0037, D1 and D2). An agent step has
+/// no profile key: its step kind decides.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxProfile {
+    /// The command step's own sandbox.
+    #[default]
+    Workspace,
+    /// The sandbox that reaches the git route and nothing else.
+    ForgeGit,
+}
+
+impl SandboxProfile {
+    /// Whether this is the default, `workspace`.
+    #[must_use]
+    pub fn is_workspace(&self) -> bool {
+        *self == Self::Workspace
+    }
 }
 
 /// What `metadata.nonZeroExit` may ask for.

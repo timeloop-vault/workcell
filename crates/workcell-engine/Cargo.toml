@@ -53,3 +53,11 @@ name = "fake-setpriv"
 path = "tests/fake_setpriv/fake_setpriv.rs"
 test = false
 doc = false
+
+# A stand-in for the `workcell git-guard` helper: the real guard, or one that misbehaves, chosen by
+# the name of the link to it. Cargo sets `CARGO_BIN_EXE_fake-git-guard` for the tests in `tests/`.
+[[bin]]
+name = "fake-git-guard"
+path = "tests/fake_git_guard/fake_git_guard.rs"
+test = false
+doc = false

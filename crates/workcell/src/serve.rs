@@ -2,6 +2,7 @@
 //! ACP executor -> run registry, resumes interrupted runs and serves the REST API.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use workcell_engine::{
     EngineConfig, EventLog, HarnessEnvironment, LocalEngine, RunRegistry, SandboxConfig, Workflow,
-    acp::AcpExecutor, command::CommandRunner, parse_workflow_located,
+    acp::AcpExecutor, command::CommandRunner, parse_workflow_located, paths_overlap,
 };
 
 use crate::api::{ApiToken, WorkflowMap, router};
@@ -285,6 +286,203 @@ pub fn load_workflows(dir: &Path) -> Result<WorkflowMap> {
         .collect())
 }
 
+/// Refuses to start when the workflows directory, the engine config file, the gateway config file
+/// or a program `serve` starts ([`started_programs`], and this binary, which is also the `.git`
+/// guard helper) lies inside the workspace or the session directories, or contains one of them: an
+/// agent can write there, so it could edit a file that is read at the next start and so choose its
+/// own sandbox profile (ADR-0037), or replace a program and run code outside the sandbox.
+///
+/// Also refuses an empty or relative `PATH` entry ([`check_search_paths`]). That rule is checked
+/// here, at start-up, and not at each launch; an embedder of the engine without `serve` does not
+/// get it. The rule that a command is a bare name or an absolute path is the config loader's.
+fn check_outside_agent_dirs(
+    config_file: &Path,
+    workflows: &Path,
+    config: &EngineConfig,
+) -> Result<()> {
+    let serve_path = std::env::var_os("PATH");
+    check_search_paths(config, serve_path.as_deref())?;
+    let mut inputs = vec![
+        ("workflows directory".to_owned(), workflows.to_path_buf()),
+        ("engine config file".to_owned(), config_file.to_path_buf()),
+    ];
+    if let Some(gateway) = config.gateway() {
+        inputs.push((
+            "gateway config file".to_owned(),
+            PathBuf::from(&gateway.config),
+        ));
+    }
+    inputs.extend(started_programs(config, serve_path.as_deref()));
+    // Without the path there is nothing to check; `serve` fails later where it needs the path.
+    if let Ok(exe) = std::env::current_exe() {
+        inputs.push(("workcell binary".to_owned(), exe));
+    }
+    let mut agent_dirs = vec![("sessions_root", Path::new(&config.sessions_root))];
+    if let Some(workspace) = &config.workspace {
+        agent_dirs.push(("workspace", Path::new(workspace)));
+    }
+    for (input_name, input) in &inputs {
+        for &(dir_name, dir) in &agent_dirs {
+            check_separate((input_name, input), (dir_name, dir))?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an empty or relative entry in `serve_path` (the `PATH` of `serve`; unset is accepted)
+/// or in an agent's fixed `PATH`. srt and `setpriv` are started in a directory that sandboxed code
+/// can write, and such an entry makes the lookup of a bare name search it.
+fn check_search_paths(config: &EngineConfig, serve_path: Option<&OsStr>) -> Result<()> {
+    let own = serve_path.map(|path| ("serve".to_owned(), path));
+    let agents = config.agents.iter().filter_map(|(name, agent)| {
+        let path = agent.env_fixed.get("PATH")?;
+        Some((format!("agent {name}"), OsStr::new(path)))
+    });
+    for (whose, path) in own.into_iter().chain(agents) {
+        let Some(entry) = std::env::split_paths(path).find(|entry| !entry.is_absolute()) else {
+            continue;
+        };
+        let entry = if entry.as_os_str().is_empty() {
+            "(empty)".to_owned()
+        } else {
+            entry.display().to_string()
+        };
+        bail!(
+            "refusing to start: the PATH of {whose} has the entry {entry}, which is not an \
+             absolute path: a program would be looked up in a directory that sandboxed code can \
+             write"
+        );
+    }
+    Ok(())
+}
+
+/// The programs the config makes `serve` start, each named and with its path: the gateway command,
+/// the srt command and each agent's command. A bare name is looked up as the start of that
+/// program looks it up: an agent, and the srt around it, get the agent's `env_fixed` `PATH` when it
+/// sets one and `serve_path` (the `PATH` of `serve`) otherwise; the srt around command steps gets
+/// `serve_path`. The gateway command is always absolute. A bare name that no `PATH` entry holds is
+/// left out: its launch reports it.
+fn started_programs(config: &EngineConfig, serve_path: Option<&OsStr>) -> Vec<(String, PathBuf)> {
+    let mut commands: Vec<(String, &str, Option<&OsStr>)> = Vec::new();
+    if let Some(gateway) = config.gateway() {
+        commands.push(("gateway command".to_owned(), &gateway.command, serve_path));
+    }
+    let srt = match &config.sandbox {
+        SandboxConfig::Srt { command, .. } => Some(command.as_str()),
+        SandboxConfig::None {} => None,
+    };
+    if let Some(srt) = srt {
+        commands.push(("sandbox command".to_owned(), srt, serve_path));
+    }
+    for (name, agent) in &config.agents {
+        let path = agent.env_fixed.get("PATH").map(OsStr::new).or(serve_path);
+        if let Some(srt) = srt {
+            commands.push(("sandbox command".to_owned(), srt, path));
+        }
+        commands.push((format!("command of agent {name}"), &agent.command, path));
+    }
+    commands
+        .into_iter()
+        .filter_map(|(name, command, path)| Some((name, resolve_program(command, path)?)))
+        .collect()
+}
+
+/// The file `command` names: the command itself when it holds a path separator (it is then
+/// absolute; the config loader refuses other paths), and otherwise the
+/// first program of that name in the entries of `path` (on Windows with `.exe` added to a name
+/// without an extension). `None` when a bare name is not found.
+fn resolve_program(command: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    if command.chars().any(std::path::is_separator) {
+        return Some(PathBuf::from(command));
+    }
+    let file = if cfg!(windows) && Path::new(command).extension().is_none() {
+        format!("{command}.exe")
+    } else {
+        command.to_owned()
+    };
+    std::env::split_paths(path?)
+        .map(|dir| dir.join(&file))
+        .find(|candidate| is_program(candidate))
+}
+
+/// Whether `path` is a file that can be started: on Unix one with an execute bit.
+fn is_program(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            metadata.is_file()
+        }
+    })
+}
+
+/// Refuses two named paths of which one is or contains the other, both as written (made absolute
+/// against the working directory) and with symlinks resolved. Of a path that does not exist or
+/// cannot be reached, the deepest reachable ancestor is resolved and the rest is appended as
+/// written ([`resolve_existing`]).
+fn check_separate(input: (&str, &Path), dir: (&str, &Path)) -> Result<()> {
+    let absolute = |(name, path): (&str, &Path)| {
+        std::path::absolute(path)
+            .with_context(|| format!("cannot resolve the {name} {}", path.display()))
+    };
+    let resolved = |name: &str, path: &Path| {
+        resolve_existing(path)
+            .with_context(|| format!("cannot resolve the {name} {}", path.display()))
+    };
+    let (input_path, dir_path) = (absolute(input)?, absolute(dir)?);
+    let overlapping = paths_overlap(&input_path, &dir_path)
+        || paths_overlap(
+            &resolved(input.0, &input_path)?,
+            &resolved(dir.0, &dir_path)?,
+        );
+    if overlapping {
+        bail!(
+            "refusing to start: the {} {} and the {} {} overlap: an agent can write in the \
+             workspace and the session directories, so the workflows directory, the config files \
+             and the programs serve starts must not lie inside them or contain them (symlinks are \
+             resolved)",
+            input.0,
+            input_path.display(),
+            dir.0,
+            dir_path.display()
+        );
+    }
+    Ok(())
+}
+
+/// The absolute `path` with the symlinks of its deepest reachable ancestor resolved and the
+/// remaining components appended as written. A path that can be resolved is its canonical form.
+/// Any failure other than "not found" and "permission denied" is an error.
+///
+/// "Permission denied" is expected: in the two-uid layout (ADR-0022) the gateway config file lies
+/// in a directory that only the gateway uid can enter, and `serve` only passes its path on.
+/// `serve` creates and uses the workspace and the session directories, so a directory it cannot
+/// enter is neither of them. Whether a path below it lies inside one of them is still checked, on
+/// the path as written and on this resolved form. A symbolic link below the point `serve` cannot
+/// enter is not followed, so where it leads is not caught.
+fn resolve_existing(path: &Path) -> std::io::Result<PathBuf> {
+    for ancestor in path.ancestors() {
+        match std::fs::canonicalize(ancestor) {
+            Ok(canonical) => {
+                let rest = path.components().skip(ancestor.components().count());
+                return Ok(rest.fold(canonical, |resolved, part| resolved.join(part)));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    // Not even the root can be resolved, so there is no link to follow.
+    Ok(path.to_path_buf())
+}
+
 /// The two forms of the token file's path for the deny-list: absolute, then canonical. A relative
 /// path is resolved against the working directory of `serve`.
 fn token_file_paths(file: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -311,6 +509,35 @@ fn deny_token_file(
         .map_err(|error| anyhow::anyhow!("--auth-token-file: {error}"))
 }
 
+/// Refuses the config's model proxy name and git route name unless `resolve` gives 127.0.0.1
+/// only. The first is checked when `serve` launches the gateway, the second whenever there is a
+/// git route, because steps use its name wherever the gateway runs.
+pub(crate) async fn check_loopback_names(
+    config: &EngineConfig,
+    resolve: &impl AsyncFn(&str, u16) -> std::io::Result<Vec<SocketAddr>>,
+) -> Result<(), gateway::GatewayError> {
+    if let Some(gateway) = config.gateway() {
+        let what = gateway::LoopbackName::ModelProxy;
+        let (host, port) = (&gateway.proxy_host, gateway.proxy_port);
+        gateway::check_loopback_host(what, host, port, resolve).await?;
+    }
+    if let Some(route) = &config.git_route {
+        let what = gateway::LoopbackName::GitRoute;
+        gateway::check_loopback_host(what, &route.host, route.port, resolve).await?;
+    }
+    Ok(())
+}
+
+/// The runner of the command steps, set up from the engine config.
+pub(crate) fn command_runner(
+    config: &EngineConfig,
+    environment: HarnessEnvironment,
+) -> CommandRunner {
+    CommandRunner::new(environment, config.command_timeout())
+        .with_allowed_domains(config.command_allowed_domains.clone())
+        .with_git_route(config.git_route.clone())
+}
+
 /// Wires the control plane and serves until Ctrl-C or SIGTERM.
 // One linear start-up sequence; splitting it would scatter the ordering its comments explain.
 #[allow(clippy::too_many_lines)]
@@ -322,6 +549,7 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
     let config = EngineConfig::from_json(&text)
         .and_then(|config| config.validate_for_host().map(|()| config))
         .with_context(|| format!("engine config {} is not usable", args.config.display()))?;
+    check_outside_agent_dirs(&args.config, &args.workflows, &config)?;
     let mut environment = config.environment();
     if matches!(environment.sandbox, SandboxConfig::Srt { .. }) {
         let (absolute, canonical) = token_file_paths(&args.auth_token_file)?;
@@ -337,26 +565,37 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
         let _context = runtime.enter();
         StopSignals::install()
     };
-    // The model proxy name must resolve to 127.0.0.1 only.
-    if let Some(gateway) = config.gateway() {
-        match runtime.block_on(unless_stopped(
-            &mut signals,
-            gateway::check_proxy_host(gateway),
-        )) {
-            None => return Ok(()),
-            Some(checked) => checked?,
-        }
+    match runtime.block_on(unless_stopped(
+        &mut signals,
+        check_loopback_names(&config, &gateway::lookup),
+    )) {
+        None => return Ok(()),
+        Some(checked) => checked?,
     }
     let workflows = Arc::new(load_workflows(&args.workflows)?);
     let log = EventLog::open(&args.db)
         .with_context(|| format!("cannot open event log {}", args.db.display()))?;
-    let executor = AcpExecutor::from_agents(config.agent_table(), environment.clone());
+    let mut executor = AcpExecutor::from_agents(config.agent_table(), environment.clone());
+    if let Some(workspace) = &config.workspace {
+        executor = executor.with_workspace(PathBuf::from(workspace));
+    }
+    // This binary protects `.git` as the harness user (ADR-0037). Only a harness user under srt
+    // needs it, so only then is not knowing its path fatal.
+    match std::env::current_exe() {
+        Ok(helper) => executor = executor.with_git_guard_helper(helper),
+        Err(error) => {
+            if environment.harness_user.is_some()
+                && matches!(environment.sandbox, SandboxConfig::Srt { .. })
+            {
+                return Err(error).context("cannot find the path of this program");
+            }
+        }
+    }
     let mut engine = LocalEngine::new(log.clone(), executor);
     // Without a workspace the engine refuses workflows with command steps.
     if let Some(workspace) = &config.workspace {
         // The same environment as agent steps, so the API token file is hidden from commands too.
-        let commands = CommandRunner::new(environment, config.command_timeout())
-            .with_allowed_domains(config.command_allowed_domains.clone());
+        let commands = command_runner(&config, environment);
         engine = engine.with_commands(commands, PathBuf::from(workspace));
     }
     let engine = Arc::new(engine);

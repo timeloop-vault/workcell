@@ -1,11 +1,11 @@
 //! Parsing `workcell.yaml` and checking the rules the shape cannot express.
 
 use serde_saphyr::options::DuplicateKeyPolicy;
-use workcell_engine::EngineConfigError;
 use workcell_engine::acp::OPENCODE_CONFIG_ENV;
+use workcell_engine::{EngineConfigError, is_bare_or_absolute_command, is_loopback_entry};
 
-use crate::error::{ConfigError, ModelProxyUrlError};
-use crate::model::{SandboxKind, SecretSource, WorkcellConfig, harness_name};
+use crate::error::{ConfigError, GitIdentityError, ModelProxyUrlError};
+use crate::model::{GitIdentity, SandboxKind, SecretSource, WorkcellConfig, harness_name};
 
 /// The only config version this crate reads.
 pub const CONFIG_VERSION: u32 = 1;
@@ -86,9 +86,15 @@ fn validate(config: &WorkcellConfig) -> Result<(), ConfigError> {
         }
     }
 
-    for name in config.agents.keys() {
+    for (name, agent) in &config.agents {
         if !is_name(name) {
             return Err(ConfigError::InvalidAgentName { name: name.clone() });
+        }
+        if let Some(identity) = &agent.git_identity {
+            check_git_identity(identity).map_err(|problem| ConfigError::GitIdentity {
+                agent: name.clone(),
+                problem,
+            })?;
         }
     }
 
@@ -99,6 +105,9 @@ fn validate(config: &WorkcellConfig) -> Result<(), ConfigError> {
             return Err(ConfigError::EmptyCommand {
                 harness: harness.to_string(),
             });
+        }
+        if let Some(command) = &settings.command {
+            check_command(format!("harnesses.{harness}.command"), command)?;
         }
         for env in &settings.env {
             if !is_env_name(env) {
@@ -128,6 +137,32 @@ fn validate(config: &WorkcellConfig) -> Result<(), ConfigError> {
     validate_environment(config)
 }
 
+/// The rules of an agent's `git_identity`.
+fn check_git_identity(identity: &GitIdentity) -> Result<(), GitIdentityError> {
+    for (field, value) in [("name", &identity.name), ("email", &identity.email)] {
+        if value.trim().is_empty() {
+            return Err(GitIdentityError::Empty { field });
+        }
+        if value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(GitIdentityError::ControlChar { field });
+        }
+    }
+    if identity.name.contains(['<', '>']) {
+        return Err(GitIdentityError::NameAngleBracket);
+    }
+    let email = identity.email.as_str();
+    let shaped = email.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+    });
+    if !shaped || email.contains(|c: char| c.is_whitespace() || c == '<' || c == '>') {
+        return Err(GitIdentityError::EmailShape);
+    }
+    Ok(())
+}
+
 /// Same test the engine applies to `sessions_root`.
 pub(crate) fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || std::path::Path::new(path).is_absolute()
@@ -138,8 +173,30 @@ fn has_empty_domain(domains: &[String]) -> bool {
     domains.iter().any(String::is_empty)
 }
 
+/// The engine's rule for a command, so that no engine config is written that it refuses.
+fn check_command(field: String, command: &str) -> Result<(), ConfigError> {
+    if is_bare_or_absolute_command(command) {
+        return Ok(());
+    }
+    Err(ConfigError::RelativeCommand {
+        field,
+        value: command.to_owned(),
+    })
+}
+
+/// Refuse the first loopback entry of the allow-list `list`, by the engine's rule.
+fn check_no_loopback(list: &'static str, entries: &[String]) -> Result<(), ConfigError> {
+    match entries.iter().find(|entry| is_loopback_entry(entry)) {
+        Some(entry) => Err(ConfigError::LoopbackDomain {
+            list,
+            entry: entry.clone(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// The `sessions_root`, `workspace`, `command_timeout_seconds`, `command_allowed_domains`,
-/// `harness_user`, `sandbox` and `model_proxy` sections.
+/// `harness_user`, `sandbox`, `model_proxy` and `forge` sections.
 fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
     if let Some(root) = &config.sessions_root
         && !is_absolute(root)
@@ -155,6 +212,7 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
     if has_empty_domain(&config.command_allowed_domains) {
         return Err(ConfigError::EmptyCommandAllowedDomain);
     }
+    check_no_loopback("command_allowed_domains", &config.command_allowed_domains)?;
     if let Some(user) = &config.harness_user {
         // One range check, the engine's, so the two cannot drift.
         user.validate().map_err(|err| match err {
@@ -184,6 +242,9 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
                 if sandbox.command.as_deref() == Some("") {
                     return Err(ConfigError::EmptySandboxCommand);
                 }
+                if let Some(command) = &sandbox.command {
+                    check_command("sandbox.command".to_owned(), command)?;
+                }
                 if let Some(path) = sandbox.deny_read.iter().flatten().find(|p| !is_absolute(p)) {
                     return Err(ConfigError::RelativeDenyRead { path: path.clone() });
                 }
@@ -194,11 +255,16 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
                 {
                     return Err(ConfigError::EmptyAllowedDomain);
                 }
+                check_no_loopback(
+                    "sandbox.allowed_domains",
+                    sandbox.allowed_domains.as_deref().unwrap_or_default(),
+                )?;
             }
         }
     }
     model_proxy_host(config)?;
-    crate::gateway::plan(config)?;
+    let gateway = crate::gateway::plan(config)?;
+    crate::forge::plan(config, gateway.as_ref())?;
     Ok(())
 }
 
@@ -206,8 +272,9 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
 ///
 /// Under srt (also the default with no `sandbox` section) every request leaves through srt's
 /// proxy, which refuses single-label names, and srt's `NO_PROXY` makes an IPv4 literal bypass
-/// it. So the host must be a name with two or more labels and not an IPv4 literal. With
-/// `sandbox: none` those two rules do not apply.
+/// it. So the host must be a name with two or more labels and not an IPv4 literal. The host also
+/// goes into the sandbox's allow-list, so it must be one the engine accepts there
+/// ([`is_loopback_entry`]). With `sandbox: none` those rules do not apply.
 pub(crate) fn model_proxy_host(
     config: &WorkcellConfig,
 ) -> Result<Option<String>, ModelProxyUrlError> {
@@ -228,6 +295,9 @@ pub(crate) fn model_proxy_host(
         }
         if !host.contains('.') {
             return Err(ModelProxyUrlError::SingleLabelUnderSrt);
+        }
+        if is_loopback_entry(&host) {
+            return Err(ModelProxyUrlError::LoopbackUnderSrt);
         }
     }
     Ok(Some(host))
@@ -628,6 +698,42 @@ mod tests {
     }
 
     #[test]
+    fn a_loopback_proxy_host_is_refused_under_srt_only() {
+        let yaml =
+            |sandbox: &str, url: &str| with_tail(&format!("{sandbox}model_proxy:\n  url: {url}\n"));
+        let srt = "sandbox:\n  kind: srt\n";
+        let none = "sandbox:\n  kind: none\n";
+        let loopback = ModelProxyUrlError::LoopbackUnderSrt;
+        // Each has two labels and is not all digits, so only the loopback rule refuses it.
+        let urls = [
+            "http://proxy.localhost:8080",
+            "http://a.b.localhost:8080",
+            "http://0x7f.0x1:8080",
+        ];
+        for url in urls {
+            for sandbox in [srt, ""] {
+                assert!(
+                    matches!(err(&yaml(sandbox, url)), ConfigError::ModelProxyUrl(w) if w == loopback),
+                    "{sandbox:?} {url}"
+                );
+            }
+            assert!(load(&yaml(none, url)).is_ok(), "{url}");
+        }
+        // A trailing dot is refused by the URL parser, before the sandbox kind matters.
+        for sandbox in [srt, none, ""] {
+            assert!(
+                matches!(
+                    err(&yaml(sandbox, "http://a.b.localhost.:8080")),
+                    ConfigError::ModelProxyUrl(ModelProxyUrlError::TrailingDot)
+                ),
+                "{sandbox:?}"
+            );
+        }
+        assert!(load(&yaml(srt, "http://model-proxy.workcell.internal:4000")).is_ok());
+        assert!(!loopback.to_string().contains("://"));
+    }
+
+    #[test]
     fn the_environment_sections_are_optional_and_load() {
         let config = load(SAMPLE).unwrap();
         assert!(config.sessions_root.is_none() && config.sandbox.is_none());
@@ -889,5 +995,72 @@ mod tests {
             "file: \"\"",
         ));
         assert!(!empty.to_string().contains("/run/secrets"));
+    }
+
+    /// Agent `b`'s `git_identity` with these lines; agent `a` has none.
+    fn identity_yaml(lines: &str) -> String {
+        format!(
+            "version: 1\nharness: claude-code\nagents:\n  a: {{}}\n  b:\n    git_identity:\n{lines}"
+        )
+    }
+
+    /// `name` and `email` are YAML double-quoted scalars, so their escapes are YAML's.
+    fn identity(name: &str, email: &str) -> String {
+        identity_yaml(&format!(
+            "      name: \"{name}\"\n      email: \"{email}\"\n"
+        ))
+    }
+
+    #[test]
+    fn a_bad_git_identity_is_refused_and_names_the_agent() {
+        use GitIdentityError::{ControlChar, EmailShape, Empty, NameAngleBracket};
+        const NAME: &str = "Workcell Agent";
+        const EMAIL: &str = "agent@example.com";
+        assert!(load(&identity(NAME, EMAIL)).is_ok());
+        let mut cases = vec![
+            ("", EMAIL, Empty { field: "name" }),
+            ("   ", EMAIL, Empty { field: "name" }),
+            (NAME, "", Empty { field: "email" }),
+            (r"Workcell\tAgent", EMAIL, ControlChar { field: "name" }),
+            (r"Workcell\nAgent", EMAIL, ControlChar { field: "name" }),
+            (r"Workcell\u2028Agent", EMAIL, ControlChar { field: "name" }),
+            ("Workcell <Agent", EMAIL, NameAngleBracket),
+            ("Workcell> Agent", EMAIL, NameAngleBracket),
+        ];
+        for email in ["a", "@b", "a@", "a@@b", "a b@c", "<a@b>"] {
+            cases.push((NAME, email, EmailShape));
+        }
+        for (name, email, want) in cases {
+            let error = err(&identity(name, email));
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::GitIdentity { agent, problem }
+                        if agent == "b" && *problem == want
+                ),
+                "{name:?} {email:?}: {error:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("agents.b.git_identity is not valid: "),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_git_identity_needs_both_fields_and_no_other() {
+        for lines in [
+            "      email: agent@example.com\n",
+            "      name: Workcell Agent\n",
+            "      name: Workcell Agent\n      email: agent@example.com\n      extra: 1\n",
+        ] {
+            let error = err(&identity_yaml(lines));
+            assert!(
+                matches!(error, ConfigError::Yaml { .. }),
+                "{lines}: {error:?}"
+            );
+        }
     }
 }

@@ -1,0 +1,15 @@
+version: 1
+harness: claude-code
+agents:
+  coder: {}
+secrets:
+  example-model-key:
+    file: /run/secrets/example-model-key
+model_proxy:
+  url: http://model-proxy.workcell.internal:4000
+  gateway:
+    provider: anthropic
+    secret: example-model-key
+sandbox:
+  kind: srt
+  allowed_domains: [registry.example.com, "127.0.0.1:4000"]

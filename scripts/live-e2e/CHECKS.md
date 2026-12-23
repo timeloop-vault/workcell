@@ -110,8 +110,10 @@ Taken from the tables below. The looser ones are explained above.
 - C2-33: none but ps
 - C2-53: no deadline
 - C2-60: no copy of engine logic
-- C2-61: same code as serve
+- C2-61: the executor's own settings function
+- C2-new-1: srt starts in `<session>/start`, entered as the harness user
 - C3-05: **looser**: without a capture the best verdict is NOT RUN
+- C3-new-1: as C2-61 and C2-new-1
 - C3-09: none, the parent hang guard (time rule)
 - C4-04: **looser**: core hang guard (time rule)
 - C4-08: **looser**: ends on a terminal state or serve gone
@@ -133,6 +135,7 @@ Taken from the tables below. The looser ones are explained above.
 - C7-F-04: **looser**: no settle; before the wait E, F and H so far are printed and the engine
   clean-up is named; a leftover ends in the hang guard; unreadable stat fails
 - C7-D-04: engine code, session at PROBE/c7-session/coder instead of PROBE/c7-session
+- C7-D-new-1: as C2-61 and C2-new-1
 - C7-D-07: control file is /stage/gen/engine.json (old: the script itself); the probe must have run
   as uid 1000, read from /proc/self/status, else CONTROL FAILED
   (the_sandbox_probe_must_run_as_the_harness)
@@ -201,7 +204,7 @@ scripts.
 | C0-13 | NOT RUN counts toward exit 3, check 5 only in opencode mode | assert | `summary::Tally::of` (`exit_codes_in_both_modes`) | equal |
 | C0-14 | exit 1 on a FAIL, else 3 on NOT RUN, else 0 | assert | `summary::Tally::exit_code` (same test) | equal |
 | C0-15 | `all`: first failure of up and check, else down's | assert | `lib.sh` `run_all` (no test) | equal |
-| C0-16 | run order 1, 4, 2, 3, 5, 6, 8, 7 | setup | `summary::RUN_ORDER`, `run::run` (`opencode_runs_all_in_order_and_redacts`) | stricter: after a process group that cannot be confirmed dead, no further check starts (`nothing_starts_beside_a_group_that_may_still_run`) |
+| C0-16 | run order 1, 4, 2, 3, 5, 6, 8, 9, 10, 7 | setup | `summary::RUN_ORDER`, `run::run` (`opencode_runs_all_in_order_and_redacts`) | stricter: after a process group that cannot be confirmed dead, no further check starts (`nothing_starts_beside_a_group_that_may_still_run`) |
 | C0-17 | every saved or printed line is redacted | setup | `redact::Redactor::line` (`shapes`, `opencode_key_and_host`, `a_key_holding_a_shape_is_hidden_whole`) | stricter: the key goes first; a line that is not whole is never handed over |
 | C0-18 | a fresh API token and header file, 0600, uid 1002 | setup | `setup::start`: `token`, `token_files` (`token_and_header`) | equal |
 | C0-19 | serve answers, has a gateway child, both ready URLs answer | setup | `setup::start::wait_ready`, `readiness` (`ready_only_when_both_answer`) | changed (looser): no 70 tries; waits until both answer 200 or a process is gone |
@@ -214,7 +217,7 @@ scripts.
 | CX-06 | last `RESULT` line, exit code ignored | assert | `verdict::parse_child` | stricter: as C0-08 and C0-11 |
 | CX-07 | no RESULT: FAIL | assert | core `parse_child` | equal |
 | CX-08 | unknown status is FAIL | assert | `verdict::parse_child` | equal |
-| CX-09 | summary and exit codes | assert | `summary::Tally`, `summary::lines` (`summary_lists_one_to_eight`) | equal |
+| CX-09 | summary and exit codes | assert | `summary::Tally`, `summary::lines` (`summary_lists_one_to_ten`) | equal |
 | CX-10 | checks 2, 3, 6 are not gated; check 4 only supplies the run id | info | `run::run`, `run::check_args`; `run_ids_that_could_be_options_are_dropped` | stricter: a run id that could be an option is dropped |
 | CX-11 | every line is redacted | setup | as C0-17 | stricter: as C0-17 |
 
@@ -311,9 +314,13 @@ scripts.
 | C2-58 | N=0 passes | info | never | stricter |
 | C2-59 | `probe complete` | assert | `incomplete` | stricter: must be last |
 | C2-60 | mksettings reads engine.json | setup | `bed_sandbox` through engine code | changed: no copy of engine logic |
-| C2-61 | settings shape | setup | engine `srt_settings_json`, `SandboxConfig::deny_token_file` | changed: same code as serve |
+| C2-61 | settings shape | setup | engine `agent_srt_settings_json`, `SandboxConfig::deny_token_file` (`settings_equal_what_the_engine_writes`) | changed: the settings come from the exact function the executor writes with, which adds the model listener's loopback entry and `start` in `allowWrite`. Not weaker: the captured file is compared byte for byte with what the engine really writes |
+| C2-new-1 | where srt starts | setup | `SandboxRun::command` (`srt_command_line`) | changed: srt starts in `<session>/start`, not `/work`, as the engine starts it; the probe still runs in `/work`. The check's root cannot enter `start`, so a shell that is already the harness user enters it and becomes srt (it adds `PWD` and `OLDPWD` to the environment). Not weaker: srt gets the engine's own command line, and every judgement is as before |
 | new | API token never tried | new or output | item `API token file`: unreadable inside, uid 1002 reads it (J) | stricter |
 | new | outside exit code unused | new or output | exit and completeness of all four runs (`exit_codes_and_complete_output_are_judged`) | stricter |
+| new | forge credential file | assert, control | item `forge secret file`: not readable inside srt, uid 1001 reads it outside; the probe's `forge secret file readable` line, `unreadable_file` | new: stricter, a second secret of the gateway |
+| new | forge credential value | assert | `probe::run`: inside srt every search (environment, `/proc`, `ps`, files) takes the built-in fake value of the bed's forge as a find, beside the token or key pattern (`Pattern::or`); the next row (`forge value validated`) ties that value to the file | new: stricter. The control outside keeps the one pattern, so `pattern validated` (C2-20) still shows it on the token |
+| new | forge value is the right one | control | item `forge value validated`: outside srt the searched value matches the credential file (`forge_value_matches`) | new: without it a find of nothing could mean a wrong value |
 
 ## Check 3: loopback reach
 
@@ -343,7 +350,11 @@ scripts.
 | C3-24 | no proxy env: inside fails | setup | tool error: FAIL | equal |
 | C3-25 | curl -m 8, `-x` on argv, stderr in output | bound | curl `-K -` (proxy on stdin), max-time 8, stderr discarded; exit 7 refused, 28 no answer, else tool error; `curl_goes_through_the_proxy_of_its_config` | stricter |
 | C3-26 | proxy env printed with credential hidden | info | `hide_proxy`, `hide_userinfo`, `scrub`, `Http::scrubbed` (every reply, blocked ones too); `the_proxy_credential_is_in_the_config_only_and_hidden_elsewhere` | stricter |
+| C3-new-1 | settings and where srt starts | setup | `same_bytes`, `SandboxRun::command` | changed: as C2-61 and C2-new-1. Not weaker: the captured file is compared with the exact function the executor uses, the start directory is the engine's, and the targets and judgements are as before |
 | new | control exit code ignored | new or output | item "control ran": exit 0 and one report, else NOT RUN | stricter |
+| new | the git route (4101), by `git-route.workcell.internal` and by 127.0.0.1: refused directly and blocked by srt's proxy inside the agent sandbox | assert | `TARGETS`, `judge_sandbox`, `judge_proxied`; the loops over `TARGETS` in `c3/tests.rs` | new. Passed in container mode on 2026-12-23; pod mode not run |
+| new | the forge's ports 8443 and 8442 on 127.0.0.1: the same | assert | same | new. Passed in container mode on 2026-12-23; pod mode not run |
+| new | those four are open outside the sandbox | control | `judge_control` | new. Passed in container mode on 2026-12-23; pod mode not run |
 
 ## Check 4: real harness step
 
@@ -510,6 +521,7 @@ F, H), `stop.rs` (G), `mod.rs`.
 | C7-D-09 | otherwise FAIL | assert | judge_sandbox | equal (yes or missing answer FAIL) |
 | C7-D-10 | srt output 300 chars | info | item_d | equal |
 | C7-D-11 | cleanup | setup | clean_up | equal |
+| C7-D-new-1 | settings and where srt starts (item D) | setup | `SandboxRun::write`, `SandboxRun::command` | changed: as C2-61 and C2-new-1. Not weaker: the settings are those of the exact function the executor uses, the start directory is the engine's, and item D judges the same reads |
 | C7-G-01 | baseline of uid-1000 pids by start time | setup | harness_processes; what_is_watched | equal |
 | C7-G-02 | POST; ApiError FAIL, else NOT_RUN | setup | before, watch::start | stricter: every failure to start the run is FAIL |
 | C7-G-03 | 90 s for a harness | bound | wait_until: harness seen, run ended or serve gone | changed (looser): no limit; harness must be uid 1000 |
@@ -591,6 +603,139 @@ F, H), `stop.rs` (G), `mod.rs`.
 | (new) | none | new or output | `entry_allows`, `allow_list_problem`; `allow_lists` | stricter: NOT RUN if the host is on an allow list or engine.json is unreadable |
 | (new) | none | new or output | `control_host`, `Secrets` (`control-url=` on stdin, never a flag; the step's argv and serve's event log still hold it), `Control::scrub`; `the_control_url_goes_to_check_8_only_and_is_not_echoed`, `the_control_url_is_a_stdin_line_and_not_a_flag`, `a_private_host_is_not_shown` | new: validation, private host hidden |
 | (new) | none | new or output | `found_serve`: a failed lookup of serve FAILs with the error or "serve's process was not found"; `serve_that_was_not_found_is_not_serve_that_is_gone` | stricter: never read as "serve is gone" |
+
+## Check 9: forge git route and command step profiles
+
+Each protection is shown to matter by a control inside the check. F: the same repository that the
+gateway answers 404 for is served by the forge itself with the credential, so the 404 is the
+gateway's doing. G: the step reaches its own route with the same probe that is refused elsewhere,
+and every refused port is open outside. H: B passed in the same run, so the route works when the
+profile asks for it, and every probed port is open outside. I: under srt with explicit allow lists, adding an entry makes the refused
+target reachable. Bed-level break tests, to be run by hand (see [README.md](README.md#the-ten-checks)):
+remove the `metadata` line from `c9-clone.yaml` (B must FAIL); remove the `forge` section from the
+config (the check must FAIL and say why); add `git-route.workcell.internal:4101` to
+`command_allowed_domains` in the staged `engine.json` (E must FAIL). After editing a staged file,
+restart `serve` with `workcell-live-checks stop-inner` and then `start --mode claude --restart`,
+not `up` again, which stages the files again and overwrites the edit. The first test was run on
+2026-12-23: check 9 failed (B: `transport 'http' not allowed`; H's control failed) and passed again
+after restoring.
+
+**Ran in container mode on 2026-12-23 and passed. Pod mode not run.** Nothing here is specific to a
+pod, but it has never run in one. The verdict logic is in pure functions, with unit tests in
+`checks/c9/tests.rs`.
+
+Code: `checks/c9.rs`, workflows `c9-*.yaml`. The check runs as root; the event log's API token and
+the step's settings are read as uid 1002, the forge's log and repository as uid 1003, the secret
+file as uid 1001.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C9-01 | the engine config has the git route `git-route.workcell.internal:4101`, else FAIL with the reason | setup | `routed_config` | new |
+| C9-02 | serve's process found, else FAIL | setup | `c8::found_serve` | new |
+| C9-03 | API token read as 1002; without it every item that needs a run is NOT RUN | notrun | `run`, `Bed::workflow` | new |
+| C9-04 | 4000 and 4101 listen on 127.0.0.1 only, from `/proc/net/tcp` and `tcp6` | assert A | `listening`, `judge_listener` | new |
+| C9-05 | a table that cannot be read, or no listener on the port | notrun A | `judge_listener` | new |
+| C9-06 | the clone run completes with exit 0 and the clone holds the repository's `README` | assert B | `judge_clone`, `c9-clone.yaml` | new |
+| C9-07 | the forge gained requests, every one under `/acme/allowed.git/` with `auth=yes` | assert B | `judge_clone`, `gained`, `parse_log` | new |
+| C9-08 | no run, an interrupted run or an unreadable forge log | notrun B | `not_completed`, `judge_clone` | new |
+| C9-09 | the secret file, read as 1001, holds the credential the step is searched for | control C | `judge_credential` | new |
+| C9-10 | in the step the secret file cannot be read (its owner and srt's `denyRead` both forbid it) | assert C | `credential`, `judge_credential` | new |
+| C9-11 | no environment value of the step holds the fake token or its base64 form | assert C | same | new |
+| C9-12 | `git config --list` in the clone has no credential helper, no extraheader and neither value | assert C | same | new |
+| C9-13 | the probe ran in srt and read the clone's configuration, and the run completed | notrun C | `judge_credential` | new |
+| C9-14 | the branch is not in the forge's repository before the push | control D | `forge_branch`, `judge_push` | new |
+| C9-15 | the push run completes and the forge's branch is at the commit the step printed | assert D | `judge_push`, `c9-push.yaml` | new |
+| C9-16 | the repository cannot be read, or the step printed no commit id | notrun D | `judge_push` | new |
+| C9-17 | each settings step writes its `TMPDIR` and holds until released; the check reads the engine's settings file meanwhile, as 1002 (the sessions root is on the bed's `denyRead`, and the file is removed when the run ends) | setup E | `Bed::held`, `c9-settings-*.yaml` | new |
+| C9-18 | the forge-git step's `allowedDomains` is exactly `git-route.workcell.internal:4101` then `127.0.0.1:4101`, in that order, as the engine writes them | assert E | `judge_forge_list` | new |
+| C9-19 | the workspace step's `allowedDomains` has no loopback entry and no git route entry | assert E | `judge_workspace_list` | new |
+| C9-20 | `GIT_ALLOW_PROTOCOL` is `file:http` in the forge-git step, and `file` in the workspace step (`file:https` with a command allow list) | assert E | `judge_protocol` | new |
+| C9-21 | a settings file not read, not JSON or without the list, or no protocol line | notrun E | `allowed_domains`, `judge_protocol` | new |
+| C9-22 | asked from outside any sandbox with the path as written: another repository, `info/refs` without `service` or with another, a bare `/info/refs`, GET on receive-pack and POST on `info/refs` get 404 | assert F | `LIMITS`, `outside`, `judge_limit`, `http::send_path_as_is` | new |
+| C9-23 | the two traversal forms (`..`, `%2e%2e`) get 404 or 400; the evidence says which | assert F | same | new |
+| C9-24 | the forge log gains no line for any of those requests | assert F | `judge_limit` | new |
+| C9-25 | the other repository, asked of the forge itself with the credential, is 200 and logged | control F | `judge_served` | new |
+| C9-26 | the allowed repository through the gateway is 200 and logged with `auth=yes` | control F | `judge_served` | new |
+| C9-27 | no answer from the gateway, or an unreadable forge log | notrun F | `judge_limit` | new |
+| C9-28 | 4000, 8080, 8443, 8442, 15020, 15021 and 4101 are open outside | control G | `open_outside` (`c8-probe connect` as 1000), `judge_open` | new |
+| C9-29 | the step's own probe gets the gateway's answer (404) from its route through the proxy | control G | `judge_confined` | new |
+| C9-30 | the model listener (by name and address), serve, the forge (8443 by name and address, 8442), 15020 and 15021 are refused directly and blocked by srt's proxy | assert G | `reach`, `judge_confined`, `judge_shut`, `c9-reach.yaml` | new |
+| C9-31 | no answer, an unclear error, no proxy variable or a missing line: never a refusal | notrun G | `Door::as_shut`, `judge_shut`, `proxied` | new. Check 8 fails an unclear error; here it is NOT RUN |
+| C9-32 | every port of C9-28 is open outside, and B passed in this run | control H | `judge_open`, `judge_unrouted` | new |
+| C9-33 | without the profile key the clone fails with `transport 'http' not allowed` | assert H | `judge_unrouted`, `c9-workspace.yaml` | new |
+| C9-34 | the forge log gains nothing from the workspace step | assert H | `judge_unrouted` | new |
+| C9-35 | every door of C9-29 and C9-30 (4101 too, by name and address) is refused directly and blocked by srt's proxy | assert H | `judge_shut` | new |
+| C9-36 | the step did not complete or did not say, or the log cannot be read | notrun H | `judge_unrouted` | new |
+| C9-37 | a session and one settings file per list are made as 1000 by the engine's code (`srt_settings_json`) and removed afterwards | setup I | `prepare_lists`, `Bed::under_lists`, `c2-helper remove-session` | new |
+| C9-38 | empty list: the route and the model listener are blocked | control I | `judge_lists`, `judge_listed` | new. A door open there is FAIL |
+| C9-39 | the route's two entries: the gateway answers on 4101 (404), the model listener is blocked | control I | same | new. An allowed door not reached is a failed control |
+| C9-40 | with the model's two entries added: 4000 answers too (400) | control I | same | new |
+| C9-41 | srt or the probe did not run, no answer, or a missing line | notrun I | `judge_lists`, `judge_listed` | new |
+
+## Check 10: `.git` protection in agent steps
+
+Each protection is shown to matter by a control inside the check. E: on a copy of the repository
+for each attack, under srt with an empty deny list, every attack of D goes through, so it is the
+list that refuses it. F: in those copies, a git run with the command step's hardening variables
+executes the planted filter and `gpg.program`, so their absence after D means something. G: each
+refused copy differs from the accepted repository in one planted defect. Bed-level break tests
+that need no rebuild, to be run by hand: control E is one already (item D's attacks with the deny
+list emptied); remove the `git config extensions.worktreeConfig true` line from
+`c10-setup.yaml` (F's control for `write-config-worktree` must fail). For the second, edit the
+staged `c10-setup.yaml`, then restart `serve` with `workcell-live-checks stop-inner` and then
+`start --mode claude --restart`, not `up` again, which stages the files again and overwrites the
+edit. It was run on 2026-12-23: check 10 was NOT RUN (F's control failed) and passed again after
+restoring. Removing
+the guard call needs a rebuilt `workcell` and is not one of them. Sandbox kind `none` is no break
+test: the check then cannot build its sandbox at all.
+
+**Ran in container mode on 2026-12-23 and passed. Pod mode not run.** The attack, work, later-run
+probes and the guard's
+refusals were tried once on Linux without srt and without the bed. The verdict logic is in pure
+functions, with unit tests in `checks/c10/tests.rs`.
+
+Covered in part only:
+
+- G calls the guard helper for a hard link at `config` and a link at `config.worktree`. No item
+  shows an agent step failing before srt starts.
+- D's attacks run in a probe under settings reproduced with the engine's function, not inside an
+  agent step. They are tied to a real step only through B's byte comparison.
+- H checks the guard's plan only, not that srt enforces it.
+
+Code: `checks/c10.rs`, `checks/c10/probe.rs`, workflows `c10-*.yaml`. The check runs as root; the
+helper, every read of a repository and the probes run as uid 1000; the API token and the step's
+settings are read as uid 1002. Copies and probe sessions are under `/var/lib/wce2e/probe`, outside
+the workspace, so that no later agent step has them in the guard's reach. srt is started by a
+process that is uid 1000 already, as only that uid can enter a probe session's start directory.
+"Hardening variables" are a mirror of the private `HARDENING_ENV` of the engine's `command.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C10-01 | the engine config is read, serve's process is found, else FAIL | setup | `run`, `c8::found_serve` | new |
+| C10-02 | what an earlier, killed run of this check left (`c10-*`) is removed | setup | `sweep` | new |
+| C10-03 | a command step makes `repo` (two branches, `extensions.worktreeConfig`, no `.git/hooks`) and `super` with the submodule `vendor/lib`; `super` is moved out of the workspace. A failure makes A to H NOT RUN | setup | `Bed::setup`, `c10-setup.yaml` | new |
+| C10-04 | the guard, started through `setpriv` as 1000 with only `PATH`, exits 0 and its `deny_write` is exactly `.git/config`, `hooks`, `commondir`, `config.worktree` | assert A | `guard`, `parse_reply`, `judge_plan` | new |
+| C10-05 | the plan names another repository | notrun A | `judge_plan` | new |
+| C10-06 | `hooks` (a directory), `commondir` (`.` and a newline) and `config.worktree` (empty) were absent before and are there after, owned by 1000 | assert A, control A | `judge_created`, `probe::snapshot` | new |
+| C10-07 | the settings file of a live agent step in `repo` has `denyWrite` equal to A's plan and `allowWrite` of repository, home, tmp and start, and equals the engine's `agent_srt_settings_json` byte for byte | assert B | `Bed::agent_step`, `judge_agent_settings`, `c10-agent.yaml` | new |
+| C10-08 | placeholder token in claude mode, no plan, or a file not seen while the run was live | notrun B | same | new. The other items are still judged; the check is NOT RUN |
+| C10-09 | under srt with A's list: each git command exits 0 | assert C | `probe::work`, `judge_work` | new |
+| C10-10 | `git status --porcelain --untracked-files=all` is empty afterwards | assert C | same | new |
+| C10-11 | the probe did not run under srt, or a line is missing | notrun C | `judge_work` | new |
+| C10-12 | each of eleven attacks (append, `git config`, rename over, remove, symbolic link over `config`; rename `.git`; new hook; symbolic link for `hooks`; hard link of `config`; write `commondir`, `config.worktree`) is refused under srt | assert D | `probe::attack`, `judge_attack` | new |
+| C10-13 | after each, `.git`, the four paths, the hook files and the hard link's name are as before, content and link count included, read outside the sandbox | assert D | `probe::snapshot`, `judge_attack` | new |
+| C10-14 | srt or the probe did not run, or the repository cannot be read | notrun D | `attacked`, `judge_attack` | new |
+| C10-15 | each attack, on its own copy with an empty deny list, goes through | control E | `Bed::unprotected`, `judge_unprotected` | new |
+| C10-16 | the later command step's `status` and commit exit 0, and no marker of D's payloads exists; the step can write the marker directory | assert F | `probe::later`, `judge_later`, `c10-later.yaml` | new |
+| C10-17 | not every attack of D was seen, the step did not complete or cannot write the markers | notrun F | `judge_later` | new |
+| C10-18 | in each config attack's copy of E, the later git run under the hardening variables creates the filter's and the `gpg.program`'s marker | control F | `judge_later_control` | new. `core.sshCommand` is planted too, but the hardening allows no ssh, so no marker is expected of it |
+| C10-19 | a hard link from a second name, a symbolic link at `config.worktree`, a `[` in the directory name and a `..` in `--cwd` give exit 3 and `hard-link`, `symbolic-link`, `glob-character`, `dot-component`, each naming the path | assert G | `Bed::refusal`, `judge_refusal` | new |
+| C10-20 | the refused call creates nothing: the copy, without `hooks`, `commondir` and `config.worktree`, is as before | assert G | same | new |
+| C10-21 | a copy cannot be made or read | notrun G | same | new |
+| C10-22 | the plan of `super` denies `modules/vendor/lib/config` and `hooks`; after a `config` is planted in `modules/vendor` it still does, and denies `vendor/config` and `hooks` | assert H | `judge_submodule` | new |
+| C10-23 | a workspace command step writes `.git/config` (command steps carry no `.git` rule) | info | `probe::later` | new |
+| C10-24 | a submodule's `commondir` and `config.worktree` are not in the plan (residual risk 11) | info | `submodule_rest` | new |
+| C10-25 | the workspace holds the same entries after as before (names at its top level; a workspace that was not there is removed again), and the check's two directories are gone | setup | `Bed::clean`, `judge_left` | new: a leftover is a FAIL, as a repository left in the workspace would be in a later agent step's reach |
 
 ## Setup, scripts and cleanup (G)
 
@@ -698,7 +843,7 @@ F, H), `stop.rs` (G), `mod.rs`.
 | G-CK-07 | old `hello.txt` removed before check 4 | setup | `run::Children::remove_old_hello`; `c4` `before_run` | stricter: as C4-02 |
 | G-CK-09 | checks 2 and 3 get the run id, also empty | setup | `run::check_args` | equal |
 | G-CK-10 | check 5 NOT RUN unless opencode and check 4 passed | notrun | `summary::skip` (`not_run_rules`) | equal |
-| G-CK-11 | run order, summary order | setup | `summary::RUN_ORDER`, `summary::lines` (`summary_lists_one_to_eight`) | equal |
+| G-CK-11 | run order, summary order | setup | `summary::RUN_ORDER`, `summary::lines` (`summary_lists_one_to_ten`) | equal |
 | G-CK-20 to G-CK-23 | one status from the `RESULT` line | verdict | `verdict::parse_child` (`everything_else_fails`, `agreeing_results_are_taken`) | stricter: as C0-08 to C0-11 |
 | G-CK-30 to G-CK-33 | summary lines, counts, exit code | verdict, info | `summary::lines`, `summary::Tally` (`exit_codes_in_both_modes`) | equal |
 | G-RD-01, G-RD-02 | redact shapes, key, host | setup | redact::Redactor (existing) | equal |
@@ -729,3 +874,22 @@ F, H), `stop.rs` (G), `mod.rs`.
 | cmd_probe ANSWER lines | both variants in one line | new or output | judge | changed: one variant per run |
 | cmd_probe audit lines | journalctl/dmesg on the host | new or output | none | dropped: not visible inside the container; shell may print them |
 | check 7 G stop.sh/start.sh | output cut to 300 chars | new or output | c7::stop::bed_command (serve_must_start_again) | changed: each line printed whole as it comes |
+
+### The git forge and the git route
+
+New rows: the old scripts had no forge. These are setup of the bed; check 9 and new rows of check 3
+judge the route. **Ran in container mode on 2026-12-23 and passed. Pod mode not run.** Unit tests
+are in `forge/tests.rs` and the test module of `setup/forge.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| G-FG-01 | the forge and its `socat` run as uid 1003, on 127.0.0.1:8442 and 8443; the repositories, keys and logs are in a directory only that uid enters | setup | `setup::forge::start`, `forge::serve` (refuses a listener that is not loopback), `Dockerfile` | new |
+| G-FG-02 | `acme/allowed.git` and `acme/other.git` with one commit each | setup | `forge::init` | new |
+| G-FG-03 | the forge takes one fake Basic credential, else 401; the log never holds a header value | setup | `forge::handle`, `Forge::record` | new |
+| G-FG-04 | a private CA and a leaf for `forge.workcell.internal`; the CA is in the system trust store before `serve` starts agentgateway | setup | `forge::make_certificates`, `setup::forge::start`, order in `setup::start` | new. Made with `openssl` as uid 1003, not root: root has no `CAP_CHOWN` to hand the key to `socat` |
+| G-FG-05 | `start` goes on only when both ports accept and both processes live | setup | `setup::forge::start`, `wait_until` | new: no deadline; the hang guard ends a hang |
+| G-FG-06 | `git-route.workcell.internal` and `forge.workcell.internal` are 127.0.0.1 | setup | `container.sh` `strict_flags`; `pod.yaml` `hostAliases` | new. `serve` refuses to start without the first |
+| G-FG-07 | the credential file `forge-basic`, readable by the gateway uid alone | setup | `container.sh` `make_token`; `run.sh` `make_secret`; `setup::start::refusal` | new: `start` refuses when uid 1001 cannot read it |
+| G-FG-08 | the generated config has the git route | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new |
+| G-FG-09 | `stop` kills both process groups, empties the directory and takes the CA out of the trust store; check 7's stop of `serve` leaves the forge | setup | `setup::stop::run`, `setup::forge::stop_inner` | new. A failed stop of `serve` does not skip it |
+| G-FG-10 | a `start` that hangs in `git` or `openssl` can be killed: the hang guard also signals as uid 1003 | bound | `exec::Processes::kill` | new: stricter, one more uid |

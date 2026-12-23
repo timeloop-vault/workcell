@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use workcell_config::{
-    AGENTGATEWAY_CONFIG_PATH, CLAUDE_SETTINGS_PATH, ConfigError, ENGINE_JSON_PATH, GatewayError,
-    GeneratedFile, OPENCODE_CONFIG_PATH, generate, generate_for, load, write_tree,
+    AGENTGATEWAY_CONFIG_PATH, CLAUDE_SETTINGS_PATH, ConfigError, ENGINE_JSON_PATH, ForgeError,
+    GatewayError, GeneratedFile, GitIdentityError, OPENCODE_CONFIG_PATH, generate, generate_for,
+    load, write_tree,
 };
 use workcell_engine::acp::{AcpExecutor, OPENCODE_CONFIG_ENV};
 use workcell_engine::{EngineConfig, HarnessKind, PermissionAction, PermissionKind};
@@ -180,6 +181,71 @@ fn gateway_launch_files() -> Vec<GeneratedFile> {
 #[test]
 fn golden_gateway_launch() {
     check_golden("gateway-launch/expected", &gateway_launch_files());
+}
+
+#[test]
+fn golden_forge_git() {
+    let yaml = fs::read_to_string(fixtures().join("forge-git/workcell.yaml")).unwrap();
+    let config = load(&yaml).unwrap();
+    for (dir, harness) in [
+        ("forge-git/expected", HarnessKind::ClaudeCode),
+        ("forge-git/expected-opencode", HarnessKind::Opencode),
+    ] {
+        check_golden(dir, &generate_for(&config, harness).unwrap());
+    }
+}
+
+fn forge_files(fixture: &str, harness: HarnessKind) -> Vec<GeneratedFile> {
+    let path = fixtures().join(fixture).join("workcell.yaml");
+    generate_for(&load(&fs::read_to_string(path).unwrap()).unwrap(), harness).unwrap()
+}
+
+#[test]
+fn golden_forge_git_fetch_only() {
+    check_golden(
+        "forge-git-fetch-only/expected",
+        &forge_files("forge-git-fetch-only", HarnessKind::ClaudeCode),
+    );
+}
+
+#[test]
+fn the_forge_secret_is_only_ever_a_reference() {
+    for (fixture, reference) in [
+        ("forge-git", "/run/secrets/example-forge-basic"),
+        ("forge-git-fetch-only", "$EXAMPLE_FORGE_BASIC"),
+    ] {
+        for harness in [HarnessKind::ClaudeCode, HarnessKind::Opencode] {
+            for f in forge_files(fixture, harness) {
+                let rest = f.contents.replace(reference, "");
+                for needle in ["forge-basic", "FORGE_BASIC"] {
+                    assert!(!rest.contains(needle), "{fixture} {} has {needle}", f.path);
+                }
+                // A file path is also in the deny-read list; a variable name is only where the
+                // gateway reads it.
+                let may_name_it = f.path == AGENTGATEWAY_CONFIG_PATH
+                    || (fixture == "forge-git" && f.path == ENGINE_JSON_PATH);
+                assert_eq!(
+                    f.contents.contains(reference),
+                    may_name_it,
+                    "{fixture} {}",
+                    f.path
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_forge_configs_fail_with_the_specific_error() {
+    for (name, want) in [
+        ("forge-git-without-gateway", ForgeError::NeedsGateway),
+        ("forge-git-port-clash", ForgeError::PortClash),
+    ] {
+        assert!(
+            matches!(invalid(name), ConfigError::Forge(ref e) if *e == want),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -466,6 +532,67 @@ fn invalid_configs_fail_with_the_specific_error() {
 }
 
 #[test]
+fn a_git_identity_email_without_an_at_sign_is_refused() {
+    let error = invalid("git-identity-email-shape");
+    assert!(
+        matches!(
+            &error,
+            ConfigError::GitIdentity { agent, problem: GitIdentityError::EmailShape }
+                if agent == "coder"
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_relative_command_is_refused() {
+    // The harness entry is on opencode while the file selects claude-code.
+    for (name, want_field, want_value) in [
+        ("relative-sandbox-command", "sandbox.command", "tools/srt"),
+        (
+            "relative-harness-command",
+            "harnesses.opencode.command",
+            "./opencode",
+        ),
+    ] {
+        let error = invalid(name);
+        assert!(
+            matches!(
+                &error,
+                ConfigError::RelativeCommand { field, value }
+                    if field == want_field && value == want_value
+            ),
+            "{name}: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!(
+                "{want_field} `{want_value}` must be a bare program name or an absolute path"
+            )),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_bare_name_and_an_absolute_path_are_accepted_as_commands() {
+    for (sandbox, harness_command) in [
+        ("srt", "example-agent"),
+        ("/usr/bin/srt", "/usr/bin/example-agent"),
+    ] {
+        let yaml = format!(
+            "version: 1\nharness: claude-code\nharnesses:\n  claude-code:\n    command: \
+             {harness_command}\nsandbox:\n  kind: srt\n  command: {sandbox}\nagents:\n  a: {{}}\n"
+        );
+        let files = generate(&load(&yaml).unwrap()).unwrap();
+        let engine = &find(&files, ENGINE_JSON_PATH).contents;
+        assert_eq!(json(engine)["sandbox"]["command"], sandbox);
+        assert_eq!(json(engine)["agents"]["a"]["command"], harness_command);
+        EngineConfig::from_json(engine).unwrap();
+    }
+}
+
+#[test]
 fn invalid_gateway_configs_fail_with_the_specific_error() {
     let e = invalid("gateway-relative-secret-file");
     assert!(matches!(
@@ -514,5 +641,85 @@ fn invalid_gateway_configs_fail_with_the_specific_error() {
             matches!(invalid(name), ConfigError::Gateway(ref e) if *e == want),
             "{name}"
         );
+    }
+    for (name, want_list, want_entry) in [
+        (
+            "gateway-loopback-allowed-domain",
+            "sandbox.allowed_domains",
+            "127.0.0.1:4000",
+        ),
+        (
+            "gateway-loopback-command-allowed-domain",
+            "command_allowed_domains",
+            "localhost:8080",
+        ),
+        // Refused by the same rule, and not loopback names or addresses themselves.
+        (
+            "gateway-leading-zero-allowed-domain",
+            "sandbox.allowed_domains",
+            "192.0.2.010",
+        ),
+        (
+            "gateway-non-ascii-command-allowed-domain",
+            "command_allowed_domains",
+            "ex\u{e4}mple.com",
+        ),
+    ] {
+        let error = invalid(name);
+        assert!(
+            matches!(
+                error,
+                ConfigError::LoopbackDomain { list, ref entry }
+                    if list == want_list && entry == want_entry
+            ),
+            "{name}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains(
+                "is not allowed: it names this host itself, or is not a plain host name or address"
+            ),
+            "{message}"
+        );
+    }
+}
+
+/// `serve` reads `engine.json` with the engine's loader, which has rules of its own, so what the
+/// generator accepts must load there.
+#[test]
+fn every_accepted_gateway_fixture_generates_an_engine_config_that_loads() {
+    let mut loaded = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(fixtures()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        // `invalid` holds no `workcell.yaml`.
+        let Ok(yaml) = fs::read_to_string(fixtures().join(&name).join("workcell.yaml")) else {
+            continue;
+        };
+        let config = load(&yaml).unwrap();
+        if !yaml.contains("gateway:") {
+            continue;
+        }
+        for harness in [HarnessKind::ClaudeCode, HarnessKind::Opencode] {
+            // Claude Code cannot use an OpenAI-compatible upstream; another test pins that.
+            if name == "gateway-openai-compatible" && harness == HarnessKind::ClaudeCode {
+                continue;
+            }
+            let files = generate_for(&config, harness).unwrap();
+            if let Err(error) = EngineConfig::from_json(&find(&files, ENGINE_JSON_PATH).contents) {
+                panic!("{name} for {harness:?}: {error}");
+            }
+        }
+        loaded.insert(name);
+    }
+    for name in [
+        "forge-git",
+        "forge-git-fetch-only",
+        "gateway",
+        "gateway-egress",
+        "gateway-launch",
+        "gateway-openai-compatible",
+        "gateway-subscription",
+    ] {
+        assert!(loaded.contains(name), "{name} was not checked");
     }
 }

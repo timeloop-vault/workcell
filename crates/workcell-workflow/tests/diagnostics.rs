@@ -265,6 +265,13 @@ const INVALID_VALUES: &[Case] = &[
     ),
     case(
         INVALID,
+        tasks!("  - a: { run: { shell: { command: x } }, metadata: { profile: agent } }\n"),
+        (3, 63, "agent"),
+        A,
+        "/do/0/a/metadata/profile: unknown `profile` value `agent`; use workspace or forge-git",
+    ),
+    case(
+        INVALID,
         tasks!("  - a: { switch: [] }\n"),
         (3, 18, "[]"),
         A,

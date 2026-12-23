@@ -70,10 +70,15 @@ pub enum SandboxConfig {
         command: String,
         /// Whether srt runs with its weaker nested sandbox.
         weaker_nested: bool,
-        /// Domains the sandbox may reach through srt's proxy.
+        /// Domains the sandbox may reach through srt's proxy. No loopback entries
+        /// (see [`is_loopback_entry`]).
         allowed_domains: Vec<String>,
         /// Paths the sandbox may not read, such as where the proxies' secret files are mounted.
         deny_read: Vec<String>,
+        /// The model listener is on 127.0.0.1 at this port, and agent steps may reach it.
+        /// Optional; the key is absent when not set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_loopback_port: Option<u16>,
     },
 }
 
@@ -223,6 +228,49 @@ impl GatewayConfig {
     }
 }
 
+/// The forge git route: the gateway's loopback listener for git smart HTTP
+/// (docs/adr/0037, D3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitRouteConfig {
+    /// The name steps use for the route; it resolves to loopback in the container. A domain name
+    /// with at least two labels, and not itself a loopback entry (see [`is_loopback_entry`]).
+    pub host: String,
+    /// The port the route listens on.
+    pub port: u16,
+}
+
+impl GitRouteConfig {
+    fn validate(&self) -> Result<(), EngineConfigError> {
+        if self.port == 0 {
+            return Err(EngineConfigError::GitRoutePortZero);
+        }
+        if !is_multi_label_name(&self.host) || is_loopback_entry(&self.host) {
+            return Err(EngineConfigError::GitRouteHost);
+        }
+        Ok(())
+    }
+}
+
+/// Two or more dot-separated labels of letters, digits and `-` (1 to 63 characters, no edge
+/// `-`), at most 253 characters, whose last label is not all digits (so not an IPv4 literal).
+fn is_multi_label_name(host: &str) -> bool {
+    let label_ok = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(label_ok)
+        && !host
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// The whole engine config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -239,6 +287,9 @@ pub struct EngineConfig {
     /// How serve starts agentgateway. Optional; the key is absent when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway: Option<GatewayConfig>,
+    /// The forge git route. Optional; the key is absent when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_route: Option<GitRouteConfig>,
     /// Absolute path of the directory the run works in. Optional; the key is absent when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
@@ -295,6 +346,42 @@ pub enum EngineConfigError {
     #[error("command_timeout_seconds must be greater than zero")]
     ZeroCommandTimeout,
 
+    /// `sandbox.model_loopback_port` is 0.
+    #[error("sandbox.model_loopback_port must not be 0")]
+    ZeroModelLoopbackPort,
+
+    /// `git_route.port` is 0.
+    #[error("git_route.port must not be 0")]
+    GitRoutePortZero,
+
+    /// `git_route.host` is not a domain name with two or more labels, or is a loopback entry.
+    #[error(
+        "git_route.host must be a domain name with at least two labels that is not itself a \
+         loopback address"
+    )]
+    GitRouteHost,
+
+    /// `git_route.port` is also the port of another loopback listener.
+    #[error("git_route.port must differ from {field}")]
+    GitRoutePortClash {
+        /// `sandbox.model_loopback_port`, `gateway.proxy_port` or `gateway.readiness`.
+        field: &'static str,
+    },
+
+    /// An allow-list entry is refused by [`is_loopback_entry`].
+    #[error(
+        "{list} entry `{entry}` is not allowed: it names this host itself, or is not a plain host \
+         name or address (a numeric address is a full dotted quad without leading zeros; no `%`, \
+         spaces, control or non-ASCII characters); loopback listeners are configured through the \
+         gateway and forge sections, not by hand"
+    )]
+    LoopbackDomain {
+        /// `sandbox.allowed_domains` or `command_allowed_domains`.
+        list: &'static str,
+        /// The offending entry.
+        entry: String,
+    },
+
     /// An agent has the name of the command steps' session directory.
     #[error("the agent name `{agent}` is reserved for command steps")]
     ReservedAgentName {
@@ -320,6 +407,26 @@ pub enum EngineConfigError {
     GatewayPathNotAbsolute {
         /// `command` or `config`.
         field: &'static str,
+    },
+
+    /// `sandbox.command` or an agent's `command` is empty.
+    #[error("{field} is empty")]
+    EmptyCommand {
+        /// `sandbox.command` or `agents.<name>.command`.
+        field: String,
+    },
+
+    /// `sandbox.command` or an agent's `command` is a relative path with a separator
+    /// ([`is_bare_or_absolute_command`]).
+    #[error(
+        "{field} `{value}` must be a bare program name or an absolute path: a relative path is \
+         resolved in a directory that sandboxed code can write"
+    )]
+    RelativeCommand {
+        /// `sandbox.command` or `agents.<name>.command`.
+        field: String,
+        /// The configured command.
+        value: String,
     },
 
     /// `gateway.user.uid` or `gateway.user.gid` is outside `1..=65535` (0 would be root).
@@ -389,16 +496,106 @@ fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || std::path::Path::new(path).is_absolute()
 }
 
+/// Whether `command` is a bare program name (not empty, no path separator and no drive prefix) or
+/// an absolute path. The other forms are refused: the engine starts srt, and srt its harness, in a
+/// directory that sandboxed code can write, so a relative path could name a planted file.
+#[must_use]
+pub fn is_bare_or_absolute_command(command: &str) -> bool {
+    is_absolute(command)
+        || !(command.is_empty()
+            || command.chars().any(std::path::is_separator)
+            || Path::new(command)
+                .components()
+                .any(|part| matches!(part, Component::Prefix(_))))
+}
+
+/// Refuse a `command` that [`is_bare_or_absolute_command`] does not accept.
+fn check_command(field: String, command: &str) -> Result<(), EngineConfigError> {
+    if command.is_empty() {
+        return Err(EngineConfigError::EmptyCommand { field });
+    }
+    if is_bare_or_absolute_command(command) {
+        return Ok(());
+    }
+    Err(EngineConfigError::RelativeCommand {
+        field,
+        value: command.to_owned(),
+    })
+}
+
+/// Whether an allow-list entry, `host` or `host:port` with optional `[...]` brackets, is refused
+/// because it names this host itself or could be read so. These are refused:
+///
+/// - `localhost` or a name under it, with any number of trailing dots;
+/// - an address in 127.0.0.0/8, 0.0.0.0, `::1`, `::`, or an IPv4-mapped form of those;
+/// - a host made only of numbers (decimal or `0x` hex) that is not a full dotted quad without
+///   leading zeros: URL host parsing reads `127.1`, `0x7f000001` and `0x7f.1` as IPv4
+///   addresses, and srt's proxy may take them as loopback;
+/// - a `*.` wildcard whose other labels are all such numbers, such as `*.0.0.1`;
+/// - an entry with `%`, whitespace, a control character or a non-ASCII character, which some
+///   resolvers or URL parsers map to loopback.
+#[must_use]
+pub fn is_loopback_entry(entry: &str) -> bool {
+    // `is_ascii_graphic` leaves out whitespace, control and non-ASCII characters.
+    if entry.chars().any(|c| c == '%' || !c.is_ascii_graphic()) {
+        return true;
+    }
+    let host = match entry.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or(rest, |(host, _)| host),
+        // More than one colon without brackets is an IPv6 address, not `host:port`.
+        None => match entry.split_once(':') {
+            Some((host, port)) if !port.contains(':') => host,
+            _ => entry,
+        },
+    };
+    let refused_v4 = |ip: Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(ip) => refused_v4(ip),
+            IpAddr::V6(ip) => {
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || ip.to_ipv4_mapped().is_some_and(refused_v4)
+            }
+        };
+    }
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    // A number as URL host parsing reads it: decimal digits, or `0x` and hex digits (none is
+    // zero). An empty label counts, so that a run of digits and dots stays refused.
+    let numeric = |label: &str| match label.strip_prefix("0x") {
+        Some(hex) => hex.chars().all(|c| c.is_ascii_hexdigit()),
+        None => label.chars().all(|c| c.is_ascii_digit()),
+    };
+    let labels = name.strip_prefix("*.").unwrap_or(&name);
+    if !host.is_empty() && labels.split('.').all(numeric) {
+        return true;
+    }
+    name == "localhost" || name.ends_with(".localhost")
+}
+
+/// Refuse the first loopback entry of the allow-list `list`.
+fn check_no_loopback(list: &'static str, entries: &[String]) -> Result<(), EngineConfigError> {
+    match entries.iter().find(|entry| is_loopback_entry(entry)) {
+        Some(entry) => Err(EngineConfigError::LoopbackDomain {
+            list,
+            entry: entry.clone(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Whether one absolute path is the other or lies inside it. Compared as text: `.` and `..` are
-/// resolved, the file system is not looked at, so symlinks are not followed.
-fn overlap(a: &str, b: &str) -> bool {
+/// resolved, the file system is not looked at, so symlinks are not followed. A caller that must
+/// see through a symlink passes canonicalised paths as well.
+#[must_use]
+pub fn paths_overlap(a: &Path, b: &Path) -> bool {
     let (a, b) = (normalised(a), normalised(b));
     a.starts_with(&b) || b.starts_with(&a)
 }
 
-fn normalised(path: &str) -> PathBuf {
+pub(crate) fn normalised(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
-    for component in std::path::Path::new(path).components() {
+    for component in path.components() {
         match component {
             Component::CurDir => {}
             // At the root there is nothing to remove, as in the file system.
@@ -424,8 +621,8 @@ impl EngineConfig {
         Ok(config)
     }
 
-    /// Check the rules `from_json` applies. Errors name the agent and the variable name, never a
-    /// value.
+    /// Check the rules `from_json` applies. Errors name the agent and the variable name, never an
+    /// environment value.
     ///
     /// # Errors
     ///
@@ -450,13 +647,28 @@ impl EngineConfig {
             if !is_absolute(workspace) {
                 return Err(EngineConfigError::RelativeWorkspace);
             }
-            if overlap(workspace, &config.sessions_root) {
+            if paths_overlap(Path::new(workspace), Path::new(&config.sessions_root)) {
                 return Err(EngineConfigError::WorkspaceOverlapsSessionsRoot);
             }
         }
         if config.command_timeout_seconds == Some(0) {
             return Err(EngineConfigError::ZeroCommandTimeout);
         }
+        if let SandboxConfig::Srt {
+            command,
+            allowed_domains,
+            model_loopback_port,
+            ..
+        } = &config.sandbox
+        {
+            check_command("sandbox.command".to_owned(), command)?;
+            if *model_loopback_port == Some(0) {
+                return Err(EngineConfigError::ZeroModelLoopbackPort);
+            }
+            check_no_loopback("sandbox.allowed_domains", allowed_domains)?;
+        }
+        check_no_loopback("command_allowed_domains", &config.command_allowed_domains)?;
+        config.check_git_route()?;
         for (name, agent) in &config.agents {
             // Ignoring case: on some file systems the two names are one directory.
             if name.eq_ignore_ascii_case(COMMAND_SESSION_NAME) {
@@ -464,6 +676,7 @@ impl EngineConfig {
                     agent: name.clone(),
                 });
             }
+            check_command(format!("agents.{name}.command"), &agent.command)?;
             check_env(name, agent)?;
             let has_ask_config = agent.env_fixed.get(OPENCODE_CONFIG_ENV).is_some_and(|v| {
                 matches!(
@@ -478,6 +691,43 @@ impl EngineConfig {
             }
         }
         Ok(())
+    }
+
+    /// The rules of `git_route`, alone and against the other loopback ports.
+    fn check_git_route(&self) -> Result<(), EngineConfigError> {
+        let Some(route) = &self.git_route else {
+            return Ok(());
+        };
+        route.validate()?;
+        let model_port = match &self.sandbox {
+            SandboxConfig::Srt {
+                model_loopback_port,
+                ..
+            } => *model_loopback_port,
+            SandboxConfig::None {} => None,
+        };
+        let others = [
+            ("sandbox.model_loopback_port", model_port),
+            (
+                "gateway.proxy_port",
+                self.gateway.as_ref().map(|gateway| gateway.proxy_port),
+            ),
+            (
+                "gateway.readiness",
+                // `validate` has already refused an address that does not parse.
+                self.gateway
+                    .as_ref()
+                    .and_then(|gateway| gateway.readiness_addr().ok())
+                    .map(|addr| addr.port()),
+            ),
+        ];
+        match others
+            .into_iter()
+            .find(|(_, port)| *port == Some(route.port))
+        {
+            Some((field, _)) => Err(EngineConfigError::GitRoutePortClash { field }),
+            None => Ok(()),
+        }
     }
 
     /// Check that this host can run the config: [`validate`](Self::validate)'s rules do not depend
@@ -619,6 +869,7 @@ mod tests {
             weaker_nested: false,
             allowed_domains: Vec::new(),
             deny_read: vec!["/run/token".to_owned()],
+            model_loopback_port: None,
         };
         for _ in 0..2 {
             sandbox
@@ -1084,6 +1335,7 @@ mod tests {
             weaker_nested: true,
             allowed_domains: vec!["example.com".into()],
             deny_read: vec!["/run/secrets".into()],
+            model_loopback_port: None,
         };
         let text = serde_json::to_string(&srt).unwrap();
         assert_eq!(
@@ -1100,6 +1352,222 @@ mod tests {
         let mut v = sample_value();
         v["sandbox"] = serde_json::json!({"kind": "none"});
         assert_eq!(load(&v).unwrap().sandbox, SandboxConfig::None {});
+    }
+
+    #[test]
+    fn loopback_entries_are_told_from_other_hosts() {
+        for entry in [
+            "localhost",
+            "LocalHost.",
+            "a.localhost",
+            "a.localhost:1",
+            "localhost:8080",
+            "127.0.0.1",
+            "127.0.0.1:4000",
+            "127.255.255.254",
+            "0.0.0.0",
+            "0.0.0.0:80",
+            "::1",
+            "[::1]",
+            "[::1]:80",
+            "::",
+            "[::]:80",
+            "::ffff:127.0.0.1",
+            "[::ffff:127.0.0.1]:80",
+            "127.1",
+            "127.1:80",
+            "2130706433",
+            "0",
+            "0x7f000001",
+            "0x7f.1",
+            "0x7f.0.0.1:80",
+            "017700000001",
+            "127.1.",
+            "0x",
+            "localhost..",
+            "LOCALHOST...",
+            "*.0.0.1",
+            "*.127.0.0.1",
+            "*.0x7f.1",
+            "a%62c",
+            "%6cocalhost",
+            "::1%lo",
+            "[::1%lo]:80",
+            " example.com",
+            "example.com ",
+            "exa mple.com",
+            "example\t.com",
+            "example\0.com",
+            "example.com\n",
+            // A fullwidth `l`, ideographic full stops and a non-ASCII letter.
+            "\u{ff4c}ocalhost",
+            "127\u{3002}0\u{3002}0\u{3002}1",
+            "ex\u{e4}mple.com",
+            // Leading zeros: some parsers read them as octal.
+            "192.0.2.010",
+            "192.000.002.001",
+        ] {
+            assert!(is_loopback_entry(entry), "{entry}");
+        }
+        for entry in [
+            "example.com",
+            "*.example.com",
+            "registry.example.com:443",
+            "192.0.2.10",
+            "192.0.2.10:8443",
+            "localhost.example.com",
+            "model-proxy.workcell.internal",
+            "[2001:db8::1]:443",
+            "1.example.com",
+            "0x.example.com",
+            "10.example",
+            "*.1.example.com",
+            "example.com.",
+            "a-b.example.com:8443",
+            "xn--exmple-cua.com",
+        ] {
+            assert!(!is_loopback_entry(entry), "{entry}");
+        }
+    }
+
+    #[test]
+    fn a_loopback_entry_is_refused_in_both_domain_lists() {
+        let mut sandbox = sample_value();
+        sandbox["sandbox"]["allowed_domains"] =
+            serde_json::json!(["example.com", "localhost:8080"]);
+        let mut commands = sample_value();
+        commands["command_allowed_domains"] = serde_json::json!(["git.example.com", "[::1]:80"]);
+        // The shape written before `model_loopback_port`.
+        let mut literal = sample_value();
+        literal["sandbox"]["allowed_domains"] =
+            serde_json::json!(["model-proxy.workcell.internal", "127.0.0.1:4000"]);
+        // Refused by the same rule, and not loopback names or addresses themselves.
+        let mut zeros = sample_value();
+        zeros["sandbox"]["allowed_domains"] = serde_json::json!(["192.0.2.010"]);
+        let mut non_ascii = sample_value();
+        non_ascii["command_allowed_domains"] = serde_json::json!(["ex\u{e4}mple.com"]);
+        for (value, want_list, want_entry) in [
+            (sandbox, "sandbox.allowed_domains", "localhost:8080"),
+            (commands, "command_allowed_domains", "[::1]:80"),
+            (literal, "sandbox.allowed_domains", "127.0.0.1:4000"),
+            (zeros, "sandbox.allowed_domains", "192.0.2.010"),
+            (non_ascii, "command_allowed_domains", "ex\u{e4}mple.com"),
+        ] {
+            let err = load(&value).unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    EngineConfigError::LoopbackDomain { list, entry }
+                        if *list == want_list && entry == want_entry
+                ),
+                "{want_entry}: {err}"
+            );
+            let message = err.to_string();
+            assert!(
+                message.contains(
+                    "loopback listeners are configured through the gateway and forge sections"
+                ),
+                "{message}"
+            );
+            assert!(
+                message.contains(
+                    "is not allowed: it names this host itself, or is not a plain host name or \
+                     address"
+                ),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn model_loopback_port_is_optional_round_trips_and_is_not_zero() {
+        let config = EngineConfig::from_json(SAMPLE).unwrap();
+        assert!(!config.to_json().unwrap().contains("model_loopback_port"));
+        let mut v = sample_value();
+        v["sandbox"]["model_loopback_port"] = 4000.into();
+        let config = load(&v).unwrap();
+        assert!(matches!(
+            config.sandbox,
+            SandboxConfig::Srt {
+                model_loopback_port: Some(4000),
+                ..
+            }
+        ));
+        let text = config.to_json().unwrap();
+        assert!(text.contains("\"model_loopback_port\": 4000"), "{text}");
+        assert_eq!(EngineConfig::from_json(&text).unwrap(), config);
+        v["sandbox"]["model_loopback_port"] = 0.into();
+        assert!(matches!(
+            load(&v),
+            Err(EngineConfigError::ZeroModelLoopbackPort)
+        ));
+    }
+
+    fn with_git_route(host: &str, port: u16) -> serde_json::Value {
+        let mut v = sample_value();
+        v["git_route"] = serde_json::json!({"host": host, "port": port});
+        v
+    }
+
+    #[test]
+    fn git_route_is_optional_and_round_trips() {
+        let config = EngineConfig::from_json(SAMPLE).unwrap();
+        assert_eq!(config.git_route, None);
+        assert!(!config.to_json().unwrap().contains("git_route"));
+        let mut v = with_git_route("git-route.workcell.internal", 4101);
+        v["sandbox"]["model_loopback_port"] = 4000.into();
+        v["gateway"] = gateway_json();
+        let config = load(&v).unwrap();
+        assert_eq!(
+            config.git_route,
+            Some(GitRouteConfig {
+                host: "git-route.workcell.internal".into(),
+                port: 4101
+            })
+        );
+        let text = config.to_json().unwrap();
+        assert_eq!(EngineConfig::from_json(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn git_route_rules_are_enforced() {
+        assert!(matches!(
+            load(&with_git_route("git-route.workcell.internal", 0)),
+            Err(EngineConfigError::GitRoutePortZero)
+        ));
+        for host in ["", "git-route", "127.0.0.1", "localhost", "git.localhost"] {
+            assert!(
+                matches!(
+                    load(&with_git_route(host, 4101)),
+                    Err(EngineConfigError::GitRouteHost)
+                ),
+                "{host}"
+            );
+        }
+        let mut model = with_git_route("git-route.workcell.internal", 4000);
+        model["sandbox"]["model_loopback_port"] = 4000.into();
+        let mut proxy = with_git_route("git-route.workcell.internal", 8080);
+        proxy["gateway"] = gateway_json();
+        let mut readiness = with_git_route("git-route.workcell.internal", 15021);
+        readiness["gateway"] = gateway_json();
+        for (value, want) in [
+            (model, "sandbox.model_loopback_port"),
+            (proxy, "gateway.proxy_port"),
+            (readiness, "gateway.readiness"),
+        ] {
+            let err = load(&value).unwrap_err();
+            assert!(
+                matches!(&err, EngineConfigError::GitRoutePortClash { field } if *field == want),
+                "{want}: {err}"
+            );
+        }
+        // The gateway's stats port is not in the engine config, so only the generator reserves it.
+        let mut stats = with_git_route("git-route.workcell.internal", 15020);
+        stats["gateway"] = gateway_json();
+        assert!(load(&stats).is_ok());
+        let mut extra = with_git_route("git-route.workcell.internal", 4101);
+        extra["git_route"]["extra"] = 1.into();
+        assert!(matches!(load(&extra), Err(EngineConfigError::Json(_))));
     }
 
     #[test]
@@ -1220,6 +1688,85 @@ mod tests {
                 assert!(!err.to_string().contains("x-value"));
             }
         }
+    }
+
+    #[test]
+    fn a_command_is_a_bare_name_or_an_absolute_path() {
+        for command in ["srt", "claude-agent-acp", "/usr/bin/srt"] {
+            assert!(is_bare_or_absolute_command(command), "{command:?}");
+        }
+        for command in ["", "tools/srt", "./srt", "../srt", "bin/agent"] {
+            assert!(!is_bare_or_absolute_command(command), "{command:?}");
+        }
+        for (pointer, want_field) in [
+            ("/sandbox/command", "sandbox.command"),
+            ("/agents/coder/command", "agents.coder.command"),
+        ] {
+            let mut v = sample_value();
+            *v.pointer_mut(pointer).unwrap() = "".into();
+            let err = load(&v).unwrap_err();
+            assert!(
+                matches!(&err, EngineConfigError::EmptyCommand { field } if field == want_field),
+                "{want_field}: {err:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_command_rooted_or_drive_relative_on_windows_is_refused() {
+        for command in [r"\x", "C:x", r"tools\srt", r".\srt"] {
+            assert!(!is_bare_or_absolute_command(command), "{command}");
+        }
+        for command in [r"C:\tools\srt.exe", r"\\server\share\srt.exe"] {
+            assert!(is_bare_or_absolute_command(command), "{command}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_or_a_drive_letter_is_part_of_a_bare_name_on_unix() {
+        for command in [r"tools\srt", r"\x", "C:x"] {
+            assert!(is_bare_or_absolute_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_relative_command_is_refused_for_the_sandbox_and_for_an_agent() {
+        let cases = [
+            ("/sandbox/command", "sandbox.command", "tools/srt"),
+            ("/sandbox/command", "sandbox.command", "./srt"),
+            ("/agents/coder/command", "agents.coder.command", "bin/agent"),
+            (
+                "/agents/reviewer/command",
+                "agents.reviewer.command",
+                "../opencode",
+            ),
+        ];
+        for (pointer, want_field, command) in cases {
+            let mut v = sample_value();
+            *v.pointer_mut(pointer).unwrap() = command.into();
+            let err = load(&v).unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    EngineConfigError::RelativeCommand { field, value }
+                        if field == want_field && value == command
+                ),
+                "{want_field} {command}: {err:?}"
+            );
+            let message = err.to_string();
+            assert!(
+                message.contains(&format!(
+                    "{want_field} `{command}` must be a bare program name or an absolute path"
+                )),
+                "{message}"
+            );
+        }
+        let mut v = sample_value();
+        v["sandbox"]["command"] = "/usr/bin/srt".into();
+        v["agents"]["coder"]["command"] = "/usr/bin/claude-agent-acp".into();
+        assert!(load(&v).is_ok());
     }
 
     #[test]

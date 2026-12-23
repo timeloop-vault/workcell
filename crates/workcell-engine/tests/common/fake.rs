@@ -162,6 +162,7 @@ impl Rig {
             weaker_nested: false,
             allowed_domains: allowed_domains.iter().map(|s| (*s).to_owned()).collect(),
             deny_read: deny_read.iter().map(|s| (*s).to_owned()).collect(),
+            model_loopback_port: None,
         };
     }
 

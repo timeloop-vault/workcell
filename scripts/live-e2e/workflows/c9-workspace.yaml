@@ -1,0 +1,16 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c9-workspace
+  version: 0.1.0
+do:
+  - s:
+      run:
+        shell:
+          # Item H. No profile: the clone of c9-clone must fail. $1 is a fresh directory, $2 the check program.
+          command: |
+            said=$(LC_ALL=C git clone -q http://git-route.workcell.internal:4101/acme/allowed.git "$1" 2>&1)
+            echo "clone-exit=$?"
+            echo "clone-said=$(printf %s "$said" | tr '\n' ' ')"
+            "$2" c9-probe reach
+          arguments: ['${ $workflow.input.dir }', '${ $workflow.input.probe }']

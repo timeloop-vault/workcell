@@ -1,10 +1,11 @@
-//! What the bed does around the checks: start and stop `workcell serve`, wait for egress, render
-//! the opencode config and probe the isolation of a throwaway container.
+//! What the bed does around the checks: start and stop `workcell serve` and the git forge, wait
+//! for egress, render the opencode config and probe the isolation of a throwaway container.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub mod egress;
+pub(crate) mod forge;
 pub mod isolation;
 pub mod render;
 pub mod start;

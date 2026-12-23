@@ -18,6 +18,7 @@ use workcell_workflow::{ValidateError, validate};
 use crate::acp::SessionError;
 use crate::acp::session::provision_workspace;
 use crate::command::{CommandRequest, CommandRunner, is_reserved_env_name};
+use crate::config::SandboxConfig;
 use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
 use crate::executor::{
     EmitFuture, EventSink, StepError, StepErrorKind, StepEvents, StepEventsError, StepExecutor,
@@ -25,8 +26,8 @@ use crate::executor::{
 };
 use crate::expr::{self, Site};
 use crate::model::{
-    AgentSession, Duration, DurationError, FlowDirective, ForTask, RunShell, SwitchCase, Task,
-    TaskKind, TryTask, Workflow,
+    AgentSession, Duration, DurationError, FlowDirective, ForTask, RunShell, SandboxProfile,
+    SwitchCase, Task, TaskKind, TryTask, Workflow,
 };
 
 /// How a run ended. A `Waiting` variant for human approval comes in a later slice.
@@ -130,6 +131,27 @@ pub enum EngineError {
         path: String,
     },
 
+    /// A `forge-git` command step, and the engine config has no `git_route`.
+    #[error(
+        "{path}: a `run` task with profile `forge-git` needs a `git_route` in the engine config, \
+         and none is configured"
+    )]
+    NoGitRoute {
+        /// Path of the `run` task.
+        path: String,
+    },
+
+    /// A `forge-git` command step, and the engine config has no sandbox: the command could reach
+    /// every loopback port.
+    #[error(
+        "{path}: a `run` task with profile `forge-git` needs the srt sandbox, and the engine \
+         config has sandbox kind `none`"
+    )]
+    ForgeGitWithoutSandbox {
+        /// Path of the `run` task.
+        path: String,
+    },
+
     /// The configured workspace cannot be created or is not a directory.
     #[error("cannot prepare the workspace: {0}")]
     Workspace(#[source] SessionError),
@@ -199,19 +221,31 @@ impl From<ValidateError> for EngineError {
 }
 
 /// Check every `run` task in the tree before anything is written: there is a workspace to run it
-/// in, and its `environment` sets no reserved name. `validate` already refused `fork`.
+/// in, its `environment` sets no reserved name, and a `forge-git` profile has a git route and a
+/// sandbox. `validate` already refused `fork`. `commands` is `None` without a workspace.
 fn check_command_steps(
     tasks: &[Task],
     list_path: &str,
-    has_workspace: bool,
+    commands: Option<&CommandRunner>,
 ) -> Result<(), EngineError> {
-    let check = |tasks, list_path: &str| check_command_steps(tasks, list_path, has_workspace);
+    let check = |tasks, list_path: &str| check_command_steps(tasks, list_path, commands);
     for (index, task) in tasks.iter().enumerate() {
         let path = task_path(list_path, index, task);
         match &task.kind {
             TaskKind::Run(run) => {
-                if !has_workspace {
+                let Some(runner) = commands else {
                     return Err(EngineError::NoWorkspace { path });
+                };
+                match run.profile {
+                    SandboxProfile::Workspace => {}
+                    SandboxProfile::ForgeGit => {
+                        if matches!(runner.environment().sandbox, SandboxConfig::None {}) {
+                            return Err(EngineError::ForgeGitWithoutSandbox { path });
+                        }
+                        if !runner.has_git_route() {
+                            return Err(EngineError::NoGitRoute { path });
+                        }
+                    }
                 }
                 if let Some(name) = run.environment.keys().find(|n| is_reserved_env_name(n)) {
                     return Err(EngineError::ReservedEnvName {
@@ -332,7 +366,8 @@ impl<X: StepExecutor> LocalEngine<X> {
 impl<X: StepExecutor> Engine for LocalEngine<X> {
     fn preflight(&self, workflow: &Workflow) -> Result<(), EngineError> {
         validate(workflow)?;
-        check_command_steps(&workflow.tasks, ROOT_LIST, self.commands.is_some())?;
+        let commands = self.commands.as_ref().map(|commands| &commands.runner);
+        check_command_steps(&workflow.tasks, ROOT_LIST, commands)?;
         self.executor
             .validate(workflow)
             .map_err(EngineError::ExecutorRejected)
@@ -1151,6 +1186,7 @@ impl<X: StepExecutor> LocalEngine<X> {
                 environment: resolved.environment,
                 timeout,
                 non_zero_exit: resolved.non_zero_exit,
+                profile: resolved.profile,
             };
             let output = match commands.runner.run(&request).await {
                 Ok(output) => output,
@@ -2499,6 +2535,204 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// A `run` task body that asks for the git route.
+    const FORGE_STEP: &str =
+        "run: { shell: { command: 'true' } }, metadata: { profile: forge-git }";
+
+    fn srt_sandbox() -> crate::SandboxConfig {
+        crate::SandboxConfig::Srt {
+            // Never started: these runs are refused, or never reach a command step.
+            command: "no-such-srt".to_owned(),
+            weaker_nested: false,
+            allowed_domains: Vec::new(),
+            deny_read: Vec::new(),
+            model_loopback_port: None,
+        }
+    }
+
+    fn git_route() -> crate::GitRouteConfig {
+        crate::GitRouteConfig {
+            host: "git-route.workcell.internal".to_owned(),
+            port: 4101,
+        }
+    }
+
+    /// A directory of one test's own; nothing is in it until a run provisions it.
+    fn unique_dir(test: &str) -> PathBuf {
+        static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "workcell-engine-forge-{test}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    }
+
+    fn forge_engine<'a>(
+        fake: &'a Fake,
+        log: &EventLog,
+        dir: &std::path::Path,
+        sandbox: crate::SandboxConfig,
+        route: Option<crate::GitRouteConfig>,
+    ) -> LocalEngine<&'a Fake> {
+        let environment = crate::HarnessEnvironment {
+            sessions_root: dir.join("sessions"),
+            sandbox,
+            harness_user: None,
+        };
+        let runner = CommandRunner::new(environment, std::time::Duration::from_hours(24))
+            .with_git_route(route);
+        LocalEngine::new(log.clone(), fake).with_commands(runner, dir.join("work"))
+    }
+
+    /// The error of a run of an agent step and then `tasks`, which must write and run nothing.
+    async fn forge_refusal(
+        tasks: &str,
+        sandbox: crate::SandboxConfig,
+        route: Option<crate::GitRouteConfig>,
+    ) -> EngineError {
+        let workflow = parse_workflow(&format!("{HEAD}{}{tasks}", agent("first"))).unwrap();
+        let dir = unique_dir("refusal");
+        let log = EventLog::open_in_memory().unwrap();
+        let fake = Fake::default();
+        let engine = forge_engine(&fake, &log, &dir, sandbox, route);
+        let err = engine.run("r", &workflow, json!({})).await.unwrap_err();
+        assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
+        assert!(fake.calls.lock().unwrap().is_empty());
+        // Not even the workspace was made.
+        assert!(!dir.exists());
+        err
+    }
+
+    #[tokio::test]
+    async fn a_forge_git_step_anywhere_needs_a_git_route() {
+        for (tasks, path) in with_command_step(FORGE_STEP) {
+            let path = path.replacen("/do/0", "/do/1", 1);
+            let err = forge_refusal(&tasks, srt_sandbox(), None).await;
+            assert!(
+                matches!(&err, EngineError::NoGitRoute { path: at } if *at == path),
+                "{path}: {err}"
+            );
+            assert!(err.to_string().starts_with(&format!("{path}: ")), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_forge_git_step_anywhere_needs_the_sandbox_route_or_not() {
+        for route in [Some(git_route()), None] {
+            for (tasks, path) in with_command_step(FORGE_STEP) {
+                let path = path.replacen("/do/0", "/do/1", 1);
+                let sandbox = crate::SandboxConfig::None {};
+                let err = forge_refusal(&tasks, sandbox, route.clone()).await;
+                assert!(
+                    matches!(&err, EngineError::ForgeGitWithoutSandbox { path: at } if *at == path),
+                    "{path}, {route:?}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preflight_asks_for_a_git_route_only_for_forge_git_steps() {
+        let fake = Fake::default();
+        let log = EventLog::open_in_memory().unwrap();
+        let dir = unique_dir("preflight");
+        let parse = |step: &str| parse_workflow(&format!("{HEAD}  - a: {{ {step} }}\n")).unwrap();
+        let workspace = parse("run: { shell: { command: 'true' } }");
+        let forge = parse(FORGE_STEP);
+        let without = forge_engine(&fake, &log, &dir, srt_sandbox(), None);
+        without.preflight(&workspace).unwrap();
+        let with = forge_engine(&fake, &log, &dir, srt_sandbox(), Some(git_route()));
+        with.preflight(&forge).unwrap();
+    }
+
+    /// The log of a run, started by an engine with a git route, that was interrupted in the step
+    /// before its `forge-git` step; and the workflow.
+    async fn interrupted_before_forge_git(dir: &std::path::Path) -> (Workflow, EventLog) {
+        let workflow = parse_workflow(&format!(
+            "{HEAD}{}{}  - fetch: {{ {FORGE_STEP} }}\n",
+            agent("first"),
+            agent("second")
+        ))
+        .unwrap();
+        let full = EventLog::open_in_memory().unwrap();
+        let fake = Fake::default();
+        fake.fail
+            .lock()
+            .unwrap()
+            .insert(("/do/1/second".to_owned(), 1));
+        let engine = forge_engine(&fake, &full, dir, srt_sandbox(), Some(git_route()));
+        engine.run("r", &workflow, json!({})).await.unwrap();
+
+        // Without the failure of the second step: its attempt is still open.
+        let events = full.events("r").unwrap();
+        let open = events
+            .iter()
+            .position(|e| e.kind == EventKind::StepFailed)
+            .unwrap();
+        let log = EventLog::open_in_memory().unwrap();
+        for event in &events[..open] {
+            log.append(&NewEvent {
+                run_id: event.run_id.clone(),
+                step_path: event.step_path.clone(),
+                attempt: event.attempt,
+                kind: event.kind,
+                payload: event.payload.clone(),
+            })
+            .unwrap();
+        }
+        (workflow, log)
+    }
+
+    #[tokio::test]
+    async fn a_run_resumed_without_the_git_route_is_refused_and_runs_nothing() {
+        let dir = unique_dir("resume");
+        let (workflow, log) = interrupted_before_forge_git(&dir).await;
+        let before = log.events("r").unwrap();
+        let fake = Fake::default();
+        let engine = forge_engine(&fake, &log, &dir, srt_sandbox(), None);
+
+        let err = engine.run("r", &workflow, json!({})).await.unwrap_err();
+        assert!(
+            matches!(&err, EngineError::NoGitRoute { path } if path == "/do/2/fetch"),
+            "{err}"
+        );
+        assert_eq!(log.events("r").unwrap(), before);
+        assert!(fake.calls.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_registry_fails_a_run_it_cannot_resume_without_the_git_route() {
+        let dir = unique_dir("registry");
+        let (workflow, log) = interrupted_before_forge_git(&dir).await;
+        let before = log.events("r").unwrap();
+        // The registry needs a `'static` executor.
+        let fake: &'static Fake = Box::leak(Box::default());
+        let engine = forge_engine(fake, &log, &dir, srt_sandbox(), None);
+        let registry = crate::RunRegistry::new(std::sync::Arc::new(engine), log.clone());
+
+        registry
+            .resume_interrupted(|_| Some(workflow.clone()))
+            .await
+            .unwrap();
+        registry.wait("r").await;
+
+        let status = registry.status("r").await.unwrap().unwrap();
+        assert_eq!(status.state, crate::RunPhase::Failed);
+        let message = status.error.unwrap().message;
+        assert!(
+            message.starts_with("/do/2/fetch: ") && message.contains("`git_route`"),
+            "{message}"
+        );
+        // Only the failure was added.
+        let after = log.events("r").unwrap();
+        assert_eq!(after[..before.len()], before[..]);
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(after[before.len()].kind, EventKind::RunFailed);
+        assert!(fake.calls.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -15,13 +15,16 @@ pub mod config;
 pub mod engine;
 pub mod event_log;
 pub mod executor;
+pub mod git_guard;
 pub mod policy;
+mod profile;
 pub mod registry;
 pub mod status;
 
 pub use config::{
     AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, GatewayConfig,
-    HarnessEnvironment, HarnessKind, HarnessUser, NonUtf8DenyPath, SandboxConfig,
+    GitRouteConfig, HarnessEnvironment, HarnessKind, HarnessUser, NonUtf8DenyPath, SandboxConfig,
+    is_bare_or_absolute_command, is_loopback_entry, paths_overlap,
 };
 pub use engine::{Engine, EngineError, LocalEngine, RunOutcome, SkipReason};
 pub use event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
@@ -29,14 +32,15 @@ pub use executor::{
     EventRecorder, EventSink, StepError, StepErrorKind, StepEvents, StepEventsError, StepExecutor,
     StepOutput, StepRequest,
 };
+pub use git_guard::{GitGuardError, GuardPlan};
 pub use policy::{Decision, PolicyError, SetBy, check_narrowing, effective};
 pub use registry::{ResumeFailure, ResumeReport, RunRegistry, StartError};
 pub use status::{RunFailure, RunPhase, RunStatus, StepPhase, StepStatus};
 pub use workcell_workflow::{
     AgentSession, Catch, Diagnostic, Document, Duration, DurationError, DurationParts,
     FlowDirective, ForTask, Listen, PermissionAction, PermissionKind, Position, Problem,
-    ResultFormat, Retry, SemVer, Span, SwitchCase, Task, TaskAddress, TaskKind, TryTask,
-    ValidateError, Workflow, WorkflowError, parse_workflow, parse_workflow_located,
+    ResultFormat, Retry, SandboxProfile, SemVer, Span, SwitchCase, Task, TaskAddress, TaskKind,
+    TryTask, ValidateError, Workflow, WorkflowError, parse_workflow, parse_workflow_located,
 };
 pub use workcell_workflow::{error, expr, model};
 

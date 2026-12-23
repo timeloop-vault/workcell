@@ -5,7 +5,7 @@
 //!     --measured-versions <file> --image <name> [--model <id>] [--c7-g-workflow <name>]
 //!     [--unit <name>] [--started <text>] [--saved-as <path>]
 //! workcell-live-checks check <n> --bed <bed> --mode <mode> [--model <id>] [--run-id <id>]
-//!     [--c7-g-workflow <name>]
+//!     [--c7-g-workflow <name>] [--token-state <word>]
 //! workcell-live-checks bwrap-gate --measured-versions <file> --image <name>
 //! workcell-live-checks start --mode <mode> [--restart]
 //! workcell-live-checks stop
@@ -24,6 +24,7 @@
 use std::io::{self, Read as _};
 
 use crate::checks::{self, CheckContext};
+use crate::forge;
 use crate::gate::{bwrap_version, check_bwrap};
 use crate::redact::Redactor;
 use crate::run::RunSettings;
@@ -31,7 +32,7 @@ use crate::secrets::Secrets;
 use crate::settings::{Bed, CheckSettings, Mode};
 use crate::setup::isolation::{self, Systempaths};
 use crate::setup::render::{plain_model, render};
-use crate::setup::{egress, start, stop};
+use crate::setup::{egress, forge as forge_setup, start, stop};
 
 /// A setup step refused the run.
 const REFUSED: u8 = 1;
@@ -300,6 +301,7 @@ fn hidden_setup(command: &str, args: &[String]) -> Option<Result<u8, Failure>> {
         start::TOKEN => done(start::token(args)),
         start::SERVE_LOG => Err(refused(&start::serve_log(args))),
         stop::INNER => Ok(stop::inner()),
+        forge_setup::STOP_INNER => Ok(forge_setup::stop_inner()),
         isolation::INNER => systempaths(args).map(isolation::inner),
         isolation::PROC => isolation::proc_line(std::path::Path::new("/proc"))
             .map(|line| {
@@ -348,7 +350,14 @@ fn check(args: &[String]) -> Result<u8, Failure> {
         .ok_or_else(|| usage("check needs a number"))?;
     let flags = Flags::parse(
         rest,
-        &["--bed", "--mode", "--model", "--run-id", "--c7-g-workflow"],
+        &[
+            "--bed",
+            "--mode",
+            "--model",
+            "--run-id",
+            "--c7-g-workflow",
+            "--token-state",
+        ],
     )?;
     let (bed, mode) = flags.bed_and_mode()?;
     let settings = CheckSettings {
@@ -357,6 +366,7 @@ fn check(args: &[String]) -> Result<u8, Failure> {
         model: flags.owned("--model"),
         run_id: flags.owned("--run-id"),
         c7_g_workflow: g_workflow(&flags)?,
+        token_state: flags.owned("--token-state").unwrap_or_default(),
     };
     let secrets = Secrets::parse(&read_stdin()?).map_err(|e| refused(&e))?;
     let mut out = io::stdout();
@@ -364,7 +374,7 @@ fn check(args: &[String]) -> Result<u8, Failure> {
         .parse()
         .ok()
         .and_then(|n| checks::body(n, &mut CheckContext::new(&settings, &secrets, &mut out)))
-        .ok_or_else(|| usage("check needs a number from 1 to 8"))?;
+        .ok_or_else(|| usage("check needs a number from 1 to 10"))?;
     println!("{}", verdict.result_line());
     Ok(verdict.status.exit_code())
 }
@@ -407,6 +417,10 @@ fn dispatch(args: &[String]) -> Result<u8, Failure> {
         "isolation-probe" => Ok(isolation::run(systempaths(rest)?, &mut io::stdout().lock())),
         "check" => check(rest),
         "bwrap-gate" => bwrap_gate(rest),
+        // Hidden: the bed's git forge, and what `start` and `stop` do to it under its uid.
+        forge::SERVE => forge::serve(rest).map(|()| 0).map_err(|e| refused(&e)),
+        forge::INIT => forge::init(rest).map(|()| 0).map_err(|e| refused(&e)),
+        forge::CLEAN => forge::clean(rest).map(|()| 0).map_err(|e| refused(&e)),
         // Hidden: parts of check 3 the program runs under another uid or inside srt.
         checks::c3::PROBE => checks::c3::probe_main(rest).map_err(usage),
         checks::c3::SETTINGS => checks::c3::settings_main(rest).map_err(usage),
@@ -422,6 +436,16 @@ fn dispatch(args: &[String]) -> Result<u8, Failure> {
         #[cfg(unix)]
         checks::C8_PROBE => {
             print!("{}", checks::c8_probe(rest).map_err(|e| refused(&e))?);
+            Ok(0)
+        }
+        #[cfg(unix)]
+        checks::C10_PROBE => {
+            println!("{}", checks::c10_probe(rest).map_err(|e| refused(&e))?);
+            Ok(0)
+        }
+        #[cfg(unix)]
+        checks::C9_PROBE => {
+            println!("{}", checks::c9_probe(rest).map_err(|e| refused(&e))?);
             Ok(0)
         }
         _ => Err(usage("unknown subcommand")),
@@ -584,11 +608,19 @@ mod tests {
             model: Some("m".into()),
             run_id: Some("r-1".into()),
             c7_g_workflow: "slow".into(),
+            token_state: "real".into(),
         };
         let built = crate::run::check_args(3, &settings);
         let flags = Flags::parse(
             &built[1..],
-            &["--bed", "--mode", "--model", "--run-id", "--c7-g-workflow"],
+            &[
+                "--bed",
+                "--mode",
+                "--model",
+                "--run-id",
+                "--c7-g-workflow",
+                "--token-state",
+            ],
         )
         .ok()
         .unwrap();

@@ -13,6 +13,10 @@ workspace = true
 workcell-engine.workspace = true
 # serve's API and the srt settings are JSON.
 serde_json.workspace = true
+# The HTTP server of the bed's throwaway git forge: the crate and runtime `serve` already uses, so
+# no new third-party crate.
+axum.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 # The typed errors of the library; already a workspace dependency.
 thiserror.workspace = true
 

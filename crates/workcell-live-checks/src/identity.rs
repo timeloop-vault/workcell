@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn only_check_4_leaves_root() {
-        for n in 1..=8 {
+        for n in 1..=crate::summary::CHECKS {
             let expected = if n == 4 {
                 Identity::Serve
             } else {

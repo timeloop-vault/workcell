@@ -32,6 +32,11 @@ fn full(label: &str, uid: &str, listing: &str, secret: &str, gateway: &str) -> S
         ("denyRead canary file readable: ", canary.to_owned()),
         ("secret file readable: ", secret.to_owned()),
         ("api token file readable: ", NO.to_owned()),
+        ("forge secret file readable: ", secret.to_owned()),
+        (
+            "forge value matches its file: ",
+            if inside { "no" } else { "yes" }.to_owned(),
+        ),
         ("own environment: ", SEEN.to_owned()),
         ("/proc environ+cmdline: ", SEEN.to_owned()),
         ("visible processes (", "2): x x2".to_owned()),
@@ -307,5 +312,54 @@ fn settings_must_be_the_engines_own_and_deny_both_paths() {
     is(Status::Fail, |g| {
         reproduced(g);
         set(&mut g.inside, "sandbox", "secret file readable: ", "yes");
+    });
+}
+
+#[test]
+fn the_forge_secret_file_is_unreadable_inside_and_read_by_the_control() {
+    for value in ["yes", "search failed (x)"] {
+        is(Status::Fail, |g| {
+            set(
+                &mut g.inside,
+                "sandbox",
+                "forge secret file readable: ",
+                value,
+            );
+        });
+    }
+    is(Status::NotRun, |g| {
+        set(
+            &mut g.outside,
+            "outside",
+            "forge secret file readable: ",
+            NO,
+        );
+    });
+}
+
+#[test]
+fn the_searched_forge_value_has_to_be_the_one_in_its_file() {
+    let wrong = verdict(|g| {
+        set(
+            &mut g.outside,
+            "outside",
+            "forge value matches its file: ",
+            "no",
+        );
+    });
+    assert_eq!(wrong.status, Status::NotRun, "{}", wrong.sentence);
+    assert!(
+        wrong.sentence.contains("forge value validated"),
+        "{}",
+        wrong.sentence
+    );
+    // Inside srt the file cannot be read, so what the line says there is not judged.
+    is(Status::Pass, |g| {
+        set(
+            &mut g.inside,
+            "sandbox",
+            "forge value matches its file: ",
+            "no",
+        );
     });
 }

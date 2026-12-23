@@ -299,6 +299,14 @@ fn excluded_common_task_fields() {
 }
 
 #[test]
+fn an_agent_step_has_no_sandbox_profile_key() {
+    let yaml = doc(&format!(
+        "  - a:\n      {STEP}\n      metadata: {{ profile: forge-git }}\n"
+    ));
+    outside_at(&yaml, "/do/0/a/metadata");
+}
+
+#[test]
 fn non_agent_calls_are_outside_the_subset() {
     for call in [
         "http",
@@ -1197,10 +1205,74 @@ fn a_minimal_run_task_takes_the_defaults() {
             environment: BTreeMap::new(),
             timeout: None,
             non_zero_exit: NonZeroExit::Fail,
+            profile: SandboxProfile::Workspace,
         }
     );
     let empty = run_doc("run: { shell: { command: x } }\nmetadata: {}");
     assert_eq!(run_of(&empty).non_zero_exit, NonZeroExit::Fail);
+    assert_eq!(run_of(&empty).profile, SandboxProfile::Workspace);
+}
+
+#[test]
+fn a_run_task_names_its_sandbox_profile() {
+    let run = "run: { shell: { command: x } }";
+    for (metadata, non_zero_exit, profile) in [
+        (
+            "{ profile: workspace }",
+            NonZeroExit::Fail,
+            SandboxProfile::Workspace,
+        ),
+        (
+            "{ profile: forge-git }",
+            NonZeroExit::Fail,
+            SandboxProfile::ForgeGit,
+        ),
+        (
+            "{ nonZeroExit: result }",
+            NonZeroExit::Result,
+            SandboxProfile::Workspace,
+        ),
+        (
+            "{ nonZeroExit: result, profile: forge-git }",
+            NonZeroExit::Result,
+            SandboxProfile::ForgeGit,
+        ),
+    ] {
+        let parsed = run_of(&run_doc(&format!("{run}\nmetadata: {metadata}")));
+        assert_eq!(parsed.non_zero_exit, non_zero_exit, "{metadata}");
+        assert_eq!(parsed.profile, profile, "{metadata}");
+    }
+}
+
+#[test]
+fn bad_sandbox_profiles_are_refused() {
+    let run = "run: { shell: { command: x } }";
+    for value in ["agent", "Forge-Git", "''"] {
+        let yaml = run_doc(&format!("{run}\nmetadata: {{ profile: {value} }}"));
+        invalid_at(&yaml, "/do/0/a/metadata/profile");
+    }
+    for value in ["true", "[forge-git]", "null"] {
+        let yaml = run_doc(&format!("{run}\nmetadata: {{ profile: {value} }}"));
+        wrong_type_at(&yaml, "/do/0/a/metadata/profile");
+    }
+}
+
+#[test]
+fn a_stored_workflow_keeps_a_profile_only_when_it_is_not_the_default() {
+    let stored = |metadata: &str| {
+        let yaml = run_doc(&format!(
+            "run: {{ shell: {{ command: x }} }}\nmetadata: {metadata}"
+        ));
+        serde_json::to_value(run_of(&yaml)).unwrap()
+    };
+    let forge = stored("{ profile: forge-git }");
+    assert_eq!(forge["profile"], json!("forge-git"));
+    assert_eq!(
+        serde_json::from_value::<SandboxProfile>(forge["profile"].clone()).unwrap(),
+        SandboxProfile::ForgeGit
+    );
+    // The same JSON as before the field existed, so a resume of an older run still matches.
+    assert_eq!(stored("{ profile: workspace }").get("profile"), None);
 }
 
 #[test]
@@ -1229,6 +1301,7 @@ metadata:
             ]),
             timeout: Some(Duration::Iso8601("PT10M".into())),
             non_zero_exit: NonZeroExit::Result,
+            profile: SandboxProfile::Workspace,
         }
     );
     let explicit = run_doc(
@@ -1375,6 +1448,14 @@ fn unknown_keys_of_a_run_task_name_their_path() {
         (
             format!("run: {{ {shell} }}\nmetadata: {{ nonzeroExit: fail }}"),
             "metadata/nonzeroExit",
+        ),
+        (
+            format!("run: {{ {shell} }}\nmetadata: {{ Profile: forge-git }}"),
+            "metadata/Profile",
+        ),
+        (
+            format!("run: {{ {shell} }}\nmetadata: {{ profiles: forge-git }}"),
+            "metadata/profiles",
         ),
         (
             format!("run: {{ {shell} }}\ntimeout: {{ before: PT1S }}"),

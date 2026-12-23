@@ -10,6 +10,7 @@
 pub mod api;
 pub mod checks;
 pub mod cli;
+mod forge;
 pub mod gate;
 pub mod guard;
 pub mod http;

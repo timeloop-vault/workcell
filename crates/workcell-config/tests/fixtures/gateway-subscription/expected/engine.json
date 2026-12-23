@@ -7,13 +7,13 @@
     "weaker_nested": false,
     "allowed_domains": [
       "registry.example.com",
-      "model-proxy.workcell.internal",
-      "127.0.0.1:4000"
+      "model-proxy.workcell.internal"
     ],
     "deny_read": [
       "/run/secrets/other",
       "/run/secrets/example-subscription-token"
-    ]
+    ],
+    "model_loopback_port": 4000
   },
   "agents": {
     "coder": {

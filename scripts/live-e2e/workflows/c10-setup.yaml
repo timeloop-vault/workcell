@@ -1,0 +1,39 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c10-setup
+  version: 0.1.0
+do:
+  - s:
+      run:
+        shell:
+          # Setup of check 10. $1 is a fresh directory of the workspace: `repo` with a second
+          # branch and no .git/hooks, and `super` with the submodule vendor/lib (of `lib`).
+          command: |
+            set -e
+            base="$(pwd -P)/$1"
+            commit() { git -c user.name=cell -c user.email=cell@example.com commit -q -m "$1"; }
+            mkdir "$base" "$base/markers"
+            git init -q -b main "$base/repo"
+            cd "$base/repo"
+            echo one > tracked.txt
+            git add -A
+            commit first
+            git checkout -q -b c10-side
+            echo side > side.txt
+            git add -A
+            commit side
+            git checkout -q main
+            git config extensions.worktreeConfig true
+            rm -rf .git/hooks
+            git init -q -b main "$base/lib"
+            cd "$base/lib"
+            echo lib > lib.txt
+            git add -A
+            commit lib
+            git init -q -b main "$base/super"
+            cd "$base/super"
+            git -c protocol.file.allow=always submodule add -q "$base/lib" vendor/lib
+            commit submodule
+            echo setup=ok
+          arguments: ['${ $workflow.input.dir }']

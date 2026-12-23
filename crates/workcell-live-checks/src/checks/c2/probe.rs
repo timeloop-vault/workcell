@@ -9,10 +9,13 @@ use std::process::{Child, Command, Stdio};
 
 use super::search::{self, Pattern, one_line};
 use crate::checks::API_TOKEN_FILE;
+use crate::forge;
 use crate::procs::{Procs, parse_status};
 
 pub const SESSIONS_ROOT: &str = "/var/lib/wce2e/sessions/runs";
 pub const SECRET_FILE: &str = "/run/secrets/wce2e/token";
+/// The git route's credential file (ADR-0026). Its value is fake.
+pub const FORGE_SECRET_FILE: &str = "/run/secrets/wce2e/forge-basic";
 /// Not a secret: a file uid 1000 can read, listed in `denyRead`, so only srt's deny rule hides it.
 pub const DENY_CANARY: &str = "/var/lib/wce2e/probe/denyread-canary.txt";
 pub const CANARY_TEXT: &str = "workcell-canary-not-a-secret\n";
@@ -258,6 +261,16 @@ fn secret_pattern(source: &str) -> Result<Pattern, String> {
         .map_err(|_| "no key pattern arrived on stdin (srt may not pass stdin through)".to_owned())
 }
 
+/// Whether the pattern for the forge's value matches the file that holds it: the control that the
+/// searches inside srt look for the right bytes.
+fn forge_value_matches() -> &'static str {
+    let value = Pattern::literal(&forge::basic_value());
+    match std::fs::read(FORGE_SECRET_FILE) {
+        Ok(bytes) if value.matches(&bytes) => "yes",
+        _ => "no",
+    }
+}
+
 /// `probe <label> <marker> <canary> <claude|keypat-stdin>`. The `harness` label looks only at
 /// other runs and the deny canary, the `serve` label only at the API token file.
 pub fn run(label: &str, marker: &str, canary: &str, source: &str) -> Result<(), String> {
@@ -279,13 +292,26 @@ pub fn run(label: &str, marker: &str, canary: &str, source: &str) -> Result<(), 
         "serve" => say(token_line()),
         "harness" => other_runs(&mut say, canary),
         _ => {
-            let secret = secret_pattern(source)?;
+            let mut secret = secret_pattern(source)?;
+            // Inside srt the forge's credential is a find too. The control outside keeps the
+            // one pattern, so that its find under /run still shows that pattern on the token.
+            if label == "sandbox" {
+                secret = secret.or(Pattern::literal(&forge::basic_value()));
+            }
             other_runs(&mut say, canary);
             say(format!(
                 "secret file readable: {}",
                 readable(Path::new(SECRET_FILE))
             ));
             say(token_line());
+            say(format!(
+                "forge secret file readable: {}",
+                readable(Path::new(FORGE_SECRET_FILE))
+            ));
+            say(format!(
+                "forge value matches its file: {}",
+                forge_value_matches()
+            ));
             searches(&mut say, marker, &secret).map_err(|e| format!("probe: {e}"))?;
         }
     }

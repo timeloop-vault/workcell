@@ -13,8 +13,8 @@ use crate::error::WorkflowError;
 use crate::expr::{self, Classified, Site};
 use crate::model::{
     AgentSession, Catch, Document, Duration, DurationParts, FlowDirective, ForTask, Listen,
-    NonZeroExit, PermissionAction, PermissionKind, ResultFormat, Retry, RunShell, SemVer,
-    SwitchCase, Task, TaskKind, TryTask, Workflow,
+    NonZeroExit, PermissionAction, PermissionKind, ResultFormat, Retry, RunShell, SandboxProfile,
+    SemVer, SwitchCase, Task, TaskKind, TryTask, Workflow,
 };
 use crate::source::{NodePath, Part, Segment};
 
@@ -686,9 +686,9 @@ fn build_run(name: &str, obj: &Obj, path: &NodePath, extra: &[String]) -> Res<Ru
         .get("timeout")
         .map(|v| build_timeout(v, &join(path, "timeout")))
         .transpose()?;
-    let non_zero_exit = match obj.get("metadata") {
+    let (non_zero_exit, profile) = match obj.get("metadata") {
         Some(v) => build_run_metadata(v, &join(path, "metadata"))?,
-        None => NonZeroExit::default(),
+        None => (NonZeroExit::default(), SandboxProfile::default()),
     };
     Ok(RunShell {
         command,
@@ -696,6 +696,7 @@ fn build_run(name: &str, obj: &Obj, path: &NodePath, extra: &[String]) -> Res<Ru
         environment,
         timeout,
         non_zero_exit,
+        profile,
     })
 }
 
@@ -781,17 +782,30 @@ fn build_timeout(value: &Value, path: &NodePath) -> Res<Duration> {
 }
 
 /// The closed set of Workcell keys under `metadata` of a `run` task.
-fn build_run_metadata(value: &Value, path: &NodePath) -> Res<NonZeroExit> {
+fn build_run_metadata(value: &Value, path: &NodePath) -> Res<(NonZeroExit, SandboxProfile)> {
     let metadata = as_object(value, path)?;
-    check_keys(metadata, path, &["nonZeroExit"], &[])?;
-    match optional_string(metadata, path, "nonZeroExit")?.as_deref() {
-        None | Some("fail") => Ok(NonZeroExit::Fail),
-        Some("result") => Ok(NonZeroExit::Result),
-        Some(other) => Err(invalid(
-            &join(path, "nonZeroExit"),
-            format!("unknown `nonZeroExit` value `{other}`; use fail or result"),
-        )),
-    }
+    check_keys(metadata, path, &["nonZeroExit", "profile"], &[])?;
+    let non_zero_exit = match optional_string(metadata, path, "nonZeroExit")?.as_deref() {
+        None | Some("fail") => NonZeroExit::Fail,
+        Some("result") => NonZeroExit::Result,
+        Some(other) => {
+            return Err(invalid(
+                &join(path, "nonZeroExit"),
+                format!("unknown `nonZeroExit` value `{other}`; use fail or result"),
+            ));
+        }
+    };
+    let profile = match optional_string(metadata, path, "profile")?.as_deref() {
+        None | Some("workspace") => SandboxProfile::Workspace,
+        Some("forge-git") => SandboxProfile::ForgeGit,
+        Some(other) => {
+            return Err(invalid(
+                &join(path, "profile"),
+                format!("unknown `profile` value `{other}`; use workspace or forge-git"),
+            ));
+        }
+    };
+    Ok((non_zero_exit, profile))
 }
 
 fn build_result(value: &Value, path: &NodePath) -> Res<ResultFormat> {

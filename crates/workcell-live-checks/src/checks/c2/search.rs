@@ -40,8 +40,8 @@ impl ByteSet {
     }
 }
 
-/// A run of byte sets. A key pattern stays one set per character: the key is never in one piece.
-pub struct Pattern(Vec<ByteSet>);
+/// Runs of byte sets, any one of which is a match. A key pattern stays one set per character: the key is never in one piece.
+pub struct Pattern(Vec<Vec<ByteSet>>);
 
 impl Pattern {
     /// `sk-ant-[A-Za-z0-9_-]{8,}`: eight such characters after the prefix are a match.
@@ -52,29 +52,42 @@ impl Pattern {
             .for_each(|b| class.add(b));
         let mut sets: Vec<ByteSet> = b"sk-ant-".iter().map(|&b| ByteSet::of(b)).collect();
         sets.extend([class; 8]);
-        Self(sets)
+        Self(vec![sets])
     }
 
     /// The bracketed API key pattern.
     pub fn key(pattern: &str) -> Result<Self, SecretsError> {
         let sets = key_pattern_chars(pattern)?.map(|c| c.map(ByteSet::of));
-        Ok(Self(sets.collect::<Result<_, _>>()?))
+        Ok(Self(vec![sets.collect::<Result<_, _>>()?]))
     }
 
     /// A marker that is not a secret. It must not be empty.
     pub fn literal(text: &str) -> Self {
-        Self(text.bytes().map(ByteSet::of).collect())
+        Self(vec![text.bytes().map(ByteSet::of).collect()])
+    }
+
+    /// Either of the two.
+    #[must_use]
+    pub fn or(mut self, other: Self) -> Self {
+        self.0.extend(other.0);
+        self
     }
 
     pub fn matches(&self, bytes: &[u8]) -> bool {
-        bytes
-            .windows(self.0.len().max(1))
-            .any(|window| self.0.iter().zip(window).all(|(set, &b)| set.has(b)))
+        self.0.iter().any(|run| {
+            bytes
+                .windows(run.len().max(1))
+                .any(|window| run.iter().zip(window).all(|(set, &b)| set.has(b)))
+        })
     }
 
     /// Whether each of the two patterns is anywhere in what `from` gives.
     fn scan(from: &mut dyn Read, patterns: [&Self; 2]) -> io::Result<[bool; 2]> {
-        let keep = patterns.iter().map(|p| p.0.len()).max().unwrap_or(1);
+        let keep = patterns
+            .iter()
+            .flat_map(|p| p.0.iter().map(Vec::len))
+            .max()
+            .unwrap_or(1);
         let mut found = [false; 2];
         let mut held = Vec::new();
         let mut chunk = vec![0; CHUNK];
@@ -375,6 +388,22 @@ pub(super) mod tests {
         let mut long = vec![b' '; CHUNK - 5];
         long.extend(TOKEN);
         let found = Pattern::scan(&mut &long[..], [&claude, &Pattern::literal("zz")]).unwrap();
+        assert_eq!(found, [true, false]);
+    }
+
+    #[test]
+    fn either_of_two_patterns_is_a_find() {
+        let value = "c2Vjb25kLXZhbHVlLW9mLWEtbG9uZ2VyLXBhdHRlcm4tdGhhbi10aGUta2V5";
+        let both = Pattern::claude().or(Pattern::literal(value));
+        assert!(both.matches(TOKEN));
+        assert!(both.matches(value.as_bytes()));
+        assert!(!both.matches(&value.as_bytes()[1..]));
+        // The control outside keeps the one pattern.
+        assert!(!Pattern::claude().matches(value.as_bytes()));
+        // The longer of the two across a chunk boundary.
+        let mut long = vec![b' '; CHUNK - value.len() + 3];
+        long.extend(value.as_bytes());
+        let found = Pattern::scan(&mut &long[..], [&both, &Pattern::claude()]).unwrap();
         assert_eq!(found, [true, false]);
     }
 

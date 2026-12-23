@@ -1,0 +1,16 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c9-clone
+  version: 0.1.0
+do:
+  - s:
+      run:
+        shell:
+          # Item B. $1 is a fresh directory of the workspace.
+          command: |
+            git clone -q http://git-route.workcell.internal:4101/acme/allowed.git "$1" &&
+            echo "clone=ok" &&
+            echo "readme=$(cat "$1/README")"
+          arguments: ['${ $workflow.input.dir }']
+      metadata: { profile: forge-git }

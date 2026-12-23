@@ -20,6 +20,7 @@ use serde::Serialize;
 use super::harness::{Harness, LaunchSpec, SessionFile};
 use super::process::ChildEnv;
 use crate::config::{HarnessUser, SandboxConfig};
+use crate::profile::Profile;
 
 /// Variables a process needs in order to start, copied by name from the engine's environment
 /// when set. A harness adds anything else through [`LaunchSpec::pass_through`]; nothing else is
@@ -167,6 +168,9 @@ pub enum SessionError {
     /// `harness_user` is set on a platform that cannot run the harness under another uid.
     #[error("harness_user is only supported on Unix")]
     HarnessUserUnsupported,
+    /// The srt settings were asked for, but the sandbox kind is `none`, which has none.
+    #[error("sandbox kind \"none\" has no srt settings")]
+    NoSandbox,
     /// The srt settings could not be rendered.
     #[error("cannot render the srt settings: {0}")]
     Render(#[from] serde_json::Error),
@@ -369,34 +373,33 @@ impl SessionDir {
         Ok(())
     }
 
-    /// Create `<root>/start`, the directory a command step's process tree is started in, with the
-    /// owner and mode of `tmp`. Call after [`SessionDir::prepare_as`]. srt puts mask files into
-    /// the directory it is started in, which must therefore not be the workspace.
-    pub(crate) fn prepare_start_dir(
-        &self,
-        user: Option<HarnessUser>,
-    ) -> Result<PathBuf, SessionError> {
-        let start = self.root.join(START_DIR);
+    /// `<root>/start`, the path [`SessionDir::prepare_start_dir`] creates. Touches no file.
+    #[must_use]
+    pub fn start_dir(&self) -> PathBuf {
+        self.root.join(START_DIR)
+    }
+
+    /// Create `<root>/start`, the directory the process tree of a command step, or of an agent
+    /// step under srt, is started in, with the owner and mode of `tmp`. Call after
+    /// [`SessionDir::prepare_as`]. srt puts mask files into the directory it is started in, which
+    /// must therefore not be the workspace.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::NotADirectory`] when something else is at the path;
+    /// [`SessionError::Io`], [`SessionError::NotPlainEntry`] or [`SessionError::GroupChown`] when
+    /// it cannot be created, checked or given to the harness group.
+    pub fn prepare_start_dir(&self, user: Option<HarnessUser>) -> Result<PathBuf, SessionError> {
+        let start = self.start_dir();
         let shared = user.map(|u| GroupAccess::new(u.gid, 0o2770));
         ensure_dir(&start, Existing::Refuse, shared)?;
         Ok(start)
     }
 
-    /// Write the srt settings file, overwriting. Call after [`SessionDir::prepare`].
-    ///
-    /// # Errors
-    ///
-    /// As [`SessionDir::write_srt_settings_as`] with no user.
-    pub fn write_srt_settings(
-        &self,
-        sandbox: &SandboxConfig,
-        cwd: &Path,
-    ) -> Result<(), SessionError> {
-        self.write_srt_settings_as(sandbox, cwd, None)
-    }
-
-    /// [`SessionDir::write_srt_settings`] for a harness that runs as `user`: the file gets group
-    /// `user.gid` and mode 0640 (readable, not replaceable: the agent root is 0750).
+    /// Write an agent step's srt settings file, overwriting: the content is
+    /// [`agent_srt_settings_json`]. Call after [`SessionDir::prepare`]. With no sandbox nothing is
+    /// written. With a `user` the file gets group `user.gid` and mode 0640 (readable, not
+    /// replaceable: the agent root is 0750).
     ///
     /// # Errors
     ///
@@ -404,16 +407,26 @@ impl SessionDir {
     /// [`SessionError::NonUtf8Path`] when a path in the settings is not valid UTF-8;
     /// [`SessionError::Io`] or [`SessionError::GroupChown`] when the file cannot be written or
     /// given to the harness group.
-    pub fn write_srt_settings_as(
+    pub(crate) fn write_agent_srt_settings(
         &self,
         sandbox: &SandboxConfig,
         cwd: &Path,
+        start: Option<&Path>,
+        deny_write: &[PathBuf],
         user: Option<HarnessUser>,
     ) -> Result<(), SessionError> {
-        self.write_srt_settings_with(sandbox, cwd, None, user)
+        self.write_settings_file(user, || match sandbox {
+            SandboxConfig::None {} => Ok(None),
+            SandboxConfig::Srt { .. } => {
+                agent_srt_settings_json(sandbox, cwd, self, start, deny_write).map(Some)
+            }
+        })
     }
 
-    /// [`SessionDir::write_srt_settings_as`] with one more writable directory, `extra_write`.
+    /// The settings file of a command step, written like
+    /// [`SessionDir::write_agent_srt_settings`] writes an agent step's: the allow-list as `sandbox`
+    /// holds it, so without the model listener, one more writable directory, `extra_write`, and no
+    /// deny list.
     pub(crate) fn write_srt_settings_with(
         &self,
         sandbox: &SandboxConfig,
@@ -421,27 +434,40 @@ impl SessionDir {
         extra_write: Option<&Path>,
         user: Option<HarnessUser>,
     ) -> Result<(), SessionError> {
+        self.write_settings_file(user, || match sandbox {
+            SandboxConfig::None {} => Ok(None),
+            SandboxConfig::Srt {
+                weaker_nested,
+                allowed_domains,
+                deny_read,
+                ..
+            } => render_srt_settings(
+                *weaker_nested,
+                allowed_domains,
+                deny_read,
+                cwd,
+                self,
+                extra_write,
+                &[],
+            )
+            .map(Some),
+        })
+    }
+
+    /// Write what `render` returns to the settings file; `None` writes nothing. A `user` that the
+    /// platform does not support is refused first.
+    fn write_settings_file(
+        &self,
+        user: Option<HarnessUser>,
+        render: impl FnOnce() -> Result<Option<String>, SessionError>,
+    ) -> Result<(), SessionError> {
         #[cfg(not(unix))]
         if user.is_some() {
             return Err(SessionError::HarnessUserUnsupported);
         }
-        let SandboxConfig::Srt {
-            weaker_nested,
-            allowed_domains,
-            deny_read,
-            ..
-        } = sandbox
-        else {
+        let Some(json) = render()? else {
             return Ok(());
         };
-        let json = render_srt_settings(
-            *weaker_nested,
-            allowed_domains,
-            deny_read,
-            cwd,
-            self,
-            extra_write,
-        )?;
         // Link-safe like `place_file`: drop whatever is there, then create a fresh file.
         remove_entry(&self.srt_settings)?;
         let mut out = fs::OpenOptions::new()
@@ -834,11 +860,15 @@ struct SrtNetwork<'a> {
 struct SrtFilesystem<'a> {
     deny_read: &'a [String],
     allow_write: Vec<&'a str>,
-    deny_write: [&'a str; 0],
+    deny_write: Vec<&'a str>,
 }
 
 /// The srt settings for a session, pretty-printed with a trailing newline. Writable: the step's
 /// working directory `cwd`, the session home and tmp. Nothing else is writable.
+///
+/// This is the plain builder for the given inputs. It is NOT an agent step's complete settings: it
+/// adds no model listener, no start directory and no deny list. For those use
+/// [`agent_srt_settings_json`].
 ///
 /// # Errors
 ///
@@ -851,10 +881,65 @@ pub fn srt_settings_json(
     cwd: &Path,
     dir: &SessionDir,
 ) -> Result<String, SessionError> {
-    render_srt_settings(weaker_nested, allowed_domains, deny_read, cwd, dir, None)
+    render_srt_settings(
+        weaker_nested,
+        allowed_domains,
+        deny_read,
+        cwd,
+        dir,
+        None,
+        &[],
+    )
 }
 
-/// [`srt_settings_json`] with `extra_write` added to the writable paths.
+/// The complete srt settings of an agent step, pretty-printed with a trailing newline. The
+/// executor itself writes its settings file with this content
+/// (docs/adr/0037-per-step-sandbox-profiles-and-git-protection.md, D4).
+///
+/// The network allow-list is the agent profile's: the configured entries, then the model
+/// listener's literal when `model_loopback_port` is set. `denyRead` is the configured list.
+/// Writable: the step's working directory `cwd`, the session home and tmp, and `start` when given.
+/// `denyWrite` is `deny_write`.
+///
+/// # Errors
+///
+/// [`SessionError::NoSandbox`] for [`SandboxConfig::None`], which has no settings;
+/// [`SessionError::NonUtf8Path`] when a path in the settings is not valid UTF-8;
+/// [`SessionError::Render`] when the settings cannot be serialized.
+pub fn agent_srt_settings_json(
+    sandbox: &SandboxConfig,
+    cwd: &Path,
+    dir: &SessionDir,
+    start: Option<&Path>,
+    deny_write: &[PathBuf],
+) -> Result<String, SessionError> {
+    let SandboxConfig::Srt {
+        weaker_nested,
+        allowed_domains,
+        deny_read,
+        model_loopback_port,
+        ..
+    } = sandbox
+    else {
+        return Err(SessionError::NoSandbox);
+    };
+    let profile = Profile::Agent {
+        allowed_domains,
+        model_loopback_port: *model_loopback_port,
+    };
+    render_srt_settings(
+        *weaker_nested,
+        &profile.allowed_domains(),
+        deny_read,
+        cwd,
+        dir,
+        start,
+        deny_write,
+    )
+}
+
+/// [`srt_settings_json`] with `extra_write` added to the writable paths and writes to
+/// `deny_write` refused.
 fn render_srt_settings(
     weaker_nested: bool,
     allowed_domains: &[String],
@@ -862,6 +947,7 @@ fn render_srt_settings(
     cwd: &Path,
     dir: &SessionDir,
     extra_write: Option<&Path>,
+    deny_write: &[PathBuf],
 ) -> Result<String, SessionError> {
     let mut allow_write = vec![utf8(cwd)?, utf8(&dir.home)?, utf8(&dir.tmp)?];
     if let Some(path) = extra_write {
@@ -876,7 +962,10 @@ fn render_srt_settings(
         filesystem: SrtFilesystem {
             deny_read,
             allow_write,
-            deny_write: [],
+            deny_write: deny_write
+                .iter()
+                .map(|path| utf8(path))
+                .collect::<Result<_, _>>()?,
         },
     };
     let mut text = serde_json::to_string_pretty(&settings)?;
@@ -888,7 +977,7 @@ fn render_srt_settings(
 /// `<srt> --settings <settings> -- env TMPDIR=<tmp> <command> <args...>` (srt sets its own
 /// `TMPDIR`, so the wrapped command sets ours again). Without a sandbox: the harness command and
 /// arguments unchanged. A path that is not valid UTF-8 is written lossily here;
-/// [`SessionDir::write_srt_settings`] and [`owned_env`] refuse such paths first.
+/// [`agent_srt_settings_json`] and [`owned_env`] refuse such paths first.
 #[must_use]
 pub fn wrap_command(
     sandbox: &SandboxConfig,
@@ -912,12 +1001,67 @@ pub fn wrap_command(
     }
 }
 
+/// The script of the shell that changes into an agent step's working directory and then becomes
+/// the harness; `$1` is the directory and the rest is the command. It is run as
+/// `/bin/sh -c <script> sh <directory> <command> <args...>`, so a harness's own argv starts two
+/// arguments after the script (`sh`, then the directory). Unlike the wrapper of command steps it
+/// writes no start marker: the harness speaks ACP on its stdio, and nothing may be written before
+/// it.
+pub const AGENT_CWD_WRAPPER: &str = "cd -P -- \"$1\" || exit 125; shift; exec \"$@\"";
+
+/// `spec` started through [`AGENT_CWD_WRAPPER`] in `cwd`, for a harness whose sandbox is started
+/// somewhere else: `/bin/sh -c <script> sh <cwd> <command> <args...>`.
+fn in_directory(spec: &LaunchSpec, cwd: &Path) -> Result<LaunchSpec, SessionError> {
+    let mut args = vec![
+        "-c".to_owned(),
+        AGENT_CWD_WRAPPER.to_owned(),
+        "sh".to_owned(),
+        utf8(cwd)?.to_owned(),
+        spec.command.clone(),
+    ];
+    args.extend(spec.args.iter().cloned());
+    Ok(LaunchSpec {
+        command: "/bin/sh".to_owned(),
+        args,
+        ..spec.clone()
+    })
+}
+
+/// The complete program and arguments of an agent step: exactly what the executor itself spawns
+/// (docs/adr/0037-per-step-sandbox-profiles-and-git-protection.md, D4). From the inside out:
+///
+/// 1. With a `start` directory, the harness is entered in `cwd` through [`AGENT_CWD_WRAPPER`],
+///    because the caller spawns the command in `start`. Only whether `start` is given matters
+///    here; its path is not part of the command.
+/// 2. [`wrap_command`].
+/// 3. With a `user`, the `setpriv` prefix that runs all of it as that user.
+///
+/// # Errors
+///
+/// [`SessionError::NonUtf8Path`] when `start` is given and `cwd` is not valid UTF-8.
+pub fn agent_launch(
+    sandbox: &SandboxConfig,
+    spec: &LaunchSpec,
+    dir: &SessionDir,
+    cwd: &Path,
+    start: Option<&Path>,
+    user: Option<HarnessUser>,
+) -> Result<(String, Vec<String>), SessionError> {
+    let (command, args) = match start {
+        Some(_) => wrap_command(sandbox, &in_directory(spec, cwd)?, dir),
+        None => wrap_command(sandbox, spec, dir),
+    };
+    Ok(match user {
+        Some(user) => harness_user_command(user, &command, &args),
+        None => (command, args),
+    })
+}
+
 /// The program and arguments that run `program args...` as `user` with no supplementary groups
 /// and no capabilities: `setpriv --reuid U --regid G --clear-groups --inh-caps=-all
 /// --ambient-caps=-all -- <program> <args...>`. `setpriv` is found through `PATH`. The caller
 /// must hold `CAP_SETUID` and `CAP_SETGID`.
-#[must_use]
-pub fn harness_user_command(
+pub(crate) fn harness_user_command(
     user: HarnessUser,
     program: &str,
     args: &[String],
@@ -991,9 +1135,8 @@ fn harness_owned_dirs(run_dir: &Path) -> Vec<Vec<PathBuf>> {
         .collect()
 }
 
-/// [`remove_run`], and with `user` set first empties each agent's `home`, `tmp` and, for command
-/// steps, `start` through a
-/// drop to that uid, because the harness creates owner-only directories there that the engine
+/// [`remove_run`], and with `user` set first empties each agent's `home`, `tmp` and `start`
+/// through a drop to that uid, because the harness creates owner-only directories there that the engine
 /// (another uid) cannot remove. One helper per agent; its exit status is ignored, the final
 /// removal reports what is left (Unix only: a set user fails earlier on other platforms).
 pub fn remove_run_as(
@@ -1069,6 +1212,7 @@ mod tests {
             weaker_nested: false,
             allowed_domains: domains.iter().map(|s| (*s).to_owned()).collect(),
             deny_read: deny.iter().map(|s| (*s).to_owned()).collect(),
+            model_loopback_port: None,
         }
     }
 
@@ -1424,15 +1568,21 @@ mod tests {
     }
 
     #[test]
-    fn write_srt_settings_writes_for_srt_and_skips_none() {
+    fn write_agent_srt_settings_writes_for_srt_and_skips_none() {
         let tmp = TempRoot::new("srtfile");
         let dir = SessionDir::locate(&tmp.0, "run", "coder").unwrap();
         dir.prepare(&[]).unwrap();
-        dir.write_srt_settings(&SandboxConfig::None {}, Path::new("work"))
+        dir.write_agent_srt_settings(&SandboxConfig::None {}, Path::new("work"), None, &[], None)
             .unwrap();
         assert!(!dir.srt_settings.exists());
-        dir.write_srt_settings(&srt(&["example.com"], &[]), Path::new("work"))
-            .unwrap();
+        dir.write_agent_srt_settings(
+            &srt(&["example.com"], &[]),
+            Path::new("work"),
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
         let text = fs::read_to_string(&dir.srt_settings).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["network"]["allowedDomains"][0], "example.com");
@@ -1440,6 +1590,39 @@ mod tests {
             value["filesystem"]["allowWrite"].as_array().unwrap().len(),
             3
         );
+    }
+
+    #[test]
+    fn only_agent_step_settings_get_the_model_listener() {
+        let tmp = TempRoot::new("model-port");
+        let dir = SessionDir::locate(&tmp.0, "run", "coder").unwrap();
+        dir.prepare(&[]).unwrap();
+        let listed = ["registry.example.com", "model-proxy.workcell.internal"];
+        let allowed = || {
+            let text = fs::read_to_string(&dir.srt_settings).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            value["network"]["allowedDomains"].clone()
+        };
+        for (port, want_agent) in [
+            (Some(4000), vec![listed[0], listed[1], "127.0.0.1:4000"]),
+            (None, listed.to_vec()),
+        ] {
+            let mut sandbox = srt(&listed, &[]);
+            if let SandboxConfig::Srt {
+                model_loopback_port,
+                ..
+            } = &mut sandbox
+            {
+                *model_loopback_port = port;
+            }
+            dir.write_agent_srt_settings(&sandbox, Path::new("work"), None, &[], None)
+                .unwrap();
+            assert_eq!(allowed(), serde_json::json!(want_agent), "{port:?}");
+            // What command steps call.
+            dir.write_srt_settings_with(&sandbox, Path::new("work"), None, None)
+                .unwrap();
+            assert_eq!(allowed(), serde_json::json!(listed), "{port:?}");
+        }
     }
 
     #[test]
@@ -1464,6 +1647,169 @@ mod tests {
                 "b".to_owned(),
             ]
         );
+    }
+
+    fn srt_with_model_port(port: Option<u16>) -> SandboxConfig {
+        let mut sandbox = srt(&["example.com"], &["/run/secrets"]);
+        if let SandboxConfig::Srt {
+            model_loopback_port,
+            ..
+        } = &mut sandbox
+        {
+            *model_loopback_port = port;
+        }
+        sandbox
+    }
+
+    #[test]
+    fn agent_srt_settings_json_is_what_the_executor_writes() {
+        let tmp = TempRoot::new("public-settings");
+        let dir = SessionDir::locate(&tmp.0, "run", "coder").unwrap();
+        dir.prepare(&[]).unwrap();
+        let cwd = tmp.0.join("work");
+        let start = tmp.0.join("start");
+        let denied = [cwd.join(".git"), cwd.join("sub")];
+        for port in [None, Some(4000)] {
+            let sandbox = srt_with_model_port(port);
+            for start in [None, Some(start.as_path())] {
+                for deny_write in [&[][..], &denied[..]] {
+                    let public = agent_srt_settings_json(&sandbox, &cwd, &dir, start, deny_write);
+                    dir.write_agent_srt_settings(&sandbox, &cwd, start, deny_write, None)
+                        .unwrap();
+                    assert_eq!(
+                        fs::read(&dir.srt_settings).unwrap(),
+                        public.unwrap().into_bytes(),
+                        "{port:?} {start:?} {deny_write:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agent_srt_settings_json_refuses_no_sandbox() {
+        let dir = SessionDir::locate(Path::new("root"), "run", "coder").unwrap();
+        assert!(matches!(
+            agent_srt_settings_json(&SandboxConfig::None {}, Path::new("work"), &dir, None, &[]),
+            Err(SessionError::NoSandbox)
+        ));
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    #[test]
+    fn agent_launch_without_a_start_directory_is_the_wrapped_command() {
+        let dir = SessionDir::locate(Path::new("root"), "run", "coder").unwrap();
+        let spec = LaunchSpec::new("claude-agent-acp").args(["--a", "b"]);
+        let cwd = Path::new("work");
+        let none = SandboxConfig::None {};
+        let (command, args) = agent_launch(&none, &spec, &dir, cwd, None, None).unwrap();
+        assert_eq!(command, "claude-agent-acp");
+        assert_eq!(args, ["--a", "b"]);
+        let (command, args) = agent_launch(&srt(&[], &[]), &spec, &dir, cwd, None, None).unwrap();
+        assert_eq!(command, "srt");
+        assert_eq!(
+            args,
+            [
+                "--settings",
+                dir.srt_settings.to_str().unwrap(),
+                "--",
+                "env",
+                &format!("TMPDIR={}", dir.tmp.to_str().unwrap()),
+                "claude-agent-acp",
+                "--a",
+                "b",
+            ]
+        );
+        assert!(!args.iter().any(|arg| arg == AGENT_CWD_WRAPPER));
+    }
+
+    #[test]
+    fn agent_launch_with_a_start_directory_enters_the_working_directory_first() {
+        let dir = SessionDir::locate(Path::new("root"), "run", "coder").unwrap();
+        let spec = LaunchSpec::new("claude-agent-acp").args(["--a", "b"]);
+        let cwd = Path::new("work");
+        let start = Some(Path::new("start-directory"));
+        let (command, args) = agent_launch(&srt(&[], &[]), &spec, &dir, cwd, start, None).unwrap();
+        assert_eq!(command, "srt");
+        assert_eq!(
+            args,
+            [
+                "--settings",
+                dir.srt_settings.to_str().unwrap(),
+                "--",
+                "env",
+                &format!("TMPDIR={}", dir.tmp.to_str().unwrap()),
+                "/bin/sh",
+                "-c",
+                AGENT_CWD_WRAPPER,
+                "sh",
+                "work",
+                "claude-agent-acp",
+                "--a",
+                "b",
+            ]
+        );
+        let script = args
+            .iter()
+            .position(|arg| arg == AGENT_CWD_WRAPPER)
+            .unwrap();
+        assert_eq!(args[script + 3..], ["claude-agent-acp", "--a", "b"]);
+        // The start directory is where the caller spawns; it is not in the command.
+        assert!(!args.iter().any(|arg| arg.contains("start-directory")));
+        // Without a sandbox the start directory still means the wrapper.
+        let none = SandboxConfig::None {};
+        let (command, args) = agent_launch(&none, &spec, &dir, cwd, start, None).unwrap();
+        assert_eq!(command, "/bin/sh");
+        assert_eq!(
+            args,
+            strings(&[
+                "-c",
+                AGENT_CWD_WRAPPER,
+                "sh",
+                "work",
+                "claude-agent-acp",
+                "--a",
+                "b"
+            ])
+        );
+    }
+
+    #[test]
+    fn agent_launch_with_a_user_puts_setpriv_first() {
+        let dir = SessionDir::locate(Path::new("root"), "run", "coder").unwrap();
+        let spec = LaunchSpec::new("claude-agent-acp").args(["--a", "b"]);
+        let cwd = Path::new("work");
+        for sandbox in [SandboxConfig::None {}, srt(&[], &[])] {
+            for start in [None, Some(Path::new("start-directory"))] {
+                let (inner, inner_args) =
+                    agent_launch(&sandbox, &spec, &dir, cwd, start, None).unwrap();
+                let (command, args) =
+                    agent_launch(&sandbox, &spec, &dir, cwd, start, Some(USER)).unwrap();
+                assert_eq!(command, "setpriv");
+                let mut want = drop_flags();
+                want.push(inner);
+                want.extend(inner_args);
+                assert_eq!(args, want, "{} {start:?}", sandbox.kind_name());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_launch_refuses_a_working_directory_that_is_not_utf8_only_when_it_is_an_argument() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = SessionDir::locate(Path::new("root"), "run", "coder").unwrap();
+        let spec = LaunchSpec::new("claude-agent-acp");
+        let cwd = Path::new(std::ffi::OsStr::from_bytes(b"/work/\xff"));
+        let none = SandboxConfig::None {};
+        assert!(matches!(
+            agent_launch(&none, &spec, &dir, cwd, Some(Path::new("start")), None),
+            Err(SessionError::NonUtf8Path { .. })
+        ));
+        assert!(agent_launch(&none, &spec, &dir, cwd, None, None).is_ok());
     }
 
     #[test]
@@ -1493,8 +1839,14 @@ mod tests {
         let dir = SessionDir::locate(&tmp.0, "run", "coder").unwrap();
         let harness = ClaudeCode::new();
         dir.prepare(&harness.session_files()).unwrap();
-        dir.write_srt_settings(&srt(&["example.com"], &["/run/secrets"]), Path::new("work"))
-            .unwrap();
+        dir.write_agent_srt_settings(
+            &srt(&["example.com"], &["/run/secrets"]),
+            Path::new("work"),
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
         let owned = owned_env(&dir, &harness).unwrap();
         let env = session_env(&harness.launch(), &owned, lookup);
         assert!(!env.vars.values().any(|v| v.contains(CANARY)));
@@ -1623,7 +1975,7 @@ mod tests {
             Err(SessionError::HarnessUserUnsupported)
         ));
         assert!(matches!(
-            dir.write_srt_settings_as(&srt(&[], &[]), Path::new("work"), Some(USER)),
+            dir.write_agent_srt_settings(&srt(&[], &[]), Path::new("work"), None, &[], Some(USER)),
             Err(SessionError::HarnessUserUnsupported)
         ));
         assert!(!sessions.exists());
@@ -1661,14 +2013,20 @@ mod tests {
         }
 
         #[test]
-        fn prepare_as_and_write_srt_settings_as_set_modes_and_group() {
+        fn prepare_as_and_write_agent_srt_settings_set_modes_and_group() {
             let tmp = TempRoot::new("hu-modes");
             let gid = own_gid(&tmp);
             let user = user_with(gid);
             let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
             dir.prepare_as(&nested_file(), Some(user)).unwrap();
-            dir.write_srt_settings_as(&srt(&["example.com"], &[]), Path::new("work"), Some(user))
-                .unwrap();
+            dir.write_agent_srt_settings(
+                &srt(&["example.com"], &[]),
+                Path::new("work"),
+                None,
+                &[],
+                Some(user),
+            )
+            .unwrap();
             let run_dir = dir.root.parent().unwrap();
             let checks: Vec<(PathBuf, u32)> = vec![
                 (run_dir.to_path_buf(), 0o750),
@@ -1925,8 +2283,14 @@ mod tests {
             let dir = SessionDir::locate(&tmp.0.join("s"), "run", "coder").unwrap();
             dir.prepare(&[]).unwrap();
             symlink(outside.join("settings.json"), &dir.srt_settings).unwrap();
-            dir.write_srt_settings(&srt(&["example.com"], &[]), Path::new("work"))
-                .unwrap();
+            dir.write_agent_srt_settings(
+                &srt(&["example.com"], &[]),
+                Path::new("work"),
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
             assert!(
                 !fs::symlink_metadata(&dir.srt_settings)
                     .unwrap()
@@ -2265,8 +2629,14 @@ mod tests {
             // A pre-existing hard link to an outside file sits where the settings go.
             let (original, _alias) = hard_linked_file(&tmp);
             fs::hard_link(&original, &dir.srt_settings).unwrap();
-            dir.write_srt_settings_as(&srt(&["example.com"], &[]), Path::new("work"), Some(user))
-                .unwrap();
+            dir.write_agent_srt_settings(
+                &srt(&["example.com"], &[]),
+                Path::new("work"),
+                None,
+                &[],
+                Some(user),
+            )
+            .unwrap();
             assert!(
                 fs::read_to_string(&dir.srt_settings)
                     .unwrap()

@@ -105,6 +105,8 @@ pub struct CheckSettings {
     pub run_id: Option<String>,
     /// The workflow check 7 stops serve in the middle of.
     pub c7_g_workflow: String,
+    /// The token state `run` was told, for check 10's item that needs the model; may be empty.
+    pub token_state: String,
 }
 
 #[cfg(test)]

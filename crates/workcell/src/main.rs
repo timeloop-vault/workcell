@@ -1,6 +1,7 @@
 //! Workcell binary: the config generator (`generate`) and the control plane (`serve`).
 
 mod api;
+mod git_guard;
 mod serve;
 
 /// Held while a unit test spawns a process or briefly listens on a readiness address. On Unix a
@@ -107,6 +108,10 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
             }
         },
         [cmd, rest @ ..] if cmd == "serve" => serve::run(rest, out, err),
+        // Hidden: the engine calls it, so it is not in the usage text.
+        [cmd, rest @ ..] if cmd == workcell_engine::git_guard::HELPER_SUBCOMMAND => {
+            git_guard::run(rest, out, err)
+        }
         _ => {
             let _ = writeln!(err, "{USAGE}");
             ExitCode::from(2)

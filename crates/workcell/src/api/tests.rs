@@ -10,12 +10,15 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
+use workcell_engine::command::CommandRunner;
 use workcell_engine::{
-    Event, EventKind, EventLog, LocalEngine, NewEvent, RunRegistry, RunStatus, StepError,
-    StepExecutor, StepOutput, StepRequest, Workflow, parse_workflow,
+    EngineConfig, Event, EventKind, EventLog, HarnessEnvironment, LocalEngine, NewEvent,
+    RunRegistry, RunStatus, SandboxConfig, StepError, StepExecutor, StepOutput, StepRequest,
+    Workflow, parse_workflow,
 };
 
 use super::{ApiToken, WorkflowMap, is_valid_run_id, openapi, router};
+use crate::serve::command_runner;
 
 const TOKEN: &str = "test-token-not-a-real-secret-0123456789abcdef";
 
@@ -399,6 +402,126 @@ async fn a_workflow_the_engine_cannot_run_is_422_and_starts_nothing() {
     // The run id is still free.
     let reply = rig.post(r#"{"workflow":"quick","run_id":"r"}"#).await;
     assert_eq!(reply.status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn a_forge_git_step_the_config_cannot_serve_is_422_and_names_the_step() {
+    let srt = SandboxConfig::Srt {
+        command: "no-such-srt".to_owned(),
+        weaker_nested: false,
+        allowed_domains: Vec::new(),
+        deny_read: Vec::new(),
+        model_loopback_port: None,
+    };
+    for (sandbox, want) in [
+        (srt, "needs a `git_route`"),
+        (SandboxConfig::None {}, "needs the srt sandbox"),
+    ] {
+        // Never created: the start is refused before anything is prepared.
+        let dir = std::env::temp_dir().join(format!(
+            "workcell-api-forge-{}-{}",
+            std::process::id(),
+            want.len()
+        ));
+        let log = EventLog::open_in_memory().unwrap();
+        let runner = CommandRunner::new(
+            HarnessEnvironment {
+                sessions_root: dir.join("sessions"),
+                sandbox,
+                harness_user: None,
+            },
+            std::time::Duration::from_hours(24),
+        );
+        let engine =
+            LocalEngine::new(log.clone(), Stub::default()).with_commands(runner, dir.join("work"));
+        let registry = RunRegistry::new(Arc::new(engine), log.clone());
+        let mut workflows = WorkflowMap::new();
+        workflows.insert(
+            "forge".to_owned(),
+            parse_workflow(&format!(
+                "{HEAD}  - fetch:\n      run: {{ shell: {{ command: 'true' }} }}\n      \
+                 metadata: {{ profile: forge-git }}\n"
+            ))
+            .unwrap(),
+        );
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/runs")
+            .header(header::AUTHORIZATION, bearer())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"workflow":"forge","run_id":"r"}"#))
+            .unwrap();
+        let response = router(registry.clone(), Arc::new(workflows), token())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "workflow_not_runnable", "{body}");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("/do/0/fetch") && message.contains(want),
+            "{message}"
+        );
+        assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
+        assert!(registry.status("r").await.unwrap().is_none());
+        assert!(!dir.exists());
+    }
+}
+
+#[tokio::test]
+async fn the_git_route_of_the_config_makes_a_forge_git_step_runnable() {
+    // Never created: the wait step holds the run before the command step prepares anything.
+    let dir = std::env::temp_dir().join(format!("workcell-api-route-{}", std::process::id()));
+    let config = EngineConfig::from_json(
+        &json!({
+            "version": 1,
+            "sessions_root": dir.join("sessions"),
+            "workspace": dir.join("work"),
+            // A time limit the command cannot reach.
+            "command_timeout_seconds": 24 * 60 * 60,
+            "sandbox": {
+                "kind": "srt",
+                "command": "no-such-srt",
+                "weaker_nested": false,
+                "allowed_domains": [],
+                "deny_read": []
+            },
+            "agents": {},
+            "git_route": {"host": "git-route.example.com", "port": 4101}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let log = EventLog::open_in_memory().unwrap();
+    let runner = command_runner(&config, config.environment());
+    let engine =
+        LocalEngine::new(log.clone(), Stub::default()).with_commands(runner, dir.join("work"));
+    let registry = RunRegistry::new(Arc::new(engine), log);
+    let mut workflows = WorkflowMap::new();
+    workflows.insert(
+        "forge".to_owned(),
+        parse_workflow(&format!(
+            "{HEAD}  - hold:\n      wait: PT24H\n  - fetch:\n      \
+             run: {{ shell: {{ command: 'true' }} }}\n      metadata: {{ profile: forge-git }}\n"
+        ))
+        .unwrap(),
+    );
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/runs")
+        .header(header::AUTHORIZATION, bearer())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"workflow":"forge","run_id":"r"}"#))
+        .unwrap();
+    let response = router(registry, Arc::new(workflows), token())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
 }
 
 #[tokio::test]

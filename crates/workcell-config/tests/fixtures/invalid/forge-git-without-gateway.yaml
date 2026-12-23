@@ -1,0 +1,13 @@
+version: 1
+harness: claude-code
+agents:
+  coder: {}
+secrets:
+  forge-basic:
+    file: /run/secrets/example-forge-basic
+forge:
+  git:
+    port: 4101
+    upstream: https://forge.example.com
+    repository: acme/allowed
+    secret: forge-basic

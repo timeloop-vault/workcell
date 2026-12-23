@@ -1,4 +1,4 @@
-//! The eight checks. Each is a function from its context to a verdict, run in its own process.
+//! The ten checks. Each is a function from its context to a verdict, run in its own process.
 
 use std::io::Write;
 
@@ -8,6 +8,7 @@ use crate::settings::CheckSettings;
 use crate::verdict::Verdict;
 
 mod c1;
+mod c10;
 mod c2;
 pub(crate) mod c3;
 mod c4;
@@ -15,13 +16,32 @@ mod c5;
 pub(crate) mod c6;
 pub(crate) mod c7;
 mod c8;
+mod c9;
 
 pub(crate) use c2::{HELPER as C2_HELPER, helper as c2_helper};
 #[cfg(unix)]
 pub(crate) use c8::{PROBE as C8_PROBE, probe_main as c8_probe};
+#[cfg(unix)]
+pub(crate) use c9::{PROBE as C9_PROBE, probe_main as c9_probe};
+#[cfg(unix)]
+pub(crate) use c10::{PROBE as C10_PROBE, probe_main as c10_probe};
 
 /// serve's API token file, readable by the serve uid only.
 pub const API_TOKEN_FILE: &str = "/var/lib/wce2e/state/serve/api-token";
+
+/// The run id of workflow `name` in checks 9 and 10. It is kept short: srt puts a unix socket in
+/// the step's temp directory, `<sessions_root>/runs/<run id>/_command/tmp`, and a long id makes
+/// that path longer than a unix socket path may be.
+fn run_id(name: &str, stamp: u128) -> String {
+    let tag = match name {
+        "c9-credential" => "c9-cred",
+        "c9-settings-forge" => "c9-set-f",
+        "c9-settings-workspace" => "c9-set-w",
+        "c9-workspace" => "c9-ws",
+        other => other,
+    };
+    format!("{tag}-{stamp:x}")
+}
 
 /// What a check body works with.
 pub struct CheckContext<'a> {
@@ -67,6 +87,8 @@ pub fn body(n: u8, context: &mut CheckContext<'_>) -> Option<Verdict> {
         6 => c6::run,
         7 => c7::run,
         8 => c8::run,
+        9 => c9::run,
+        10 => c10::run,
         _ => return None,
     };
     Some(body(context))
@@ -79,6 +101,27 @@ mod tests {
     use crate::verdict::{ChildExit, Status, parse_child};
 
     #[test]
+    fn run_ids_fit_the_socket_path() {
+        // A time stamp in nanoseconds has at most 16 hex digits.
+        let stamp = u128::from(u64::MAX);
+        for name in [
+            "c9-clone",
+            "c9-credential",
+            "c9-push",
+            "c9-settings-forge",
+            "c9-settings-workspace",
+            "c9-reach",
+            "c9-workspace",
+            "c10-setup",
+            "c10-agent",
+            "c10-later",
+        ] {
+            let id = run_id(name, stamp);
+            assert!(id.len() <= 28, "{id}");
+        }
+    }
+
+    #[test]
     fn evidence_cannot_forge_a_verdict() {
         let settings = CheckSettings {
             bed: Bed::Pod,
@@ -86,6 +129,7 @@ mod tests {
             model: None,
             run_id: None,
             c7_g_workflow: "slow".into(),
+            token_state: String::new(),
         };
         let secrets = Secrets::default();
         let mut out = Vec::new();

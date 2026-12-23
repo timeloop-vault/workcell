@@ -28,7 +28,7 @@ FROM ${NODE_IMAGE}
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bubblewrap socat ripgrep curl ca-certificates procps \
-        util-linux mount perl-base git \
+        util-linux mount perl-base git openssl \
     && rm -rf /var/lib/apt/lists/* \
     && v=$(dpkg-query -W -f='${Version}' bubblewrap) \
     && echo "bubblewrap $v" \
@@ -68,6 +68,12 @@ COPY --from=build /out/ /opt/workcell/bin/
 RUN (userdel -r node 2>/dev/null || true) \
     && groupadd --gid 1000 spike \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/spike --shell /bin/bash spike
+
+# The throwaway git forge of the bed: a uid of its own, and the one directory it writes, which no
+# other uid can enter. It is outside /var/lib/wce2e, /stage, /work and /tmp, which check 6 searches.
+RUN groupadd --gid 1003 forge \
+    && useradd --uid 1003 --gid 1003 --no-create-home --shell /usr/sbin/nologin forge \
+    && install -d -o forge -g forge -m 0700 /var/lib/wce2e-forge
 
 # ADR-0022: the gateway and control-plane uids, so ps and ls show names. No home, no shell. The
 # last check makes the build fail if a tool the engine or `workcell-live-checks` needs is missing.

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "sessions_root": "/var/lib/workcell/sessions",
+  "sandbox": {
+    "kind": "srt",
+    "command": "srt",
+    "weaker_nested": false,
+    "allowed_domains": [
+      "registry.example.com",
+      "model-proxy.workcell.internal"
+    ],
+    "deny_read": [
+      "/run/secrets/other",
+      "/run/secrets/example-model-key",
+      "/run/secrets/example-forge-basic"
+    ],
+    "model_loopback_port": 4000
+  },
+  "gateway": {
+    "command": "/usr/local/bin/agentgateway",
+    "config": "/etc/workcell/agentgateway/config.yaml",
+    "user": {
+      "uid": 1001,
+      "gid": 1001
+    },
+    "proxy_host": "model-proxy.workcell.internal",
+    "proxy_port": 4000,
+    "readiness": "127.0.0.1:15021"
+  },
+  "git_route": {
+    "host": "git-route.workcell.internal",
+    "port": 4101
+  },
+  "agents": {
+    "coder": {
+      "harness": "claude-code",
+      "command": "claude-agent-acp",
+      "args": [],
+      "env_passthrough": [
+        "CLAUDE_CODE_EXECUTABLE"
+      ],
+      "env_fixed": {
+        "ANTHROPIC_BASE_URL": "http://model-proxy.workcell.internal:4000",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_OAUTH_TOKEN": "workcell-placeholder-not-a-secret",
+        "GIT_AUTHOR_EMAIL": "agent@example.com",
+        "GIT_AUTHOR_NAME": "Workcell Agent",
+        "GIT_COMMITTER_EMAIL": "agent@example.com",
+        "GIT_COMMITTER_NAME": "Workcell Agent"
+      },
+      "permissions": {
+        "read": "allow",
+        "edit": "ask"
+      }
+    }
+  }
+}

@@ -31,17 +31,17 @@ use workcell_workflow::path::{
 use super::agents::{AgentDefinition, AgentTable};
 use super::approver::{ApprovalRequest, Approver, resolve_ask};
 use super::error::AcpError;
+use super::guard;
 use super::harness::{Harness, LaunchSpec};
 use super::process::{ChildEnv, Spawned, spawn};
-use super::session::{
-    SessionDir, harness_user_command, owned_env, remove_run_as, session_env, wrap_command,
-};
+use super::session::{SessionDir, agent_launch, owned_env, remove_run_as, session_env};
 use super::turn::{
     Answer, Attach, Capabilities, DeniedRequest, ResumePlan, ToolTracker, TurnOutcome, TurnRecord,
     UnaskedCall, attach_order, extract_json, kind_name, permission_kind, resume_plan,
     select_option, stop_reason_name,
 };
-use crate::config::{HarnessEnvironment, HarnessUser};
+use crate::config::normalised;
+use crate::config::{HarnessEnvironment, HarnessUser, SandboxConfig};
 use crate::event_log::EventKind;
 use crate::executor::{StepError, StepEvents, StepExecutor, StepOutput, StepRequest};
 use crate::model::{
@@ -61,6 +61,10 @@ pub struct AcpExecutor {
     environment: HarnessEnvironment,
     approver: Option<Arc<dyn Approver>>,
     ask_timeout: Duration,
+    /// The workspace root, which the `.git` guard searches from.
+    workspace: Option<PathBuf>,
+    /// The program that runs the `.git` guard as the harness user.
+    git_guard_helper: Option<PathBuf>,
     /// Test seam: replaces the exit grace and the stderr drain wait, and on Unix also the term
     /// and kill graces, of the harness processes this executor starts (see `run_session`), so
     /// that a test's result cannot depend on how fast the machine is.
@@ -83,9 +87,28 @@ impl AcpExecutor {
             environment,
             approver,
             ask_timeout,
+            workspace: None,
+            git_guard_helper: None,
             #[cfg(test)]
             process_grace: None,
         }
+    }
+
+    /// The configured workspace root; none by default. Under srt, the `.git` protection of an
+    /// agent step covers the repositories of the whole workspace when the step's working
+    /// directory is in it, and otherwise those of that directory (docs/adr/0037, D4).
+    #[must_use]
+    pub fn with_workspace(mut self, workspace: PathBuf) -> Self {
+        self.workspace = Some(workspace);
+        self
+    }
+
+    /// The `workcell` binary, run as `<helper> git-guard` under the harness user to protect
+    /// `.git`. Only needed with a harness user under srt; such a step fails without it.
+    #[must_use]
+    pub fn with_git_guard_helper(mut self, helper: PathBuf) -> Self {
+        self.git_guard_helper = Some(helper);
+        self
     }
 
     /// An executor with no approver and the default ask timeout.
@@ -188,16 +211,40 @@ impl AcpExecutor {
         let user = self.environment.harness_user;
         dir.prepare_as(&harness.session_files(), user)
             .map_err(AcpError::from)?;
-        dir.write_srt_settings_as(&self.environment.sandbox, &cwd, user)
-            .map_err(AcpError::from)?;
+        let sandbox = &self.environment.sandbox;
+        let srt = matches!(sandbox, SandboxConfig::Srt { .. });
+        // srt is started outside the repository: it puts mask files where it starts, and its own
+        // `.git` rule would hang on that directory (docs/adr/0037, D4).
+        let start = if cfg!(unix) && srt {
+            Some(dir.prepare_start_dir(user).map_err(AcpError::from)?)
+        } else {
+            None
+        };
         let owned = owned_env(&dir, harness.as_ref()).map_err(AcpError::from)?;
         // The real process environment is the source; only the listed names are copied from it.
         let env = session_env(&spec, &owned, |name| std::env::var(name).ok());
-        let (command, args) = wrap_command(&self.environment.sandbox, &spec, &dir);
-        let (command, args) = match user {
-            Some(user) => harness_user_command(user, &command, &args),
-            None => (command, args),
+        // Before the settings are written and before anything is started.
+        let deny_write = if srt {
+            // Operator configuration may hold `..`, which the guard refuses; only the step's
+            // `cwd`, which is not the operator's, keeps that rule.
+            let workspace = self.workspace.as_deref().map(normalised);
+            let plan = guard::plan(
+                user,
+                self.git_guard_helper.as_deref(),
+                workspace.as_deref(),
+                &cwd,
+                start.as_deref().unwrap_or(&dir.root),
+                env.vars.get("PATH").map(String::as_str),
+            )
+            .await?;
+            plan.deny_write
+        } else {
+            Vec::new()
         };
+        dir.write_agent_srt_settings(sandbox, &cwd, start.as_deref(), &deny_write, user)
+            .map_err(AcpError::from)?;
+        let (command, args) = agent_launch(sandbox, &spec, &dir, &cwd, start.as_deref(), user)
+            .map_err(AcpError::from)?;
         let plan = Plan {
             harness: harness.name().to_owned(),
             spec,
@@ -205,6 +252,7 @@ impl AcpExecutor {
             args,
             sandbox: self.environment.sandbox.kind_name(),
             env,
+            spawn_dir: start.unwrap_or_else(|| cwd.clone()),
             cwd,
             prompt: request.call.prompt.clone(),
             session_id,
@@ -291,6 +339,9 @@ struct Plan {
     /// The sandbox kind, `none` or `srt`.
     sandbox: &'static str,
     env: ChildEnv,
+    /// The directory the command is started in: `cwd`, or the session's start directory.
+    spawn_dir: PathBuf,
+    /// The step's working directory, where the harness works.
     cwd: PathBuf,
     prompt: String,
     session_id: Option<String>,
@@ -360,7 +411,7 @@ async fn run_session(plan: &Plan, shared: &Arc<Shared>) -> Result<TurnRecord, Ac
         &plan.command,
         &plan.args,
         &plan.env,
-        &plan.cwd,
+        &plan.spawn_dir,
         plan.harness_user,
     )
     .map_err(|source| AcpError::Launch {
@@ -820,6 +871,7 @@ mod tests {
                 vars: BTreeMap::new(),
                 base: base.iter().map(|n| (*n).to_owned()).collect(),
             },
+            spawn_dir: PathBuf::from("/work"),
             cwd: PathBuf::from("/work"),
             prompt: "do it".to_owned(),
             session_id: None,

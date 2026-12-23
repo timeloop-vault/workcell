@@ -1,10 +1,12 @@
 //! The command runner: one shell command of a workflow command step, in its own sandbox with no
-//! harness, no secrets and, unless the config names hosts for command steps, no network
-//! (docs/adr/0024-a-workcell-runs-one-task.md, point 4).
+//! harness and no secrets (docs/adr/0024-a-workcell-runs-one-task.md, point 4). Its network is
+//! that of the step's profile (docs/adr/0037, D1): by default none unless the config names hosts
+//! for command steps, and for `forge-git` the git route alone.
 //!
 //! The session directory, the environment, the srt wrapping, the drop to the harness uid and the
 //! process group are the ones agent steps use ([`crate::acp`]). All command steps of a run share
-//! the session directory `<sessions_root>/<run_id>/_command/`.
+//! the session directory `<sessions_root>/<run_id>/_command/`, with one srt settings file for
+//! each profile.
 //!
 //! The process tree, srt included, is started in the session's `start` directory, because srt
 //! puts mask files into the directory it is started in. [`WORKSPACE_WRAPPER`] then changes into
@@ -25,13 +27,18 @@ use crate::acp::session::{harness_user_command, owned_path_env, safe_directory_e
 use crate::acp::{
     LaunchSpec, SessionDir, SessionError, is_engine_owned_name, session_env, wrap_command,
 };
-use crate::config::{HarnessEnvironment, SandboxConfig};
+use crate::config::{GitRouteConfig, HarnessEnvironment, SandboxConfig};
 use crate::executor::StepError;
-use crate::model::NonZeroExit;
+use crate::model::{NonZeroExit, SandboxProfile};
+use crate::profile::Profile;
 
 /// The session directory name of command steps, in the place of an agent name. The engine config
 /// refuses an agent with this name.
 pub const COMMAND_SESSION_NAME: &str = "_command";
+
+/// The srt settings file of `forge-git` command steps, next to
+/// [`crate::acp::SRT_SETTINGS_FILE`], which holds the `workspace` profile.
+const FORGE_GIT_SRT_SETTINGS_FILE: &str = "srt-settings-forge-git.json";
 
 /// How much of each output stream is kept: the last bytes. It caps the bytes held while reading
 /// and then the length of the stream as a JSON string (without the quotes), which is what the
@@ -71,8 +78,8 @@ const DRAIN_WAIT: Duration = Duration::from_secs(2);
 
 /// Git settings that shut out system and user config, hooks, the fsmonitor, prompts and every
 /// transport but local files (there is no network by default; [`launch_spec`] adds `https` when
-/// hosts are allowed). The repository's own config still applies apart from the two keys named
-/// here.
+/// hosts are allowed, or `http` for the git route). The repository's own config still applies
+/// apart from the two keys named here.
 const HARDENING_ENV: &[(&str, &str)] = &[
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -129,6 +136,8 @@ pub struct CommandRequest {
     pub timeout: Option<Duration>,
     /// What a non-zero exit status means.
     pub non_zero_exit: NonZeroExit,
+    /// The sandbox profile the command runs under.
+    pub profile: SandboxProfile,
 }
 
 /// Runs command steps.
@@ -137,6 +146,7 @@ pub struct CommandRunner {
     environment: HarnessEnvironment,
     default_timeout: Duration,
     allowed_domains: Vec<String>,
+    git_route: Option<GitRouteConfig>,
     /// What a test changes about the command's process. The field does not exist outside tests.
     #[cfg(all(test, unix))]
     seam: TestSeam,
@@ -177,17 +187,31 @@ impl CommandRunner {
             environment,
             default_timeout,
             allowed_domains: Vec::new(),
+            git_route: None,
             #[cfg(all(test, unix))]
             seam: TestSeam::default(),
         }
     }
 
-    /// The hosts commands may reach; none by default. Only srt enforces the list: with no sandbox
-    /// the network is open whatever it holds.
+    /// The hosts `workspace` commands may reach; none by default. Only srt enforces the list: with
+    /// no sandbox the network is open whatever it holds.
     #[must_use]
     pub fn with_allowed_domains(mut self, allowed_domains: Vec<String>) -> Self {
         self.allowed_domains = allowed_domains;
         self
+    }
+
+    /// The git route `forge-git` commands reach; none by default, and such a command is then
+    /// refused.
+    #[must_use]
+    pub fn with_git_route(mut self, git_route: Option<GitRouteConfig>) -> Self {
+        self.git_route = git_route;
+        self
+    }
+
+    /// Whether the config names a git route.
+    pub(crate) fn has_git_route(&self) -> bool {
+        self.git_route.is_some()
     }
 
     /// The session root, sandbox and harness user the runner was made with.
@@ -202,7 +226,8 @@ impl CommandRunner {
     /// # Errors
     ///
     /// A [`StepError`] of kind `TimedOut` when the time limit passed. Of kind `Failed` when a
-    /// variable name is reserved or not a name, the workspace is not an absolute existing
+    /// variable name is reserved or not a name, the profile is `forge-git` and there is no git
+    /// route or no sandbox, the workspace is not an absolute existing
     /// directory, under srt the command is longer than [`SRT_COMMAND_LIMIT_BYTES`], the session
     /// cannot be prepared, the command cannot be started or stopped, the process ended before the
     /// script was started, it was ended by a signal, or it exited non-zero under
@@ -220,6 +245,7 @@ impl CommandRunner {
                 )));
             }
         }
+        let profile = self.profile(request.profile)?;
         if matches!(self.environment.sandbox, SandboxConfig::Srt { .. }) {
             let size = command_bytes(request);
             if size > SRT_COMMAND_LIMIT_BYTES {
@@ -239,22 +265,33 @@ impl CommandRunner {
         }
 
         let user = self.environment.harness_user;
-        let sandbox = self.sandbox();
+        let sandbox = self.sandbox(profile);
         let session =
             |e| StepError::failed(format!("cannot prepare the command session directory: {e}"));
-        let dir = SessionDir::locate(
+        let mut dir = SessionDir::locate(
             &self.environment.sessions_root,
             &request.run_id,
             COMMAND_SESSION_NAME,
         )
         .map_err(session)?;
+        if request.profile == SandboxProfile::ForgeGit {
+            dir.srt_settings = dir.root.join(FORGE_GIT_SRT_SETTINGS_FILE);
+        }
         dir.prepare_as(&[], user).map_err(session)?;
         let start = dir.prepare_start_dir(user).map_err(session)?;
         dir.write_srt_settings_with(&sandbox, workspace, Some(&start), user)
             .map_err(session)?;
         let owned = owned_path_env(&dir).map_err(session)?;
 
-        let spec = launch_spec(request, !self.allowed_domains.is_empty()).map_err(session)?;
+        // git takes srt's proxy variables by itself; only the transport has to be allowed.
+        let protocols = match request.profile {
+            SandboxProfile::Workspace if self.allowed_domains.is_empty() => None,
+            // Hosts are allowed, so git over HTTPS to them has to work.
+            SandboxProfile::Workspace => Some("file:https"),
+            // The git route is plain HTTP on loopback.
+            SandboxProfile::ForgeGit => Some("file:http"),
+        };
+        let spec = launch_spec(request, protocols).map_err(session)?;
         // Only the base names are looked up: the spec passes nothing through.
         let env = session_env(&spec, &owned, |name| std::env::var(name).ok());
         let (program, args) = wrap_command(&sandbox, &spec, &dir);
@@ -281,14 +318,37 @@ impl CommandRunner {
         outcome(ended, limit, request, &stdout, &stderr)
     }
 
-    /// The configured sandbox with the command steps' allow list, whatever agents may reach.
-    fn sandbox(&self) -> SandboxConfig {
+    /// The profile with its parts of the config. `forge-git` without a git route, or without a
+    /// sandbox that would keep it to the route, is refused.
+    fn profile(&self, profile: SandboxProfile) -> Result<Profile<'_>, StepError> {
+        match profile {
+            SandboxProfile::Workspace => Ok(Profile::Workspace {
+                command_allowed_domains: &self.allowed_domains,
+            }),
+            SandboxProfile::ForgeGit => {
+                if matches!(self.environment.sandbox, SandboxConfig::None {}) {
+                    return Err(StepError::failed(
+                        "the `forge-git` profile needs the srt sandbox",
+                    ));
+                }
+                match &self.git_route {
+                    Some(git_route) => Ok(Profile::ForgeGit { git_route }),
+                    None => Err(StepError::failed(
+                        "the `forge-git` profile needs a git route, and none is configured",
+                    )),
+                }
+            }
+        }
+    }
+
+    /// The configured sandbox with the profile's allow list, whatever agents may reach.
+    fn sandbox(&self, profile: Profile<'_>) -> SandboxConfig {
         let mut sandbox = self.environment.sandbox.clone();
         if let SandboxConfig::Srt {
             allowed_domains, ..
         } = &mut sandbox
         {
-            allowed_domains.clone_from(&self.allowed_domains);
+            *allowed_domains = profile.allowed_domains();
         }
         sandbox
     }
@@ -314,9 +374,12 @@ fn command_bytes(request: &CommandRequest) -> usize {
 /// it. The variables are set there, inside the sandbox, and not on the wrappers: a step's
 /// `PATH`, `NODE_OPTIONS` or `LD_PRELOAD` would otherwise steer srt or `setpriv`, which run outside
 /// it. Git also gets the workspace as a `safe.directory`: with a harness user the engine owns the
-/// directory and git, running as another user, would refuse the repository. With `network`, git
-/// may also use `https`.
-fn launch_spec(request: &CommandRequest, network: bool) -> Result<LaunchSpec, SessionError> {
+/// directory and git, running as another user, would refuse the repository. `protocols` replaces
+/// the transports git may use when the step's profile has a network.
+fn launch_spec(
+    request: &CommandRequest,
+    protocols: Option<&str>,
+) -> Result<LaunchSpec, SessionError> {
     let mut args: Vec<String> = request
         .environment
         .iter()
@@ -335,10 +398,9 @@ fn launch_spec(request: &CommandRequest, network: bool) -> Result<LaunchSpec, Se
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     env_fixed.extend(safe_directory_env(HARDENING_GIT_PAIRS, &request.workspace)?);
-    if network {
-        // Hosts are allowed, so git over HTTPS to them has to work. Other transports stay off:
-        // they are not needed and some of them run a command.
-        env_fixed.insert("GIT_ALLOW_PROTOCOL".to_owned(), "file:https".to_owned());
+    if let Some(protocols) = protocols {
+        // Other transports stay off: they are not needed and some of them run a command.
+        env_fixed.insert("GIT_ALLOW_PROTOCOL".to_owned(), protocols.to_owned());
     }
     let mut wrapped = vec![
         "-c".to_owned(),
@@ -826,6 +888,7 @@ mod tests {
                     environment: BTreeMap::new(),
                     timeout: Some(NEVER),
                     non_zero_exit: NonZeroExit::Result,
+                    profile: SandboxProfile::Workspace,
                 }
             }
         }

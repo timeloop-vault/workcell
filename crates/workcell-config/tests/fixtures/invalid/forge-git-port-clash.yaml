@@ -1,0 +1,20 @@
+version: 1
+harness: claude-code
+agents:
+  coder: {}
+secrets:
+  example-model-key:
+    file: /run/secrets/example-model-key
+  forge-basic:
+    file: /run/secrets/example-forge-basic
+model_proxy:
+  url: http://model-proxy.workcell.internal:4000
+  gateway:
+    provider: anthropic
+    secret: example-model-key
+forge:
+  git:
+    port: 4000
+    upstream: https://forge.example.com
+    repository: acme/allowed
+    secret: forge-basic

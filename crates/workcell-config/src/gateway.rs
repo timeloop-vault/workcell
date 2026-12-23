@@ -5,6 +5,7 @@
 //! never the key itself.
 
 use crate::error::{GatewayError, GenerateError};
+use crate::forge::{GitRoutePlan, Route};
 use crate::model::{
     GatewayAuth, GatewayEgress, GatewayLaunchSettings, GatewayProvider, SecretSource,
     WorkcellConfig,
@@ -28,6 +29,15 @@ pub(crate) const EGRESS_TARGET_CEL: &str =
 
 /// The `anthropic-version` value sent when the client sent none. Anthropic requires the header.
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// The path normalisation of ADR-0026 rule 2. agentgateway 1.8.1 accepts it only at the top level
+/// of the file, so it applies to every listener, the model listener included.
+const PATH_NORMALIZE: [&str; 4] = [
+    "dotSegment",
+    "decodeUnreserved",
+    "mergeSlash",
+    "rejectEscapedSlash",
+];
 
 /// agentgateway's default readiness port. The generated config pins it to loopback, so
 /// `model_proxy.url` may not use it.
@@ -86,21 +96,14 @@ impl GatewayPlan {
         self.model.as_deref()
     }
 
-    /// The srt allow-list literal that lets a sandboxed harness reach the gateway port.
-    pub fn allowed_literal(&self) -> String {
-        format!("127.0.0.1:{}", self.port)
-    }
-
-    /// The agentgateway config: LF line endings, one trailing newline.
-    pub fn render(&self) -> Result<String, GenerateError> {
+    /// The agentgateway config: LF line endings, one trailing newline. With `git`, it also has
+    /// the git listener and its routes.
+    pub fn render(&self, git: Option<&GitRoutePlan>) -> Result<String, GenerateError> {
         let provider = match self.provider {
             GatewayProvider::Anthropic => "anthropic",
             GatewayProvider::OpenAiCompatible => "openAI",
         };
-        let secret = match &self.secret {
-            SecretSource::File(path) => SecretRef::File { file: path },
-            SecretSource::Env(var) => SecretRef::Env(format!("${var}")),
-        };
+        let secret = secret_ref(&self.secret);
         let anthropic = self.provider == GatewayProvider::Anthropic;
         let subscription = self.auth == GatewayAuth::Subscription;
         let policies = Policies {
@@ -146,12 +149,22 @@ impl GatewayPlan {
                 readiness_addr: &readiness_addr,
                 stats_addr: &stats_addr,
             },
+            frontend_policies: FrontendPolicies {
+                http: HttpPolicies {
+                    normalize: PATH_NORMALIZE,
+                },
+            },
             gateways: Gateways {
                 models: Listener {
                     port: self.port,
                     bind_address: "127.0.0.1",
                 },
+                git: git.map(|git| Listener {
+                    port: git.port,
+                    bind_address: "127.0.0.1",
+                }),
             },
+            routes: git.map(GitRoutePlan::routes),
             llm: Llm {
                 gateways: "models",
                 policies,
@@ -272,7 +285,11 @@ fn egress_binds(egress: &EgressPlan) -> [Bind<'_>; 2] {
 #[derive(Serialize)]
 struct File<'a> {
     config: Management<'a>,
+    #[serde(rename = "frontendPolicies")]
+    frontend_policies: FrontendPolicies<'a>,
     gateways: Gateways<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    routes: Option<Vec<Route<'a>>>,
     llm: Llm<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     binds: Option<[Bind<'a>; 2]>,
@@ -333,8 +350,20 @@ struct Management<'a> {
 }
 
 #[derive(Serialize)]
+struct FrontendPolicies<'a> {
+    http: HttpPolicies<'a>,
+}
+
+#[derive(Serialize)]
+struct HttpPolicies<'a> {
+    normalize: [&'a str; 4],
+}
+
+#[derive(Serialize)]
 struct Gateways<'a> {
     models: Listener<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git: Option<Listener<'a>>,
 }
 
 #[derive(Serialize)]
@@ -401,34 +430,42 @@ struct Params<'a> {
     api_key: Option<SecretRef<'a>>,
 }
 
+/// The reference the config holds for `source`.
+pub(crate) fn secret_ref(source: &SecretSource) -> SecretRef<'_> {
+    match source {
+        SecretSource::File(path) => SecretRef::File { file: path },
+        SecretSource::Env(var) => SecretRef::Env(format!("${var}")),
+    }
+}
+
 /// A reference to the secret: a file path or a variable name, never the value.
 #[derive(Serialize)]
 #[serde(untagged)]
-enum SecretRef<'a> {
+pub(crate) enum SecretRef<'a> {
     File { file: &'a str },
     Env(String),
 }
 
 #[derive(Serialize)]
-struct Auth<'a> {
-    key: AuthKey<'a>,
+pub(crate) struct Auth<'a> {
+    pub(crate) key: AuthKey<'a>,
 }
 
 #[derive(Serialize)]
-struct AuthKey<'a> {
-    value: SecretRef<'a>,
-    location: Location<'a>,
+pub(crate) struct AuthKey<'a> {
+    pub(crate) value: SecretRef<'a>,
+    pub(crate) location: Location<'a>,
 }
 
 #[derive(Serialize)]
-struct Location<'a> {
-    header: HeaderLocation<'a>,
+pub(crate) struct Location<'a> {
+    pub(crate) header: HeaderLocation<'a>,
 }
 
 #[derive(Serialize)]
-struct HeaderLocation<'a> {
-    name: &'a str,
-    prefix: &'a str,
+pub(crate) struct HeaderLocation<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) prefix: &'a str,
 }
 
 /// The gateway plan for `config`: `None` without a gateway section, an error when the section
@@ -599,7 +636,7 @@ fn listen_port(url: &str) -> Result<u16, GatewayError> {
 
 /// Control characters (C0, DEL, C1) and the line and paragraph separators. They are
 /// awkward in a YAML file and in a path, so `plan` refuses them.
-fn has_unsafe_char(value: &str) -> bool {
+pub(crate) fn has_unsafe_char(value: &str) -> bool {
     value.chars().any(is_unsafe_char)
 }
 
@@ -846,6 +883,7 @@ mod tests {
                     "readinessAddr": "127.0.0.1:15021",
                     "statsAddr": "127.0.0.1:15020"
                 },
+                "frontendPolicies": {"http": {"normalize": PATH_NORMALIZE}},
                 "gateways": {"models": {"port": 4000, "bindAddress": "127.0.0.1"}},
                 "llm": {
                     "gateways": "models",
@@ -915,6 +953,7 @@ mod tests {
                     "readinessAddr": "127.0.0.1:15021",
                     "statsAddr": "127.0.0.1:15020"
                 },
+                "frontendPolicies": {"http": {"normalize": PATH_NORMALIZE}},
                 "gateways": {"models": {"port": 4000, "bindAddress": "127.0.0.1"}},
                 "llm": {
                     "gateways": "models",
@@ -1015,6 +1054,7 @@ mod tests {
                     "readinessAddr": "127.0.0.1:15021",
                     "statsAddr": "127.0.0.1:15020"
                 },
+                "frontendPolicies": {"http": {"normalize": PATH_NORMALIZE}},
                 "gateways": {"models": {"port": 4000, "bindAddress": "127.0.0.1"}},
                 "llm": {
                     "gateways": "models",
@@ -1637,6 +1677,70 @@ mod tests {
                 assert!(!shown.contains(needle), "{needle} in {shown}");
             }
             assert!(!text.contains("user@"), "{text}");
+        }
+    }
+
+    /// Every path, from the top of the document, to a key named `key`.
+    fn paths_of(value: &Value, key: &str, prefix: &str, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (name, child) in map {
+                    let path = format!("{prefix}/{name}");
+                    if name == key {
+                        out.push(path.clone());
+                    }
+                    paths_of(child, key, &path, out);
+                }
+            }
+            Value::Array(items) => {
+                for (i, child) in items.iter().enumerate() {
+                    paths_of(child, key, &format!("{prefix}/{i}"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn path_normalisation_is_once_at_the_top_level_in_every_kind_of_file() {
+        const FORGE: &str = "forge:\n  git:\n    port: 4101\n    upstream: https://forge.example.com\n    repository: acme/allowed\n    secret: example-forge-basic\n";
+        const EGRESS: &str = "    egress:\n      port: 4443\n      hosts: [example.com]\n";
+        let forge_secret = "  example-forge-basic:\n    file: /run/secrets/example-forge-basic\n";
+        for provider in [GW, SUB, OAI] {
+            for egress in ["", EGRESS] {
+                for forge in ["", FORGE] {
+                    // The forge secret continues the sample's `secrets` map.
+                    let text = format!(
+                        "{SAMPLE}{forge_secret}model_proxy:\n  url: {URL}\n  gateway:\n{provider}{egress}{forge}"
+                    );
+                    let file = rendered(&text);
+                    let value = parsed(&text);
+                    assert_eq!(value.get("routes").is_some(), !forge.is_empty(), "{file}");
+                    assert_eq!(value.get("binds").is_some(), !egress.is_empty(), "{file}");
+                    assert_eq!(
+                        value["frontendPolicies"]["http"]["normalize"],
+                        json!([
+                            "dotSegment",
+                            "decodeUnreserved",
+                            "mergeSlash",
+                            "rejectEscapedSlash"
+                        ]),
+                        "{file}"
+                    );
+                    for (key, want) in [
+                        ("frontendPolicies", "/frontendPolicies"),
+                        ("normalize", "/frontendPolicies/http/normalize"),
+                    ] {
+                        let mut found = Vec::new();
+                        paths_of(&value, key, "", &mut found);
+                        assert_eq!(found, [want], "{file}");
+                        assert_eq!(file.matches(key).count(), 1, "{file}");
+                    }
+                    let at = |line: &str| file.find(line).unwrap_or_else(|| panic!("{file}"));
+                    assert!(at("config:\n") < at("\nfrontendPolicies:\n"), "{file}");
+                    assert!(at("\nfrontendPolicies:\n") < at("\ngateways:\n"), "{file}");
+                }
+            }
         }
     }
 }

@@ -1,0 +1,17 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c10-later
+  version: 0.1.0
+do:
+  - s:
+      run:
+        shell:
+          # Items F and I: git status and an empty commit under the command step's own variables,
+          # after the attacks. $1 is the repository, $2 the marker directory, $3 the check program.
+          command: |
+            "$3" c10-probe later "$1" "$2"
+          arguments:
+            - '${ $workflow.input.repo }'
+            - '${ $workflow.input.markers }'
+            - '${ $workflow.input.probe }'

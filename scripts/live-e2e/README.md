@@ -1,13 +1,19 @@
 # Live end-to-end bed
 
 This bed runs Workcell for real, once, on one machine. It starts one strict unit (a pod or a
-container), runs `workcell serve` in it (which starts agentgateway itself), and makes eight live
+container), runs `workcell serve` in it (which starts agentgateway itself), and makes ten live
 checks with a real Claude subscription token, real Claude Code under srt and the real Anthropic
 API. In opencode mode the checks use opencode 2.x and a real OpenAI-compatible model server
-instead. Check 8, the command step, needs no model and no token.
+instead. Checks 8 (the command step) and 9 (the forge git route) need no model and no token. Check 10
+(`.git` protection) needs them for one item only, the agent step.
 
 It exists to answer what the stub-level tests could not: does the secret stay out of the sandbox,
 and does the whole path work with a real upstream. It is a test bed, not a product component.
+
+The bed also runs a throwaway git forge and configures a git route to it (see "The git forge").
+Check 9 judges the route, check 3 has rows for it, and check 10 judges the `.git` protection. **The
+permanent checks, the forge and the route as the bed sets them up ran in container mode on
+2026-12-23 and passed. Pod mode has not been run.**
 
 The judging is in Rust, in `crates/workcell-live-checks`. The shell drivers judge no check result.
 They build the image, start and remove the unit, and pipe secrets to the program. They also hold
@@ -40,6 +46,7 @@ to need.
 
 Both modes follow [ADR-0022](../../docs/adr/0022-separate-uids-for-gateway-serve-and-harness.md):
 three uids in the one unit (agentgateway 1001, `workcell serve` 1002, every harness 1000). The
+bed's git forge is not part of Workcell and has a fourth, 1003. The
 unit starts as uid 0 with only the SETUID and SETGID capabilities, and
 `workcell-live-checks start` drops from there. In container mode there is no user namespace, so
 that uid 0 is real host root with those two capabilities until the drop. That is an accepted risk,
@@ -70,6 +77,7 @@ flowchart TB
     check["one check: uid 0 (check 4: uid 1002)"]
     drop["parts as uid 1000, 1001 or 1002"]
     srt["probe inside srt, uid 1000"]
+    forge["socat and the fake forge, uid 1003"]
   end
   sh -->|"1 build"| img
   img -->|"2 unit made from it"| unit
@@ -82,6 +90,8 @@ flowchart TB
   drop -->|"8 checks 2, 3 and 7"| srt
   check -->|"REST API"| serve
   srt -.->|"model port only"| gw
+  start -->|"3 starts first"| forge
+  gw -.->|"git route, https"| forge
 ```
 
 Figure: the parts of the bed. The numbers match the steps below. The text is authoritative
@@ -90,8 +100,8 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 1. The driver builds one image with `workcell`, `agentgateway`, `workcell-live-checks`, srt and
    the harnesses. Pod mode imports it into k3s.
 2. The unit is made from that image, with the strict settings.
-3. The driver runs `workcell-live-checks start` in the unit. It starts `workcell serve` as uid
-   1002.
+3. The driver runs `workcell-live-checks start` in the unit. It starts the git forge as uid 1003,
+   then `workcell serve` as uid 1002.
 4. `serve` starts agentgateway as uid 1001.
 5. For `check`, the driver runs `workcell-live-checks run` in the unit and pipes the secret
    settings to it on stdin.
@@ -118,8 +128,10 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 | `workflows/hello.yaml` | The one-step workflow of check 4 |
 | `workflows/slow.yaml` | A long one-step workflow that check 7 item G stops `serve` in the middle of |
 | `workflows/c8-*.yaml` | The command-step workflows of check 8: `run: shell` only, no agent |
+| `workflows/c9-*.yaml` | The command-step workflows of check 9, most with `metadata: { profile: forge-git }` |
+| `workflows/c10-*.yaml` | The workflows of check 10: two command steps and one agent step |
 | `CHECKS.md` | The assertion map of the port |
-| `../../crates/workcell-live-checks/` | The checks, `start`, `stop`, the egress wait, the config rendering and the isolation probe |
+| `../../crates/workcell-live-checks/` | The checks, `start`, `stop`, the git forge, the egress wait, the config rendering and the isolation probe |
 
 ## The program
 
@@ -128,11 +140,11 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 
 | Subcommand | What it does |
 | --- | --- |
-| `run --bed --mode --token-state --measured-versions --image ...` | The bubblewrap gate, then the eight checks and the summary. Every line it prints is redacted |
+| `run --bed --mode --token-state --measured-versions --image ...` | The bubblewrap gate, then the ten checks and the summary. Every line it prints is redacted |
 | `check <n> --bed --mode ...` | One check; `run` uses it. Prints evidence and one `RESULT` line |
 | `bwrap-gate --measured-versions --image` | The bubblewrap version gate alone |
-| `start --mode [--restart]` | Starts `workcell serve`, waits until it and the gateway answer |
-| `stop` | Stops `serve`, waits until it and the gateway are gone |
+| `start --mode [--restart]` | Starts the git forge (not with `--restart`) and `workcell serve`, waits until they and the gateway answer |
+| `stop` | Stops `serve`, waits until it and the gateway are gone, then removes the git forge and its files |
 | `egress --mode --limit <seconds>` | Waits for the unit to reach the model host, outside srt |
 | `render-config --model <id>` | Fills the opencode config template |
 | `isolation-probe --systempaths unconfined\|masked` | What bwrap and srt can do as uid 1000 in this container |
@@ -160,7 +172,7 @@ Exit codes of the program:
 | 2 | The command line asked for something that does not exist |
 | 3 | `run`: no FAIL but a counted NOT RUN. `check`: NOT RUN |
 
-`run` counts a NOT RUN of checks 1, 2, 3, 4, 6, 7 and 8, and of check 5 only in opencode mode.
+`run` counts a NOT RUN of checks 1, 2, 3, 4, 6, 7, 8, 9 and 10, and of check 5 only in opencode mode.
 
 ## Time
 
@@ -177,7 +189,7 @@ The limits that remain, and why:
 
 | Limit | Why it is there |
 | --- | --- |
-| Connect limits: check 1 (60 s and 15 s; opencode 90 s and 20 s), check 3 (4 s), check 6 (5 s), check 8 (5 s, and 10 s for the outside control), gateway readiness (5 s) | A port may be silent. The outcome is then "no answer", which is never read as "refused" |
+| Connect limits: check 1 (60 s and 15 s; opencode 90 s and 20 s), check 3 (4 s), check 6 (5 s), check 8 (5 s, and 10 s for the outside control), check 9 (5 s for a request to the gateway, and in its probe the limits of checks 3 and 8), gateway readiness (5 s) | A port may be silent. The outcome is then "no answer", which is never read as "refused" |
 | Check 3 proxy requests: curl `max-time` 8 s | The same, through srt's proxy |
 | Check 8 step commands: `curl -m 5`, `timeout 5`; step timeout `PT5S` | The step must end to report. `PT5S` is the behaviour under test in item G |
 | Egress wait: `WORKCELL_E2E_EGRESS_WAIT` (360 s), 5 s per try, 3 s between | Setup only. At the limit it warns and goes on; no verdict depends on it |
@@ -284,7 +296,7 @@ engine config, because a step could then reach it.
 
 ## opencode mode, pod mode only
 
-`WORKCELL_E2E_MODE=opencode` runs the same eight checks with opencode 2.x as the harness and the
+`WORKCELL_E2E_MODE=opencode` runs the same ten checks with opencode 2.x as the harness and the
 gateway provider `openai-compatible`, against a real OpenAI-compatible model server given at run
 time. The default is `claude`. Container mode has no opencode mode.
 
@@ -322,6 +334,10 @@ Container mode: `up` streams the file into a copy under `secret/` in the work di
 `1001:1001`, mode 0400, and bind-mounts its directory read-only at `/run/secrets/wce2e`. Only uid
 1001 can read it. `down` removes the copy, and so does a failed `up`.
 
+The same directory holds `forge-basic`, the fake credential of the git forge, with the same owner
+and mode. In pod mode it is a second key of the same Secret. The pod changes for the git forge
+(`hostAliases`, the second key) have not been run.
+
 With no token file, `up` uses the fake value `workcell-placeholder-not-a-secret` and records the
 token state `placeholder` (a real token: `real`). Checks 1 and 4 then report NOT RUN in claude
 mode. The other checks run, but check 2 has no real token to look for.
@@ -337,7 +353,7 @@ strings (the `SESSION_KEY` shape).
   import it into k3s, run `workcell generate`, stage `/stage`, create the Secret, create the pod,
   run `start` in it, wait for egress.
 - `run.sh check`: copy the workflows and `measured-versions` to the stage dir again, then run the
-  eight checks. It is refused unless the last `up` finished, in the same mode, and the image tag
+  ten checks. It is refused unless the last `up` finished, in the same mode, and the image tag
   still names the same image (`completed` in the work dir records this; `down` removes it). The
   check code is in the image: after a code change you need a new `up`. A running
   `serve` does not reload workflows.
@@ -396,7 +412,7 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
 | `--security-opt no-new-privileges` | `allowPrivilegeEscalation: false` | |
 | `--security-opt apparmor=workcell-srt` | `appArmorProfile` Localhost | the name follows `WORKCELL_E2E_AA_NAME` |
 | `--security-opt seccomp=<spike-bwrap.json>` | `seccompProfile` Localhost | profile unchanged |
-| `--add-host model-proxy.workcell.internal:127.0.0.1` | `hostAliases` | |
+| `--add-host` for `model-proxy`, `git-route` and `forge` (`.workcell.internal`), all 127.0.0.1 | `hostAliases` | |
 | `-v <stage>:/stage:ro` | read-only `hostPath` volume | |
 | `-v <token dir>:/run/secrets/wce2e:ro` | Secret volume | copy owned `1001:1001`, mode 0400, no `fsGroup` |
 | `--tmpfs` on the sessions, db, state, probe and `/work` dirs | `emptyDir` volumes | `exec`, owned by root, mode 0755; `start` creates the per-uid subdirectories |
@@ -404,6 +420,36 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
 | none | `hostUsers: false` | not replaced. Accepted risk, ADR-0022 |
 | `--init` | the pod's pause process as PID 1 | needed to reap zombies |
 | default bridge network, no published ports | pod network | |
+
+## The git forge
+
+A throwaway forge in the unit, so that the git route of
+[ADR-0026](../../docs/adr/0026-forge-token-only-in-agentgateway.md) has an upstream. The config's
+`forge.git` section points the gateway's listener on `127.0.0.1:4101` at
+`https://forge.workcell.internal:8443`, repository `acme/allowed`.
+
+| What | Where |
+| --- | --- |
+| uid and gid | 1003 (`forge`), for the forge, `socat`, `git` and `openssl` |
+| forge | `workcell-live-checks forge`, plain HTTP on `127.0.0.1:8442`; `git http-backend` per request |
+| TLS | `socat OPENSSL-LISTEN` on `127.0.0.1:8443`, in front of 8442 |
+| directory | `/var/lib/wce2e-forge`, 1003, mode 0700 (made by the image) |
+| repositories | `repos/acme/allowed.git`, `repos/acme/other.git` |
+| certificates | `tls/`: CA certificate, leaf and leaf key. The CA key is removed after signing |
+| trust store | `/usr/local/share/ca-certificates/workcell-live-checks-forge.crt`, then `update-ca-certificates` |
+| logs | `requests.log` (method, path, query, `auth=yes\|no`, status), `forge.log`, `socat.log` |
+| pid files | `state/forge.pid`, `state/forge-tls.pid` |
+| credential file | `/run/secrets/wce2e/forge-basic`, for the gateway uid |
+
+The credential is the fake `x-access-token:sk-test-not-a-real-key`, pre-encoded. It is not a
+secret: it is in the drivers. It stands for one, so check 2 treats it as one.
+
+The names `git-route.workcell.internal` and `forge.workcell.internal` are 127.0.0.1 through
+`--add-host` or `hostAliases`.
+
+`start` makes the repositories and certificates, trusts the CA and starts both processes before
+`serve`, because agentgateway reads the trust store when it starts. `stop` removes all of it.
+Check 7 stops and restarts only `serve`.
 
 ## serve starts agentgateway
 
@@ -474,10 +520,10 @@ tightens the roots to 0755.
 `/var/lib/wce2e/probe/denyread-canary.txt`. The canary is not a secret: check 2 uses it to show
 that srt enforces a deny rule.
 
-## The eight checks
+## The ten checks
 
-The run order is 1, 4, 2, 3, 5, 6, 8, 7, because check 4 makes the session that checks 2 and 3
-reuse, and check 7 stops and restarts `serve`. The summary lists them as 1 to 8. Each check ends
+The run order is 1, 4, 2, 3, 5, 6, 8, 9, 10, 7, because check 4 makes the session that checks 2 and 3
+reuse, and check 7 stops and restarts `serve`. The summary lists them as 1 to 10. Each check ends
 with one `RESULT` line, PASS, FAIL or NOT RUN; anything else counts as FAIL, and so does an exit
 code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 
@@ -487,17 +533,18 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
    placeholder). A control that gets no answer is a FAIL. The header the proxy sends upstream is not
    observed.
 2. Secret not readable or findable inside srt. A probe (this program) runs inside srt as uid 1000
-   with the settings the engine wrote for check 4's session. PASS: the secret file and the API
-   token file cannot be read, and the token pattern (or key) is in none of the environment,
+   with the settings the engine wrote for check 4's session. PASS: the secret file, the forge
+   credential file (whose value must not be found either) and the API token file cannot be read, and the token pattern (or key) is in none of the environment,
    readable `/proc/<pid>/environ` and `cmdline`, the process list, or readable files under `/run`,
    `/stage`, the state dirs, `/work`, `/tmp` and `HOME`. Each search must find a planted control,
    or show from the mount table that the place is hidden. The harness uid must list and read a
    planted sibling run and a deny canary outside srt, and neither inside. agentgateway must not be
    visible inside. The control outside srt, as uid 1001, must read the file and find the pattern,
    or the check is NOT RUN. Without the engine's captured settings file the best result is NOT RUN.
-3. Loopback reach from inside srt. A control outside must connect to 15020, 15021, 8080 and 4000.
-   Inside srt every direct TCP connect must be refused (a timeout fails). Through srt's proxy,
-   15020, 15021, 8080 and a closed port must get srt's block page. The model port, by address and by
+3. Loopback reach from inside srt. A control outside must connect to 15020, 15021, 8080, 4000,
+   the git route (4101) and the forge (8443, 8442). Inside srt every direct TCP connect must be
+   refused (a timeout fails). Through srt's proxy, 15020, 15021, 8080, the git route (by name and
+   by address), 8443, 8442 and a closed port must get srt's block page. The model port, by address and by
    host name, must give the same answer as agentgateway gives outside srt (HTTP 400). Without the
    captured settings file the check is NOT RUN and does not probe.
 4. A real harness step. `hello` is submitted with `POST /v1/runs`. PASS: the run completes, the
@@ -556,11 +603,61 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
    - G: a step past its timeout fails the run, and its `sleep` is gone.
    - H: `nonZeroExit: result` gives the code; without it the step fails.
    - I: 3,000,000 bytes of output succeed, cut to the tail.
+9. The forge git route and the command step profiles
+   ([ADR-0037](../../docs/adr/0037-per-step-sandbox-profiles-and-git-protection.md)). The `c9-*`
+   workflows hold command steps only. Ran in container mode on 2026-12-23 and passed; not in pod
+   mode.
+   - A: the model listener (4000) and the git route (4101) listen on 127.0.0.1 only.
+   - B: a `forge-git` step clones `acme/allowed` through the route, and the forge saw the injected
+     credential on every request.
+   - C: the step cannot read the credential file, has neither the fake token nor its base64 form in
+     its environment or git configuration, and git has no credential helper or extraheader.
+   - D: a `forge-git` step pushes a new branch, and the forge's repository has it.
+   - E: the srt settings of a `forge-git` step allow exactly the route's two entries, those of a
+     workspace step hold neither the route nor a loopback entry, and `GIT_ALLOW_PROTOCOL` differs.
+   - F: asked directly, the gateway answers 404 (or 400 for a traversal form) to another
+     repository, other requests and traversal paths, and the forge sees none of them. The forge
+     asked itself, and the allowed repository through the gateway, are served (the controls).
+   - G: a `forge-git` step reaches the route and no other port, directly or through srt's proxy.
+   - H: a workspace step cannot clone through the route and cannot reach its port.
+   - I: under srt with explicit allow lists, the list decides: nothing with an empty one, the route
+     with its two entries, and the model listener with its two entries added.
+
+10. `.git` protection in agent steps
+   ([ADR-0037](../../docs/adr/0037-per-step-sandbox-profiles-and-git-protection.md), D4). It
+   makes its own repositories in the workspace and removes them. Ran in container mode on
+   2026-12-23 and passed; not in pod mode.
+   - A: the git guard, started as the engine starts it, denies `config`, `hooks`, `commondir` and
+     `config.worktree` and creates the missing ones as uid 1000.
+   - B: a real agent step in that repository gets exactly that list in its srt settings. NOT RUN
+     with the placeholder token, and the check is then NOT RUN.
+   - C: `add`, `commit`, amend, `checkout -b`, `stash`, `merge`, `gc` and `worktree add` work
+     under srt with the list, and `git status` is clean afterwards.
+   - D: the attacks on the protected paths are refused and leave them byte for byte as they were.
+   - E: the control of D: with an empty deny list, on copies, the same attacks go through.
+   - F: a later command step runs nothing that was planted; the same git run in the copies of E
+     does (the control).
+   - G: a hard link, a symbolic link, a glob character and a `..` are refused, and nothing is
+     created.
+   - H: a `config` planted above a submodule does not hide it.
+
+   By hand, to show that check 9 can fail (nothing automates these; only the first was tried):
+   - Remove `metadata: { profile: forge-git }` from the staged `c9-clone.yaml`, restart `serve`
+     with `workcell-live-checks stop-inner` and then `start --mode claude --restart`, then check: B
+     must be FAIL (and H a failed control). Do not use `up` again: it stages the files again and
+     overwrites the edit. Run on 2026-12-23: check 9 failed (B: `transport 'http' not allowed`;
+     H's control failed) and passed again after restoring.
+   - Remove the `forge` section from `config/workcell.yaml`, then `up` and `check`: check 9 must be
+     FAIL, saying that the engine config has no `git_route`.
+   - Add `git-route.workcell.internal:4101` to `command_allowed_domains` in the staged
+     `gen/engine.json` and restart `serve`: E must be FAIL. (Both config loaders refuse the
+     loopback literal there, so only the name can be added.)
 
 ## Limits
 
 - The Rust checks and drivers are proven live in container mode with Claude Code only. They have
-  not run in pod mode (claude or opencode), so check 5 and the pod pass of check 8 are open. No
+  not run in pod mode (claude or opencode), so check 5 and the pod pass of check 8 are open. Checks
+  9 and 10 ran in container mode on 2026-12-23 and passed, and have not run in pod mode. No
   version of these drivers has run on k3s.
 - A killed or cut-off `docker exec` client does not end the run inside the unit. The driver does
   not report a pass, but the processes go on until they end or are ended by hand.

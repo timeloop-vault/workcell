@@ -38,27 +38,70 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 const STOP_POLL: Duration = Duration::from_millis(50);
 /// How long the check for a listener already on the readiness address may take.
 const IN_USE_LIMIT: Duration = Duration::from_secs(1);
-/// How long resolving the model proxy host may take.
+/// How long resolving a name that must be loopback may take.
 const RESOLVE_LIMIT: Duration = Duration::from_secs(10);
 /// The longest forwarded gateway output line, in bytes; the rest of a longer line is dropped.
 const LINE_LIMIT: usize = 64 * 1024;
 
-/// Why the gateway could not be started, or why it stopped.
+/// A host name that `serve` requires to resolve to 127.0.0.1 only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopbackName {
+    ModelProxy,
+    GitRoute,
+}
+
+impl LoopbackName {
+    /// What to do about a name that does not resolve.
+    fn unresolved_hint(self) -> &'static str {
+        match self {
+            Self::ModelProxy => "",
+            Self::GitRoute => "; add a hosts entry that maps the name to 127.0.0.1",
+        }
+    }
+
+    /// What to say after "every address must be 127.0.0.1".
+    fn loopback_reason(self) -> &'static str {
+        match self {
+            Self::ModelProxy => ", so a harness cannot reach the model proxy anywhere else",
+            Self::GitRoute => "; add a hosts entry that maps the name to 127.0.0.1",
+        }
+    }
+}
+
+impl std::fmt::Display for LoopbackName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ModelProxy => "model proxy",
+            Self::GitRoute => "git route",
+        })
+    }
+}
+
+/// Why the gateway could not be started, or why it stopped, or why a name it or the git route uses
+/// was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
-    #[error("cannot resolve the model proxy host {host}:{port}: {source}")]
+    #[error(
+        "cannot resolve the {what} host {host}:{port}: {source}{}",
+        .what.unresolved_hint()
+    )]
     Resolve {
+        what: LoopbackName,
         host: String,
         port: u16,
         source: io::Error,
     },
-    #[error("the model proxy host {host} resolved to no address; it must resolve to 127.0.0.1")]
-    NoAddress { host: String },
     #[error(
-        "the model proxy host {host} resolved to {addrs:?}; every address must be 127.0.0.1, \
-         so a harness cannot reach the model proxy anywhere else"
+        "the {what} host {host} resolved to no address; it must resolve to 127.0.0.1{}",
+        .what.unresolved_hint()
+    )]
+    NoAddress { what: LoopbackName, host: String },
+    #[error(
+        "the {what} host {host} resolved to {addrs:?}; every address must be 127.0.0.1{}",
+        .what.loopback_reason()
     )]
     NotLoopback {
+        what: LoopbackName,
         host: String,
         addrs: Vec<SocketAddr>,
     },
@@ -81,19 +124,27 @@ pub enum GatewayError {
     Exited(String),
 }
 
-/// Refuses a model proxy host name that does not resolve only to 127.0.0.1.
-pub async fn check_proxy_host(config: &GatewayConfig) -> Result<(), GatewayError> {
-    let lookup = tokio::net::lookup_host((config.proxy_host.as_str(), config.proxy_port));
-    let resolved = resolve_within(config, RESOLVE_LIMIT, async {
-        lookup.await.map(Iterator::collect::<Vec<_>>)
-    })
-    .await?;
-    check_addresses(&config.proxy_host, resolved)
+/// Refuses a host name that `resolve` does not resolve only to 127.0.0.1.
+pub async fn check_loopback_host(
+    what: LoopbackName,
+    host: &str,
+    port: u16,
+    resolve: &impl AsyncFn(&str, u16) -> io::Result<Vec<SocketAddr>>,
+) -> Result<(), GatewayError> {
+    let resolved = resolve_within(what, host, port, RESOLVE_LIMIT, resolve(host, port)).await?;
+    check_addresses(what, host, resolved)
 }
 
-/// Runs a lookup for the proxy host, mapping its failure and a timeout to `Resolve`.
+/// The addresses of `host`, by the system's resolver.
+pub async fn lookup(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    Ok(tokio::net::lookup_host((host, port)).await?.collect())
+}
+
+/// Runs a lookup for a host, mapping its failure and a timeout to `Resolve`.
 async fn resolve_within<F>(
-    config: &GatewayConfig,
+    what: LoopbackName,
+    host: &str,
+    port: u16,
     limit: Duration,
     lookup: F,
 ) -> Result<Vec<SocketAddr>, GatewayError>
@@ -101,8 +152,9 @@ where
     F: std::future::Future<Output = io::Result<Vec<SocketAddr>>>,
 {
     let fail = |source: io::Error| GatewayError::Resolve {
-        host: config.proxy_host.clone(),
-        port: config.proxy_port,
+        what,
+        host: host.to_owned(),
+        port,
         source,
     };
     match tokio::time::timeout(limit, lookup).await {
@@ -114,9 +166,14 @@ where
     }
 }
 
-fn check_addresses(host: &str, addrs: Vec<SocketAddr>) -> Result<(), GatewayError> {
+fn check_addresses(
+    what: LoopbackName,
+    host: &str,
+    addrs: Vec<SocketAddr>,
+) -> Result<(), GatewayError> {
     if addrs.is_empty() {
         return Err(GatewayError::NoAddress {
+            what,
             host: host.to_owned(),
         });
     }
@@ -124,6 +181,7 @@ fn check_addresses(host: &str, addrs: Vec<SocketAddr>) -> Result<(), GatewayErro
         return Ok(());
     }
     Err(GatewayError::NotLoopback {
+        what,
         host: host.to_owned(),
         addrs,
     })
@@ -533,9 +591,10 @@ mod tests {
     #[test]
     fn only_127_0_0_1_is_accepted() {
         let addr = |text: &str| text.parse::<SocketAddr>().unwrap();
-        assert!(check_addresses("h", vec![addr("127.0.0.1:4000")]).is_ok());
+        let what = LoopbackName::ModelProxy;
+        assert!(check_addresses(what, "h", vec![addr("127.0.0.1:4000")]).is_ok());
         assert!(matches!(
-            check_addresses("h", vec![]),
+            check_addresses(what, "h", vec![]),
             Err(GatewayError::NoAddress { .. })
         ));
         for bad in [
@@ -544,7 +603,7 @@ mod tests {
             vec![addr("127.0.0.2:4000")],
         ] {
             assert!(matches!(
-                check_addresses("h", bad),
+                check_addresses(what, "h", bad),
                 Err(GatewayError::NotLoopback { .. })
             ));
         }
@@ -764,7 +823,9 @@ mod tests {
             .unwrap();
         let error = runtime
             .block_on(resolve_within(
-                &config(None),
+                LoopbackName::ModelProxy,
+                "localhost",
+                4000,
                 Duration::from_millis(100),
                 std::future::pending(),
             ))

@@ -1,0 +1,7 @@
+version: 1
+harness: claude-code
+sandbox:
+  kind: srt
+  command: tools/srt
+agents:
+  a: {}

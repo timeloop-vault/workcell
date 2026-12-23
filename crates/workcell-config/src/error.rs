@@ -46,6 +46,15 @@ pub enum ConfigError {
         name: String,
     },
 
+    /// An agent's `git_identity` is not usable.
+    #[error("agents.{agent}.git_identity is not valid: {problem}")]
+    GitIdentity {
+        /// The agent name.
+        agent: String,
+        /// What is wrong with it.
+        problem: GitIdentityError,
+    },
+
     /// A secret name is empty or has characters outside `[A-Za-z0-9_-]`.
     #[error("secret name `{name}` is not valid: use letters, digits, `-` and `_`")]
     InvalidSecretName {
@@ -126,6 +135,18 @@ pub enum ConfigError {
     #[error("harness_user is not valid: {0}")]
     EngineRule(EngineConfigError),
 
+    /// A `command` is a relative path with a separator, which the engine refuses.
+    #[error(
+        "{field} `{value}` must be a bare program name or an absolute path: a relative path is \
+         resolved in a directory that sandboxed code can write"
+    )]
+    RelativeCommand {
+        /// `sandbox.command` or `harnesses.<harness>.command`.
+        field: String,
+        /// The configured command.
+        value: String,
+    },
+
     /// `sandbox.command` is empty.
     #[error("sandbox.command is empty")]
     EmptySandboxCommand,
@@ -150,6 +171,20 @@ pub enum ConfigError {
     #[error("sandbox.allowed_domains has an empty entry")]
     EmptyAllowedDomain,
 
+    /// An allow-list entry is refused by [`workcell_engine::is_loopback_entry`].
+    #[error(
+        "{list} entry `{entry}` is not allowed: it names this host itself, or is not a plain host \
+         name or address (a numeric address is a full dotted quad without leading zeros; no `%`, \
+         spaces, control or non-ASCII characters); loopback listeners are configured through the \
+         gateway and forge sections, not by hand"
+    )]
+    LoopbackDomain {
+        /// `sandbox.allowed_domains` or `command_allowed_domains`.
+        list: &'static str,
+        /// The offending entry.
+        entry: String,
+    },
+
     /// `sandbox` has `kind: none` together with a key that only applies to srt.
     #[error("sandbox.{key} is not allowed with kind none")]
     SandboxNoneWithOption {
@@ -164,6 +199,100 @@ pub enum ConfigError {
     /// `model_proxy.gateway` is not usable.
     #[error("model_proxy.gateway is not valid: {0}")]
     Gateway(#[from] GatewayError),
+
+    /// `forge.git` is not usable.
+    #[error("forge.git is not valid: {0}")]
+    Forge(#[from] ForgeError),
+}
+
+/// Why a `git_identity` section was refused. None of these messages quotes the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum GitIdentityError {
+    /// `name` or `email` is empty or only spaces.
+    #[error("{field} must not be empty")]
+    Empty {
+        /// `name` or `email`.
+        field: &'static str,
+    },
+    /// `name` or `email` has a control character or a line break (also U+2028/U+2029).
+    #[error("{field} may not contain control characters or line breaks")]
+    ControlChar {
+        /// `name` or `email`.
+        field: &'static str,
+    },
+    /// `name` has `<` or `>`.
+    #[error("name may not contain `<` or `>`")]
+    NameAngleBracket,
+    /// `email` is not `local@domain`, or has whitespace, `<` or `>`.
+    #[error(
+        "email must have exactly one `@` with text on both sides, and no whitespace, `<` or `>`"
+    )]
+    EmailShape,
+}
+
+/// Why a `forge.git` section was refused. None of these messages quotes a URL or a secret's
+/// source.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ForgeError {
+    /// There is no `model_proxy.gateway`, so no agentgateway config is generated.
+    #[error("forge.git needs model_proxy.gateway: the route is served by the generated gateway")]
+    NeedsGateway,
+    /// `port` is 0.
+    #[error("port must be between 1 and 65535")]
+    PortRange,
+    /// `port` is the model port, the egress port or a port the gateway keeps for itself.
+    #[error(
+        "port must not be the model_proxy.url port, the egress port, 15020 or 15021; the gateway \
+         keeps the last two for stats and readiness"
+    )]
+    PortClash,
+    /// `upstream` does not start with `https://`.
+    #[error("upstream must use https")]
+    UpstreamNotHttps,
+    /// `upstream` is not a usable URL.
+    #[error("upstream is not valid: {0}")]
+    Upstream(ModelProxyUrlError),
+    /// `upstream` has a path.
+    #[error("upstream must have no path")]
+    UpstreamHasPath,
+    /// `upstream` has a port outside 1-65535.
+    #[error("upstream port must be between 1 and 65535")]
+    UpstreamPortRange,
+    /// `repository` is not a plain repository path. The value is not printed.
+    #[error(
+        "repository must be a path such as owner/name: segments of letters, digits, `.`, `_` and \
+         `-`, no leading or trailing slash, no empty, `.` or `..` segment, and no `.git` suffix"
+    )]
+    RepositoryInvalid,
+    /// `secret` names no entry in `secrets`.
+    #[error("secret `{secret}` is not defined in secrets")]
+    UnknownSecret {
+        /// The secret name.
+        secret: String,
+    },
+    /// The secret has a `file` source that is not an absolute path. The path is not printed.
+    #[error(
+        "secret `{secret}` is used by the gateway, so its file source must be an absolute path"
+    )]
+    RelativeSecretFile {
+        /// The secret name.
+        secret: String,
+    },
+    /// The secret has a `file` source with a control character (or U+2028/U+2029) in the path.
+    #[error(
+        "secret `{secret}` is used by the gateway, so its file path may not contain control characters"
+    )]
+    SecretFileControlChar {
+        /// The secret name.
+        secret: String,
+    },
+    /// `launch` with a secret from an environment variable: serve starts the gateway with a
+    /// cleared environment, so it would never see the variable.
+    #[error(
+        "with `launch`, the forge secret must be a file: serve starts the gateway with a clean \
+         environment, so an `env` source would never reach it"
+    )]
+    LaunchNeedsFileSecret,
 }
 
 /// Why a `model_proxy.gateway` section was refused. None of these messages quotes a URL or a
@@ -324,6 +453,13 @@ pub enum ModelProxyUrlError {
          because srt's proxy bypass would skip the proxy"
     )]
     Ipv4UnderSrt,
+    /// Under srt the host is a loopback name or address
+    /// (see [`workcell_engine::is_loopback_entry`]).
+    #[error(
+        "with the srt sandbox the host must not be a loopback name or address: it must be a name \
+         that the container maps to 127.0.0.1"
+    )]
+    LoopbackUnderSrt,
 }
 
 /// Why the output files could not be generated.
@@ -350,6 +486,10 @@ pub enum GenerateError {
     /// The gateway section is not usable (a config built without [`crate::load`]).
     #[error("model_proxy.gateway is not valid: {0}")]
     Gateway(#[from] GatewayError),
+
+    /// The forge section is not usable (a config built without [`crate::load`]).
+    #[error("forge.git is not valid: {0}")]
+    Forge(#[from] ForgeError),
 
     /// The agentgateway config could not be serialised.
     #[error("could not build the agentgateway config: {0}")]

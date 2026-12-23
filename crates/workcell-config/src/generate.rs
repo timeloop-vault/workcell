@@ -4,20 +4,27 @@
 //! the agentgateway config when `model_proxy.gateway` is set.
 //! Secret values never reach any file. The reference to the gateway's key (a file path or a
 //! variable name) appears in the agentgateway config, and a file path also in the srt
-//! `deny_read` list of `engine.json`.
+//! `deny_read` list of `engine.json`. The forge credential of `forge.git` is referenced the same
+//! way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use workcell_engine::acp::{CLAUDE_EXECUTABLE_ENV, OPENCODE_CONFIG_ENV, PLACEHOLDER_CREDENTIAL};
 use workcell_engine::{
-    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, GatewayConfig, HarnessKind, SandboxConfig,
+    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, GatewayConfig, GitRouteConfig, HarnessKind,
+    SandboxConfig,
 };
 
 use crate::error::{GenerateError, WriteError};
+use crate::forge::{self, GitRoutePlan};
 use crate::gateway::{self, GatewayPlan};
 use crate::model::{Agent, GatewayProvider, HarnessSettings, SandboxKind, WorkcellConfig};
 use crate::validate::model_proxy_host;
+
+/// The name a sandboxed step uses for the git route. The container must resolve it to
+/// `127.0.0.1`, like the model proxy name.
+pub const GIT_ROUTE_HOST: &str = "git-route.workcell.internal";
 
 /// Path of the engine config in the output tree.
 pub const ENGINE_JSON_PATH: &str = "engine.json";
@@ -84,6 +91,7 @@ pub fn generate_for(
     {
         return Err(GenerateError::ClaudeCodeNeedsAnthropic);
     }
+    let git = forge::plan(config, gateway.as_ref())?;
     let opencode_json = opencode_config_json(gateway.as_ref(), proxy_url)?;
     let engine = EngineConfig {
         version: ENGINE_CONFIG_VERSION,
@@ -96,6 +104,10 @@ pub fn generate_for(
         command_timeout_seconds: config.command_timeout_seconds,
         command_allowed_domains: config.command_allowed_domains.clone(),
         gateway: gateway_config(gateway.as_ref(), proxy_host.as_deref()),
+        git_route: git.as_ref().map(|git| GitRouteConfig {
+            host: GIT_ROUTE_HOST.to_string(),
+            port: git.port,
+        }),
         sandbox: sandbox_config(
             config,
             // Open the proxy only for a harness that is given settings pointing at it.
@@ -105,6 +117,7 @@ pub fn generate_for(
                 None
             },
             gateway.as_ref(),
+            git.as_ref(),
             harness,
         ),
         agents: config
@@ -139,7 +152,7 @@ pub fn generate_for(
     if let Some(plan) = &gateway {
         files.push(GeneratedFile {
             path: AGENTGATEWAY_CONFIG_PATH.to_string(),
-            contents: plan.render()?,
+            contents: plan.render(git.as_ref())?,
         });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -175,22 +188,25 @@ fn uses_model_proxy(harness: HarnessKind, gateway: Option<&GatewayPlan>) -> bool
 
 /// The engine's sandbox config: as configured or the strict srt default. The model proxy host
 /// is appended to an srt domain list when not already there. With a gateway, a harness that
-/// uses the model proxy (see `uses_model_proxy`) also gets the gateway's loopback literal (host
-/// and port), and a file-source key path joins the deny-read list for both harnesses.
-/// `sandbox: none` is left as it is.
+/// uses the model proxy (see `uses_model_proxy`) also gets the gateway's port as
+/// `model_loopback_port`, and a file-source key path joins the deny-read list for both harnesses,
+/// as does the file of the forge credential. `sandbox: none` is left as it is.
 fn sandbox_config(
     config: &WorkcellConfig,
     proxy_host: Option<&str>,
     gateway: Option<&GatewayPlan>,
+    git: Option<&GitRoutePlan>,
     harness: HarnessKind,
 ) -> SandboxConfig {
-    let mut extra_domains: Vec<String> = proxy_host.map(str::to_string).into_iter().collect();
-    if let Some(plan) = gateway
-        && uses_model_proxy(harness, gateway)
-    {
-        extra_domains.push(plan.allowed_literal());
-    }
-    let extra_deny = gateway.and_then(GatewayPlan::secret_file);
+    let extra_domains: Vec<String> = proxy_host.map(str::to_string).into_iter().collect();
+    let model_loopback_port = gateway
+        .filter(|_| uses_model_proxy(harness, gateway))
+        .map(|plan| plan.port);
+    let extra_deny: Vec<&str> = gateway
+        .and_then(GatewayPlan::secret_file)
+        .into_iter()
+        .chain(git.and_then(GitRoutePlan::secret_file))
+        .collect();
     let Some(settings) = &config.sandbox else {
         return srt_config(
             None,
@@ -198,7 +214,8 @@ fn sandbox_config(
             Vec::new(),
             Vec::new(),
             &extra_domains,
-            extra_deny,
+            &extra_deny,
+            model_loopback_port,
         );
     };
     match settings.kind {
@@ -209,7 +226,8 @@ fn sandbox_config(
             settings.allowed_domains.clone().unwrap_or_default(),
             settings.deny_read.clone().unwrap_or_default(),
             &extra_domains,
-            extra_deny,
+            &extra_deny,
+            model_loopback_port,
         ),
     }
 }
@@ -220,23 +238,25 @@ fn srt_config(
     mut allowed_domains: Vec<String>,
     mut deny_read: Vec<String>,
     extra_domains: &[String],
-    extra_deny: Option<&str>,
+    extra_deny: &[&str],
+    model_loopback_port: Option<u16>,
 ) -> SandboxConfig {
     for domain in extra_domains {
         if !allowed_domains.contains(domain) {
             allowed_domains.push(domain.clone());
         }
     }
-    if let Some(path) = extra_deny
-        && !deny_read.iter().any(|p| p == path)
-    {
-        deny_read.push(path.to_string());
+    for path in extra_deny {
+        if !deny_read.iter().any(|p| p == path) {
+            deny_read.push((*path).to_string());
+        }
     }
     SandboxConfig::Srt {
         command: command.unwrap_or_else(|| "srt".to_string()),
         weaker_nested,
         allowed_domains,
         deny_read,
+        model_loopback_port,
     }
 }
 
@@ -319,6 +339,19 @@ fn agent_config(
             // nothing is emitted, as those settings are untested with opencode 2.x. See
             // ADR-0017. The variable carries the same JSON as `opencode/opencode.json`.
             env_fixed.insert(OPENCODE_CONFIG_ENV.to_string(), opencode_json.to_string());
+        }
+    }
+    if let Some(identity) = &agent.git_identity {
+        for (name, value) in [
+            ("GIT_AUTHOR_NAME", &identity.name),
+            ("GIT_AUTHOR_EMAIL", &identity.email),
+            ("GIT_COMMITTER_NAME", &identity.name),
+            ("GIT_COMMITTER_EMAIL", &identity.email),
+        ] {
+            // The agent's own identity wins over a pass-through of the same name. Environment
+            // names are case-insensitive on Windows.
+            passthrough.retain(|passed| !passed.eq_ignore_ascii_case(name));
+            env_fixed.insert(name.to_string(), value.clone());
         }
     }
     AgentConfig {
@@ -627,6 +660,7 @@ mod tests {
                 weaker_nested: false,
                 allowed_domains: vec![],
                 deny_read: vec![],
+                model_loopback_port: None,
             }
         );
     }
@@ -657,6 +691,7 @@ mod tests {
                 weaker_nested: true,
                 allowed_domains: vec!["b.example.com".into(), "a.example.com".into()],
                 deny_read: vec!["/run/secrets".into()],
+                model_loopback_port: None,
             }
         );
         let yaml = format!("{}sandbox:\n  kind: none\n", minimal("claude-code"));
@@ -891,7 +926,6 @@ mod tests {
     }
 
     const HOST: &str = "model-proxy.workcell.internal";
-    const LITERAL: &str = "127.0.0.1:4000";
     const KEY_FILE: &str = "/run/secrets/example-model-key";
 
     /// A config with a gateway. `sandbox` is spliced in before `model_proxy`. Secret `k` has a
@@ -918,6 +952,16 @@ mod tests {
 
     fn domains(files: &[GeneratedFile]) -> Vec<String> {
         srt_lists(files).0
+    }
+
+    fn loopback_port(files: &[GeneratedFile]) -> Option<u16> {
+        match engine_sandbox(files) {
+            SandboxConfig::Srt {
+                model_loopback_port,
+                ..
+            } => model_loopback_port,
+            SandboxConfig::None {} => panic!("expected srt"),
+        }
     }
 
     #[test]
@@ -950,63 +994,51 @@ mod tests {
     }
 
     #[test]
-    fn claude_gets_the_host_then_the_loopback_literal() {
+    fn claude_gets_the_host_and_the_loopback_port() {
         let out = files_for(&gateway_yaml(""), CLAUDE);
-        assert_eq!(domains(&out), [HOST, LITERAL]);
+        assert_eq!(domains(&out), [HOST]);
+        assert_eq!(loopback_port(&out), Some(4000));
         let yaml = gateway_yaml("sandbox:\n  kind: srt\n  allowed_domains: [z.example.com]\n");
-        assert_eq!(
-            domains(&files_for(&yaml, CLAUDE)),
-            ["z.example.com", HOST, LITERAL]
-        );
+        assert_eq!(domains(&files_for(&yaml, CLAUDE)), ["z.example.com", HOST]);
     }
 
     #[test]
-    fn the_host_and_literal_are_added_once_and_keep_the_configured_order() {
+    fn the_host_is_added_once_and_keeps_the_configured_order() {
         for (listed, want) in [
             (
                 format!("[{HOST}, z.example.com]"),
-                vec![HOST, "z.example.com", LITERAL],
+                vec![HOST, "z.example.com"],
             ),
-            (
-                format!("[{LITERAL}, z.example.com]"),
-                vec![LITERAL, "z.example.com", HOST],
-            ),
-            (
-                format!("[{LITERAL}, a.example.com, {HOST}]"),
-                vec![LITERAL, "a.example.com", HOST],
-            ),
-            (format!("[{HOST}, {LITERAL}]"), vec![HOST, LITERAL]),
+            ("[z.example.com]".to_string(), vec!["z.example.com", HOST]),
         ] {
-            // The literal has a colon, so it is quoted inside the flow list.
             let yaml = gateway_yaml(&format!(
-                "sandbox:\n  kind: srt\n  allowed_domains: {}\n",
-                listed.replace(LITERAL, &format!("\"{LITERAL}\""))
+                "sandbox:\n  kind: srt\n  allowed_domains: {listed}\n"
             ));
             assert_eq!(domains(&files_for(&yaml, CLAUDE)), want, "{listed}");
         }
     }
 
     #[test]
-    fn opencode_gets_neither_the_host_nor_the_literal() {
+    fn opencode_gets_neither_the_host_nor_the_port() {
         assert_eq!(
             domains(&files_for(&gateway_yaml(""), OPENCODE)),
             Vec::<String>::new()
         );
+        assert_eq!(loopback_port(&files_for(&gateway_yaml(""), OPENCODE)), None);
         let yaml = gateway_yaml("sandbox:\n  kind: srt\n  allowed_domains: [z.example.com]\n");
         assert_eq!(domains(&files_for(&yaml, OPENCODE)), ["z.example.com"]);
     }
 
     #[test]
-    fn opencode_with_openai_compatible_opens_the_host_and_the_literal() {
+    fn opencode_with_openai_compatible_opens_the_host_and_the_port() {
         let yaml = openai_yaml(
             "opencode",
             "http://model-proxy.example.com:4000",
             "openai-compatible",
         );
-        let out = domains(&files_for(&yaml, OPENCODE));
-        assert_eq!(out.len(), 2, "{out:?}");
-        assert_eq!(out[0], "model-proxy.example.com");
-        assert!(out[1].contains(':'), "{out:?}");
+        let out = files_for(&yaml, OPENCODE);
+        assert_eq!(domains(&out), ["model-proxy.example.com"]);
+        assert_eq!(loopback_port(&out), Some(4000));
     }
 
     #[test]
@@ -1264,5 +1296,110 @@ mod tests {
             );
         }
         assert!(!dir.exists());
+    }
+
+    const GIT_NAMES: [&str; 4] = [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ];
+
+    /// The `GIT_*` entries of an agent's fixed environment.
+    fn git_env(config: &EngineConfig, agent: &str) -> Vec<(String, String)> {
+        let table = config.agent_table();
+        table[agent]
+            .harness
+            .launch()
+            .env_fixed
+            .iter()
+            .filter(|(name, _)| name.starts_with("GIT_"))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    }
+
+    /// `GIT_NAMES` in the map's order, with the identity as author and committer.
+    fn identity_env(name: &str, email: &str) -> Vec<(String, String)> {
+        let mut env: Vec<_> = GIT_NAMES
+            .iter()
+            .map(|key| {
+                let value = if key.ends_with("_NAME") { name } else { email };
+                ((*key).to_string(), value.to_string())
+            })
+            .collect();
+        env.sort();
+        env
+    }
+
+    const IDENTITY: &str =
+        "    git_identity:\n      name: Workcell Agent\n      email: agent@example.com\n";
+
+    #[test]
+    fn a_git_identity_is_the_agents_author_and_committer_on_both_harnesses() {
+        for (harness, kind) in [("claude-code", CLAUDE), ("opencode", OPENCODE)] {
+            let yaml = format!(
+                "version: 1\nharness: {harness}\nagents:\n  a:\n{IDENTITY}  b:\n    git_identity:\n      \
+                 name: Second Agent\n      email: second@example.com\n  c: {{}}\n"
+            );
+            let config = engine(&files_for(&yaml, kind));
+            assert_eq!(
+                git_env(&config, "a"),
+                identity_env("Workcell Agent", "agent@example.com"),
+                "{harness}"
+            );
+            assert_eq!(
+                git_env(&config, "b"),
+                identity_env("Second Agent", "second@example.com"),
+                "{harness}"
+            );
+            assert_eq!(git_env(&config, "c"), [], "{harness}");
+        }
+    }
+
+    #[test]
+    fn an_agent_without_a_git_identity_is_generated_as_before() {
+        for (harness, kind) in [("claude-code", CLAUDE), ("opencode", OPENCODE)] {
+            let agent = |files: &[GeneratedFile]| {
+                let json: serde_json::Value =
+                    serde_json::from_str(&find(files, ENGINE_JSON_PATH).contents).unwrap();
+                json["agents"]["b"].clone()
+            };
+            let without = minimal(harness);
+            let with = without.replace("  a: {}\n", &format!("  a:\n{IDENTITY}"));
+            assert_ne!(with, without);
+            let before = files_for(&without, kind);
+            assert_eq!(agent(&files_for(&with, kind)), agent(&before), "{harness}");
+            assert!(!find(&before, ENGINE_JSON_PATH).contents.contains("GIT_"));
+        }
+    }
+
+    #[test]
+    fn a_git_identity_wins_over_passed_through_names_in_any_case() {
+        for (harness, kind) in [("claude-code", CLAUDE), ("opencode", OPENCODE)] {
+            let yaml = format!(
+                "version: 1\nharness: {harness}\nharnesses:\n  {harness}:\n    env: \
+                 [GIT_AUTHOR_NAME, git_committer_email, EXAMPLE_FLAG]\nagents:\n  a:\n{IDENTITY}  \
+                 b: {{}}\n"
+            );
+            let config = engine(&files_for(&yaml, kind));
+            let table = config.agent_table();
+            let passed = |agent: &str| {
+                let mut names = table[agent].harness.launch().env_passthrough.clone();
+                names.retain(|name| name != "CLAUDE_CODE_EXECUTABLE");
+                names
+            };
+            assert_eq!(passed("a"), ["EXAMPLE_FLAG"], "{harness}");
+            assert_eq!(
+                git_env(&config, "a"),
+                identity_env("Workcell Agent", "agent@example.com"),
+                "{harness}"
+            );
+            // The agent without an identity keeps the pass-through entries.
+            assert_eq!(
+                passed("b"),
+                ["EXAMPLE_FLAG", "GIT_AUTHOR_NAME", "git_committer_email"],
+                "{harness}"
+            );
+        }
     }
 }
