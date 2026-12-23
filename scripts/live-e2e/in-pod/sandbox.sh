@@ -32,6 +32,8 @@ as_serve() { setpriv --reuid 1002 --regid 1002 --groups 1000 --inh-caps=-all -- 
 SESS=/var/lib/wce2e/sessions/runs/$RUN_ID/coder
 FAKE_TOKEN=workcell-placeholder-not-a-secret
 BASE_URL=http://model-proxy.workcell.internal:4000
+# Only the path: mksettings.js lists it in denyRead, as serve does.
+API_TOKEN=/var/lib/wce2e/state/serve/api-token
 
 CAPT=/var/lib/wce2e/state/serve/captured-srt-settings-$RUN_ID.json
 if [ -n "$RUN_ID" ] && [ -f "$CAPT" ]; then
@@ -41,7 +43,7 @@ if [ -n "$RUN_ID" ] && [ -f "$CAPT" ]; then
   as_serve sh -c 'mkdir -p "$1/home" "$1/tmp" && chgrp 1000 "$1" "$1/home" "$1/tmp" && chmod 00750 "$1" && chmod 02770 "$1/home" "$1/tmp"' sh "$SESS" || { echo "RESULT FAIL cannot recreate the session dirs"; exit 0; }
   SETTINGS=$CAPT
   echo "settings: copy of the file the engine wrote for the check-4 session (the engine deletes the session dir at run end)"
-  rep=$(as_harness node /stage/in-pod/mksettings.js /var/lib/wce2e/probe/compare)
+  rep=$(as_harness env WCE2E_API_TOKEN_FILE="$API_TOKEN" node /stage/in-pod/mksettings.js /var/lib/wce2e/probe/compare)
   if as_harness node -e 'const f=require("fs"),a=JSON.parse(f.readFileSync(process.argv[1])),b=JSON.parse(f.readFileSync(process.argv[2]));const n=(x,p,q)=>JSON.stringify(x).split(p).join(q);process.exit(n(a,process.argv[3],"@")===n(b,process.argv[4],"@")?0:1)' "$CAPT" "$rep" "$SESS" /var/lib/wce2e/probe/compare; then
     echo "settings: identical to what mksettings.js would reproduce from engine.json"
   else
@@ -53,7 +55,7 @@ elif [ -n "$RUN_ID" ] && [ -f "$SESS/srt-settings.json" ]; then
 else
   SESS=/var/lib/wce2e/probe/session
   echo "settings: session dir of run '$RUN_ID' not present; reproduced from /stage/gen/engine.json"
-  SETTINGS=$(as_harness node /stage/in-pod/mksettings.js "$SESS") || { echo "RESULT FAIL cannot build settings"; exit 0; }
+  SETTINGS=$(as_harness env WCE2E_API_TOKEN_FILE="$API_TOKEN" node /stage/in-pod/mksettings.js "$SESS") || { echo "RESULT FAIL cannot build settings"; exit 0; }
 fi
 echo "settings content: $(tr -d '\n ' < "$SETTINGS")"
 H=$SESS/home

@@ -10,7 +10,7 @@
 set -u
 set +x
 as_gw() { setpriv --reuid 1001 --regid 1001 --clear-groups --inh-caps=-all -- "$@"; }
-for t in grep find sed tr readlink touch cat awk head cut sort rm setpriv bash; do
+for t in grep find sed tr readlink touch cat awk head cut sort rm setpriv bash curl; do
   command -v "$t" >/dev/null 2>&1 || { echo "RESULT FAIL the tool '$t' is missing, the check cannot run"; exit 0; }
 done
 STATE=/var/lib/wce2e/state
@@ -109,11 +109,13 @@ as_uid 1002 sh -c 'mkdir -p "$1"' sh "$T" 2>/dev/null
 if as_uid 1002 sh -c 'sed -E "s/(\"proxy_host\"[[:space:]]*:[[:space:]]*\")[^\"]*\"/\1nonexistent.invalid\"/" /stage/gen/engine.json > "$1/engine.json" && grep -q nonexistent.invalid "$1/engine.json"' sh "$T"; then
   n_before=$(for d in /proc/[0-9]*; do cat "$d/comm" 2>/dev/null; done | grep -cx agentgateway)
   rout=$(cd /work && as_uid 1002 timeout 30 /var/lib/wce2e/state/bin/workcell serve --config "$T/engine.json" \
-    --workflows /stage/workflows --db "$T/refuse.db" --listen 127.0.0.1:18080 2>&1 </dev/null)
+    --workflows /stage/workflows --db "$T/refuse.db" --listen 127.0.0.1:18080 \
+    --auth-token-file "$STATE/serve/api-token" 2>&1 </dev/null)
   rcode=$?
   n_after=$(for d in /proc/[0-9]*; do cat "$d/comm" 2>/dev/null; done | grep -cx agentgateway)
   echo "serve with proxy_host nonexistent.invalid: exit $rcode; agentgateway processes $n_before before, $n_after after; first line: $(printf '%s\n' "$rout" | head -n 1 | cut -c1-200)"
-  if [ "$rcode" = 1 ] && [ "$n_before" = "$n_after" ] && ! curl -fsS -m 2 -o /dev/null http://127.0.0.1:18080/v1/runs 2>/dev/null \
+  probe=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:18080/v1/runs 2>/dev/null)
+  if [ "$rcode" = 1 ] && [ "$n_before" = "$n_after" ] && [ "$probe" = 000 ] \
      && ! printf '%s' "$rout" | grep -q 'listening on' \
      && printf '%s' "$rout" | grep -q 'cannot resolve the model proxy host'; then
     echo "serve refused to start on an unresolvable model proxy host, and started no gateway"

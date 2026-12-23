@@ -60,7 +60,7 @@ uid split is in [the explainer](../../docs/explainers/separate-uids.html).
 | `config/workcell-opencode.yaml` | Template for opencode mode; `run.sh` renders it into the work dir |
 | `workflows/hello.yaml` | The one-step `hello` workflow used by check 4 |
 | `workflows/slow.yaml` | A long one-step workflow (a 5000-line reply) that check 7 item G stops `serve` in the middle of |
-| `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check. `c7_uids.sh` and `c7_watch.js` are check 7. `gwpid.sh` is sourced by `stop.sh` and checks 6 and 7: it finds the gateway pid as the confirmed child of `serve` |
+| `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check. `c7_uids.sh` and `c7_watch.js` are check 7. `gwpid.sh` is sourced by `stop.sh` and checks 6 and 7: it finds the gateway pid as the confirmed child of `serve`. `apicurl.sh` is `curl` with the API token |
 
 ## Prerequisites, pod mode
 
@@ -276,6 +276,28 @@ drop to its uid (root cannot signal another uid) and refuses a pid that does not
 uid. It finds the gateway pid as the confirmed child of `serve` before the stop, and reports an
 error (exit 1) if that pid is still alive after `serve` exited.
 
+## The API token
+
+`workcell serve` needs `--auth-token-file`, and every request needs
+`Authorization: Bearer <token>`. Otherwise the answer is 401. This holds in both modes. These
+script changes have not been run live yet, so the results recorded below were made without API
+authentication.
+
+- `in-pod/start.sh` makes a new token on every start (also `start.sh restart`): 64 hex characters
+  from `/dev/urandom`, in `state/serve/api-token`.
+- It also writes `state/serve/api-auth.header`, the one header line for `curl -H @<file>`.
+- Both files are `1002:1002`, mode 0600. Only the serve uid can read them, not the harness
+  (1000) or the gateway (1001).
+- The token is on no command line, in no environment variable and in no log.
+- `in-pod/apicurl.sh` runs `curl` as uid 1002 with that header file. The start, the drivers and
+  checks 6 and 7 use it.
+- `c4_run.js` (uid 1002) reads the token file. `c7_watch.js` runs as root, so it reads the file
+  with `cat` as uid 1002, through a pipe. Both get only the path, in `WCE2E_API_TOKEN_FILE`.
+- `serve` adds the token file to every harness's srt `denyRead`. `mksettings.js`, which
+  reproduces those settings, gets the path the same way and lists it too.
+- A pod or container that is already up with a `workcell` binary that has no
+  `--auth-token-file` needs a new `up`.
+
 ## serve starts agentgateway
 
 Before this change `in-pod/start.sh` started agentgateway itself (as uid 1001, with a fresh
@@ -322,7 +344,7 @@ util-linux `setpriv`:
 | Process | uid:gid | How |
 | --- | --- | --- |
 | agentgateway | 1001:1001 | started by `serve`: `--clear-groups --inh-caps=-all --ambient-caps=-all`: no capability set is left except the bounding set |
-| `workcell serve` | 1002:1002, plus group 1000 | `--groups 1000`, with SETUID and SETGID kept as inheritable and ambient, so the engine can start each harness as 1000 |
+| `workcell serve` | 1002:1002, plus group 1000 | `--groups 1000`, with SETUID and SETGID kept as inheritable and ambient, so the engine can start each harness as 1000. It reads the API token file (`--auth-token-file`) |
 | every harness and its srt sandbox | 1000:1000 | started by the engine: `setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all --ambient-caps=-all -- srt ...` (`harness_user` in `config/workcell.yaml`) |
 
 Files, as `start.sh`, `pod.yaml` and `run.sh` set them up:
@@ -334,6 +356,7 @@ Files, as `start.sh`, `pod.yaml` and `run.sh` set them up:
 | `state/bin/` | root, 0755 | copies of `workcell` and `agentgateway`; `serve` runs the gateway from here |
 | `state/serve/workcell.log` | `1002:1002`, 0600 | `serve`'s log, created by the serve uid; it holds agentgateway's output too (lines prefixed `agentgateway: `). The check 4 driver runs as uid 1002 and counts request lines in it |
 | `state/serve` | 1002:1002, 0755 | serve-side evidence of the checks (see Limits) |
+| `state/serve/api-token`, `api-auth.header` | `1002:1002`, 0600 | the API bearer token and the `curl` header line with it (see "The API token") |
 | `db/serve` | 1002:1002, 0700 | the event-log database: the serve uid alone |
 | `sessions/runs` | 1002:1002, 0711 | `sessions_root`: execute-only for others, so the harness uid can reach its own session directory and nothing else |
 | `probe`, `/work` | root, 1777 (sticky, world-writable) | scratch directories of the checks and the working directory of the steps |
@@ -447,7 +470,7 @@ parts as the uid it tests (ADR-0022):
    (127.0.0.1:4000 and `model-proxy.workcell.internal:4000`) must get an HTTP answer through
    srt's proxy that is not a block or a 403, 407, 502 or 503. A missing tool is a FAIL.
 4. A real Claude Code step through the engine. The `hello` workflow is submitted with
-   `POST /v1/runs`. PASS: the run state is `completed`, `/work/hello.txt` exists and is not empty,
+   `POST /v1/runs`, with the API token. PASS: the run state is `completed`, `/work/hello.txt` exists and is not empty,
    and the event log holds `run_started`, `step_started`, `session_started`, `prompt_sent`,
    `permission_decided`, `turn_ended`, `step_completed`, `run_completed` in that order, other
    events allowed in between.
@@ -467,7 +490,8 @@ parts as the uid it tests (ADR-0022):
    `/proc/<serve pid>/environ` (read as uid 1002; FAIL if it is there or cannot be read);
    `serve` refuses to start when the model proxy host does not resolve to 127.0.0.1 (a second
    `serve` as uid 1002 on port 18080 with a copy of `engine.json` whose `proxy_host` is
-   `nonexistent.invalid` must exit 1, start no agentgateway process and not listen); `/stage` is a read-only mount and a write to it
+   `nonexistent.invalid`, and the same API token file, must exit 1, start no agentgateway process
+   and not listen); `/stage` is a read-only mount and a write to it
    fails; no `config.session.key` file exists in the state dir, `/stage`, `/work`, `/tmp` or the
    process's working dir; and the key value is in no file under the state dir. That no such file
    was written is a fact of this run. That agentgateway writes one when `SESSION_KEY` is absent is
@@ -484,11 +508,14 @@ parts as the uid it tests (ADR-0022):
      lists its directory, reads agentgateway's environ; uid 1002 reads its own log (which holds
      agentgateway's output),
      reads and writes the database, lists its directory, writes `state/serve` and creates and
-     removes a file in it. If any is "no", B proves nothing and the item is a failed control.
+     removes a file in it, and reads the API token file and header file. If any is "no", B proves
+     nothing and the item is a failed control.
    - B, uid 1000 outside srt: the token, the gateway config, its directory listing,
      agentgateway's environ, `serve`'s log (which holds agentgateway's output), the database (and its
      directory) are unreadable, and the database and `state/serve` are not writable (a file
-     cannot be created in `state/serve`).
+     cannot be created in `state/serve`). Uids 1000 and 1001 cannot read the API token file or
+     the header file. `GET /v1/runs` on 8080 as uid 1000, outside srt and without a credential,
+     gets 401. The same call with the header as uid 1002 gets 200. (Not yet run live.)
    - C, uid 1000 has all of CapInh, CapPrm, CapEff and CapAmb at zero. The uid switch and the
      group switches are tested separately: `setpriv --reuid`, `--regid --keep-groups` and
      `--groups` to 1001, 1002 and 0 each fail. Root makes each of the nine switches first (a root
@@ -578,10 +605,11 @@ list below.
   can read and write another run's `home` and `tmp`. File ownership separates the harness from
   the gateway and the control plane, not runs from each other. Not a regression (there was one
   uid before). A uid per run is a possible later step.
-- `serve`'s REST API listens on loopback without authentication, so a harness-uid process outside
-  srt can still call it (API auth is on [the roadmap](../../docs/roadmap.md)). Inside srt the
-  port is blocked (check 3). The uid split protects `serve`'s files (database, event log,
-  `state/`), its process (signals, ptrace, memory) and its environment.
+- `serve`'s REST API listens on loopback and requires a bearer token, which the bed creates at
+  each start (see "The API token"). A harness-uid process outside srt can reach the port but
+  cannot read the token. Inside srt the port is blocked (check 3). The uid split protects
+  `serve`'s files (database, event log, `state/`), its process (signals, ptrace, memory) and its
+  environment.
 - A harness can make its own next step fail by replacing an engine-placed directory or file in
   its `home` with one it owns. The engine refuses (`ForeignOwner`) and does not repair it. This
   is an availability effect, limited to that run.

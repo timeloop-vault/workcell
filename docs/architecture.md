@@ -21,9 +21,12 @@ work to the workflow engine. It may be the same process as the engine
 ([ADR-0019](adr/0019-control-plane-rest-api.md)). It is an axum server in the same
 process as the engine. It loads the engine config and the workflows (by `document.name`, from a
 directory), then serves `POST /v1/runs` (start, answers 202), `GET /v1/runs/{run_id}` (status),
-`GET /v1/runs` (list) and `GET /openapi.json`. It listens on `127.0.0.1:8080` by default, has no
-authentication, and refuses a non-loopback address unless `--allow-non-loopback` is given. A2A and
-MCP, cancel, the approval API and authentication are not built. Figure 8 shows one run.
+`GET /v1/runs` (list) and `GET /openapi.json`. Every request needs a bearer token, which `serve`
+reads from a file at start-up
+([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed; Figure 13). It listens on
+`127.0.0.1:8080` by default, speaks plain HTTP, and refuses a non-loopback address unless
+`--allow-non-loopback` is given. A2A and MCP, cancel and the approval API are not built. Figure 8
+shows one run.
 
 Accepted, not built: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted) decides that
 one Workcell, a "cell", runs one task, started and removed by a generic launcher (for example an IDE
@@ -303,9 +306,10 @@ container ([ADR-0001](adr/0001-one-container.md)). The implementation language i
 
 ```mermaid
 flowchart LR
-    EXT["External clients"]
+    EXT["External clients, for example a launcher"]
     UP["Upstreams: model APIs, MCP servers"]
     subgraph POD["Pod: the single container"]
+        APIT["API token file: staged by the deployment"]
         CP["Control plane"]
         ENG["Workflow engine"]
         subgraph SBX["srt sandbox: strict mode (target), weak mode (fallback), AppArmor (ADR-0012)"]
@@ -317,7 +321,7 @@ flowchart LR
             EGR["Controlled egress: HTTPS CONNECT only, holds no secret"]
         end
     end
-    EXT -->|"1. A2A / MCP / REST"| CP
+    EXT -->|"1. A2A / MCP / REST, REST with a bearer token"| CP
     CP -->|"2. start and track work"| ENG
     ENG -->|"3. agent-session step, ACP over stdio"| HARN
     HARN -->|"4. MCP calls, secret refs only"| MCPP
@@ -327,6 +331,7 @@ flowchart LR
     HARN -->|"8. HTTPS via CONNECT, through srt's proxy"| EGR
     EGR -->|"9. allowlisted hosts, port 443"| UP
     CP -.->|"10. starts and supervises, fail fast (ADR-0023)"| AGW
+    CP -.->|"11. reads once at start-up (ADR-0032)"| APIT
 ```
 
 *Figure 1: a request enters the control plane, the engine drives a sandboxed harness, and the
@@ -334,7 +339,7 @@ harness reaches the outside through the two secret-injecting proxies or, for its
 through the allowlisting egress.*
 
 1. External clients call the control plane over A2A, MCP or REST. Only REST is built so far
-   (Figure 8).
+   (Figure 8). Every REST request carries a bearer token (Figure 13).
 2. The control plane hands the work to the workflow engine, which records step state in SQLite.
 3. For an `agent-session` step the engine starts the harness inside the sandbox and drives it over
    ACP on stdio ([ADR-0010](adr/0010-drive-harnesses-over-acp.md)). The sandbox runs in strict mode
@@ -365,6 +370,8 @@ through the allowlisting egress.*
 10. The control plane (`workcell serve`) starts agentgateway before it accepts runs, watches it,
     and shuts down if it dies (dashed: lifecycle, not a call path; Figure 10,
     [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted).
+11. `serve` reads the API token from a file that the deployment stages, once at start-up (dashed:
+    a read, [ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed).
 
 The harness's only routes out are the ACP link to the engine, the two proxies, and HTTPS through
 srt's proxy to the edge egress allowlist. No route carries a secret value.
@@ -967,7 +974,7 @@ flowchart LR
     MODP["Model proxy: one loopback port"]
     PROV["Model provider"]
     CPS -.->|"0. starts and watches, before accepting runs"| MODP
-    CALL -->|"1. POST /v1/runs"| API
+    CALL -->|"1. POST /v1/runs, bearer token"| API
     API -->|"2. start run id"| REG
     REG -->|"3. spawn run"| ENG
     ENG -->|"4. append events"| LOG
@@ -983,9 +990,9 @@ flowchart LR
 *Figure 8: a REST call starts a run through the run registry and the engine, the engine records
 events and drives a sandboxed harness, and a later GET reads the status back from the event log.*
 
-1. The caller sends `POST /v1/runs` with a workflow name, an optional `input` and an optional
-   `run_id`. The server makes a UUID when there is no run id. An unknown workflow is a 404, a bad
-   body or run id a 400.
+1. The caller sends `POST /v1/runs` with its bearer token, a workflow name, an optional `input`
+   and an optional `run_id`. Without the token the answer is 401 (Figure 13). The server makes a
+   UUID when there is no run id. An unknown workflow is a 404, a bad body or run id a 400.
 2. The API checks that the engine can run the workflow (a 422 if not, with nothing recorded), then
    passes the run id, the workflow (loaded by name at start-up) and the input to the registry.
 3. The registry refuses an id that is active or already in the log (409). Otherwise it spawns the
@@ -1001,8 +1008,8 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
    in `engine.json`, `serve` started the model proxy before it accepted this run and stops it
    last ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted; Figure 10).
    Without the block, the proxy must already be running and `serve` does not check it.
-9. The caller sends `GET /v1/runs/{run_id}` (dashed: the read path). `GET /v1/runs` lists every
-   known run the same way.
+9. The caller sends `GET /v1/runs/{run_id}` (dashed: the read path), with the token too.
+   `GET /v1/runs` lists every known run the same way.
 10. The API asks the registry for the status.
 11. The registry reads the run's events and folds them into `running`, `completed`, `failed` or
     `interrupted`. Each step shows as `running`, `completed`, `failed` or `skipped`, and a skipped step
@@ -1013,8 +1020,8 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
     listens, `serve` resumes interrupted runs through the
     same registry.
 
-`GET /openapi.json` serves the OpenAPI document, generated with utoipa. The API has no
-authentication (see the security model).
+`GET /openapi.json` serves the OpenAPI document, generated with utoipa. It needs the token like
+every other request (see the security model).
 
 Renders: "Control plane" and "Workflow engine" in this document, and
 `crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md)).
@@ -1190,8 +1197,8 @@ flowchart LR
 deterministic step in separate sandboxes. Only the engine and the forge-git sandbox reach a forge
 route, and the forge token stays in agentgateway.*
 
-1. The launcher starts the run with its input (`POST /v1/runs` today, A2A send-message as the
-   target) and later sends the human's answers.
+1. The launcher starts the run with its input (`POST /v1/runs` today, with the bearer token of
+   Figure 13; A2A send-message as the target) and later sends the human's answers.
 2. The control plane reports the run state to the launcher: `working`, `input-required` or a
    terminal state. The launcher reads it by stream, push notification or polling.
 3. The control plane hands the run to the engine. There is one top-level run per cell.
@@ -1379,8 +1386,9 @@ authoritative.
   longer the only thing between the harness and the token. srt's `deny_read` is the second layer.
   The harness uid has no capabilities and cannot switch uid. The split also protects `serve`'s
   files (database, event log, state), its process (signals, ptrace, memory) and its environment
-  from a harness outside srt. It does not protect the REST API, which listens on loopback without
-  authentication (see below); inside srt the port is blocked. Residual: `serve` holds SETUID and
+  from a harness outside srt. A port is not protected by uids: a harness-uid or gateway-uid
+  process outside srt can reach the REST API, and is stopped there by the bearer token it cannot
+  read (see below); inside srt the port is blocked. Residual: `serve` holds SETUID and
   SETGID for its whole life, so a compromised `serve` could become the gateway uid. In a plain
   Docker container with no user namespace the start step is real host root with those two
   capabilities until it drops. The pod needs Pod Security `baseline`, not `restricted`, and the
@@ -1402,12 +1410,18 @@ authoritative.
   loopback ports, the container's own addresses and unlisted names stay refused, and the
   AppArmor and seccomp profiles are unchanged (Figure 7).
   Threat modelling and logging are not yet written down.
-- The REST API has no authentication. It listens on `127.0.0.1` by default, and `serve` refuses
-  any other address unless `--allow-non-loopback` is given. Anyone who can reach the port can
-  start runs and read their status, which includes run output. Keep it loopback-only, or put
-  something that authenticates in front of it
-  ([ADR-0019](adr/0019-control-plane-rest-api.md)). Error bodies carry no file paths or
-  configuration.
+- Every request to the REST API needs `Authorization: Bearer <token>`, on loopback too, with no
+  open route ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed; Figure 13).
+  A valid token may start runs and read their status, which includes run output. `serve` reads the
+  token from a file that the deployment keeps readable by the control-plane uid only; on Unix
+  `serve` refuses a file that group or others can access, but it does not check the owner. `serve`
+  adds the file to every harness's srt read deny-list (`filesystem.denyRead`), so a harness inside
+  srt cannot read it, even without `harness_user`. Under sandbox kind `none` nothing is denied.
+  A process of the same uid outside srt can still read the file, so the uid split is what protects
+  the token from a harness that gets out of srt. `serve` listens on `127.0.0.1` by default and
+  refuses any other address unless `--allow-non-loopback` is given. It speaks plain HTTP: any use
+  beyond loopback must put TLS in front, or the token crosses the network in clear text. Failed
+  attempts are not logged or rate-limited. Error bodies carry no file paths or configuration.
 - The sandbox stays the security boundary. The permission policy
   ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted) is a least-privilege and audit
   layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
@@ -1421,6 +1435,47 @@ authoritative.
   them. The git hardening settings answer only some git vectors; the rest depends on `.git/config`
   and `.git/hooks` being unwritable for every step that runs agent-controlled code, including
   `test`. The per-profile allow-lists are not measured yet.
+
+## Figure 13: who can reach the REST API and how a call is authenticated
+
+```mermaid
+flowchart LR
+    LAUNCH["Launcher or other caller: holds the token"]
+    OTHER["Harness-uid or gateway-uid process outside srt: cannot read the token file"]
+    subgraph SBX["srt sandbox"]
+        HARN["Harness: port blocked, token file on the read deny-list"]
+    end
+    TOKF["API token file: control-plane uid only"]
+    subgraph SRV["workcell serve"]
+        CHK["Constant-time compare, before routing"]
+        ROUTE["Routes: the run endpoints and /openapi.json"]
+        DENY["401 unauthorized"]
+    end
+    TOKF -->|"1. read once at start-up"| CHK
+    LAUNCH -->|"2. Authorization: Bearer token"| CHK
+    OTHER -->|"3. no valid token"| CHK
+    HARN -.->|"4. blocked: cannot connect"| SRV
+    CHK -->|"5. match"| ROUTE
+    CHK -->|"6. no match"| DENY
+```
+
+*Figure 13: every request that reaches `serve` is checked against the token from the file before
+it is routed. A sandboxed harness does not reach the port at all, and cannot read the file.*
+
+1. `serve` reads the token once, at start-up, from the file the deployment staged.
+2. A caller sends the token in the `Authorization` header. From another host this needs
+   `--allow-non-loopback`, and TLS in front of `serve`.
+3. A local process outside srt can connect over loopback, but it cannot read the file (with the
+   three uids of Figure 9), so it has no token to send.
+4. A harness inside srt cannot connect: the port is not on its allow-list (Figure 7). It cannot
+   read the token file either: `serve` puts the file on its read deny-list.
+5. A matching token goes on to the routes.
+6. Anything else gets the same 401, for every path and method.
+
+Renders: "Security model in brief" in this document, `crates/workcell/src/api/auth.rs` and, for the
+read deny-list, `crates/workcell/src/serve.rs` (`deny_token_file`)
+([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Non-normative: the text
+is authoritative.
 
 ## Spikes
 
@@ -1491,8 +1546,9 @@ policy (ADR-0013).
   harness can make its own next step fail by replacing an engine-placed entry in its `home` with
   one it owns; the engine refuses it (`ForeignOwner`) and does not repair it. A harness that
   cannot be stopped is reported (`HarnessStuck`) and left running. A harness-uid process outside
-  srt can call the unauthenticated REST API. Inside a one-task cell, "harness uid per run" is
-  moot (ADR-0024, Accepted, not built).
+  srt can reach the REST API port, but needs the bearer token
+  ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Inside a one-task
+  cell, "harness uid per run" is moot (ADR-0024, Accepted, not built).
 - **Who holds the session key.** Answered by
   [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md) (Accepted): `serve` generates a
   fresh key per gateway start and holds it only in the gateway's environment.
@@ -1517,9 +1573,11 @@ policy (ADR-0013).
   ([ADR-0017](adr/0017-harness-environment-contract.md)). Decided and deferred: a start-up time
   limit for ACP `initialize`, and removing the session directories of failed runs that are never
   retried.
-- **Control plane gaps** ([ADR-0019](adr/0019-control-plane-rest-api.md)). Authentication for the
-  REST API; today it is loopback-only by default. Cancel of a run. `serve` now starts
-  agentgateway and checks that the proxy hostname resolves only to `127.0.0.1`
+- **Control plane gaps** ([ADR-0019](adr/0019-control-plane-rest-api.md),
+  [ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)). REST authentication is a bearer
+  token; still open are TLS (the deployment's job, and nothing enforces it), logging and rate
+  limiting of failed attempts, and token reload without a restart. Cancel of a run. `serve` now
+  starts agentgateway and checks that the proxy hostname resolves only to `127.0.0.1`
   ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). A2A and MCP on
   the control plane. A lock that keeps a second `serve` process off the same database file;
   today it is an assumption and not enforced.

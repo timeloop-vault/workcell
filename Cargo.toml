@@ -36,6 +36,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 utoipa = "6"
 uuid = { version = "1", features = ["v4"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
+# Constant-time comparison of the REST API token, so no hand-rolled code does it.
+subtle = { version = "2.6", default-features = false }
 # jq expressions for `${ }` values (crates/workcell-workflow/src/expr.rs). Pure Rust, no unsafe in
 # the jaq crates. `jaq-std` keeps only the base filters: no regex, time, math or format natives.
 jaq-core = "3.1"

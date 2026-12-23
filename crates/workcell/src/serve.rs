@@ -12,10 +12,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use workcell_engine::{
-    EngineConfig, EventLog, LocalEngine, RunRegistry, Workflow, acp::AcpExecutor, parse_workflow,
+    EngineConfig, EventLog, HarnessEnvironment, LocalEngine, RunRegistry, SandboxConfig, Workflow,
+    acp::AcpExecutor, parse_workflow,
 };
 
-use crate::api::{WorkflowMap, router};
+use crate::api::{ApiToken, WorkflowMap, router};
 
 /// The stop signals: Ctrl-C everywhere, and SIGTERM on Unix, which is the normal stop signal in a
 /// container. The handlers are installed when this is created, not when it is first polled, so a
@@ -119,7 +120,7 @@ mod tests;
 
 /// The usage text of `serve`.
 pub const SERVE_USAGE: &str = "usage: workcell serve --config <engine.json> --workflows <dir> \
---db <file> [--listen <addr:port>] [--allow-non-loopback]";
+--db <file> --auth-token-file <path> [--listen <addr:port>] [--allow-non-loopback]";
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 
@@ -135,6 +136,8 @@ pub struct ServeArgs {
     pub workflows: PathBuf,
     /// The event log file.
     pub db: PathBuf,
+    /// The file holding the bearer token the API requires.
+    pub auth_token_file: PathBuf,
     /// The address to listen on.
     pub listen: SocketAddr,
     /// Whether a non-loopback address is allowed.
@@ -153,6 +156,7 @@ pub enum ServeArgError {
 /// Parses the arguments after `serve`. `--flag value` and `--flag=value` are both accepted.
 pub fn parse_serve_args(args: &[String]) -> Result<ServeArgs, ServeArgError> {
     let (mut config, mut workflows, mut db, mut listen) = (None, None, None, None);
+    let mut auth_token_file = None;
     let mut allow_non_loopback = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -169,6 +173,7 @@ pub fn parse_serve_args(args: &[String]) -> Result<ServeArgs, ServeArgError> {
             "--workflows" => &mut workflows,
             "--db" => &mut db,
             "--listen" => &mut listen,
+            "--auth-token-file" => &mut auth_token_file,
             _ => return Err(ServeArgError::Usage),
         };
         let value = match inline {
@@ -181,11 +186,12 @@ pub fn parse_serve_args(args: &[String]) -> Result<ServeArgs, ServeArgError> {
     let listen = listen
         .parse::<SocketAddr>()
         .map_err(|_| ServeArgError::BadListen(listen))?;
-    match (config, workflows, db) {
-        (Some(config), Some(workflows), Some(db)) => Ok(ServeArgs {
+    match (config, workflows, db, auth_token_file) {
+        (Some(config), Some(workflows), Some(db), Some(auth_token_file)) => Ok(ServeArgs {
             config: config.into(),
             workflows: workflows.into(),
             db: db.into(),
+            auth_token_file: auth_token_file.into(),
             listen,
             allow_non_loopback,
         }),
@@ -221,11 +227,20 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCod
 fn check_listen(addr: SocketAddr, allow_non_loopback: bool) -> Result<()> {
     if !allow_non_loopback && !addr.ip().to_canonical().is_loopback() {
         bail!(
-            "refusing to listen on {addr}: the API has no authentication and is for loopback \
-             only; pass --allow-non-loopback to override"
+            "refusing to listen on {addr}: the API would be reachable from the network over plain \
+             HTTP; pass --allow-non-loopback to make that choice explicit"
         );
     }
     Ok(())
+}
+
+/// The warning to print when the API listens beyond loopback, where it is reachable over plain HTTP.
+fn plain_http_warning(addr: SocketAddr) -> Option<String> {
+    (!addr.ip().to_canonical().is_loopback()).then(|| {
+        "warning: the API listens beyond loopback over plain HTTP; TLS must be provided in front \
+         of it"
+            .to_owned()
+    })
 }
 
 /// Reads every `*.yaml` and `*.yml` file directly inside `dir` and keys the workflows by
@@ -269,16 +284,63 @@ pub fn load_workflows(dir: &Path) -> Result<WorkflowMap> {
         .collect())
 }
 
+/// The two forms of the token file's path for the deny-list: absolute, then canonical. A relative
+/// path is resolved against the working directory of `serve`.
+fn token_file_paths(file: &Path) -> Result<(PathBuf, PathBuf)> {
+    let context = || {
+        format!(
+            "--auth-token-file: cannot resolve {} to hide it from the sandbox",
+            file.display()
+        )
+    };
+    let absolute = std::path::absolute(file).with_context(context)?;
+    let canonical = std::fs::canonicalize(file).with_context(context)?;
+    Ok((absolute, canonical))
+}
+
+/// Under srt, adds the API token file to the paths a harness may not read, so that it cannot read
+/// the token even as the same user as `serve`. Both forms of the path are listed when they differ,
+/// because the file may be a symlink and whether srt follows one in a denied path is not verified.
+/// Without a sandbox there is nothing to add to. A path that is not UTF-8 cannot be listed and is
+/// an error, never skipped.
+fn deny_token_file(
+    environment: &mut HarnessEnvironment,
+    absolute: &Path,
+    canonical: &Path,
+) -> Result<()> {
+    let SandboxConfig::Srt { deny_read, .. } = &mut environment.sandbox else {
+        return Ok(());
+    };
+    for path in [absolute, canonical] {
+        let Some(entry) = path.to_str() else {
+            bail!(
+                "--auth-token-file: {} is not valid UTF-8, so it cannot be hidden from the sandbox",
+                path.display()
+            );
+        };
+        if !deny_read.iter().any(|listed| listed == entry) {
+            deny_read.push(entry.to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// Wires the control plane and serves until Ctrl-C or SIGTERM.
 // One linear start-up sequence; splitting it would scatter the ordering its comments explain.
 #[allow(clippy::too_many_lines)]
 fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     check_listen(args.listen, args.allow_non_loopback)?;
+    let token = Arc::new(ApiToken::from_file(&args.auth_token_file)?);
     let text = std::fs::read_to_string(&args.config)
         .with_context(|| format!("cannot read engine config {}", args.config.display()))?;
     let config = EngineConfig::from_json(&text)
         .and_then(|config| config.validate_for_host().map(|()| config))
         .with_context(|| format!("engine config {} is not usable", args.config.display()))?;
+    let mut environment = config.environment();
+    if matches!(environment.sandbox, SandboxConfig::Srt { .. }) {
+        let (absolute, canonical) = token_file_paths(&args.auth_token_file)?;
+        deny_token_file(&mut environment, &absolute, &canonical)?;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -302,7 +364,7 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
     let workflows = Arc::new(load_workflows(&args.workflows)?);
     let log = EventLog::open(&args.db)
         .with_context(|| format!("cannot open event log {}", args.db.display()))?;
-    let executor = AcpExecutor::from_agents(config.agent_table(), config.environment());
+    let executor = AcpExecutor::from_agents(config.agent_table(), environment);
     let engine = Arc::new(LocalEngine::new(log.clone(), executor));
     let registry = RunRegistry::new(engine, log);
 
@@ -372,6 +434,9 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
                 failure.run_id, failure.message
             );
         }
+        if let Some(warning) = plain_http_warning(args.listen) {
+            let _ = writeln!(err, "{warning}");
+        }
         let listener = tokio::net::TcpListener::bind(args.listen)
             .await
             .with_context(|| format!("cannot listen on {}", args.listen))?;
@@ -381,7 +446,7 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
         writeln!(out, "listening on http://{addr}")
             .and_then(|()| out.flush())
             .context("cannot write the listening line")?;
-        axum::serve(listener, router(registry, workflows))
+        axum::serve(listener, router(registry, workflows, token))
             .with_graceful_shutdown(stop)
             .await
             .context("the server failed")

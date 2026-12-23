@@ -49,7 +49,10 @@ the design is in [`architecture.md`](architecture.md).
   - Control plane REST API, `workcell serve`: start, status and list of runs by workflow name,
     with the engine config loader wired in, a run registry with a guard against concurrent runs
     of one run id, auto-resume of interrupted runs, and an event log in WAL mode. Loopback by
-    default, no authentication ([ADR-0019](adr/0019-control-plane-rest-api.md)).
+    default ([ADR-0019](adr/0019-control-plane-rest-api.md)).
+  - REST authentication: a bearer token read from a file, required on every request
+    ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Covered by tests;
+    not yet run live.
 - First live end-to-end run, 2026-12-20, with `scripts/live-e2e/`
   ([README](../scripts/live-e2e/README.md)). One strict ADR-0012 pod in a local colima VM, a real
   subscription token, real Claude Code under srt, agentgateway and `workcell serve` in the pod.
@@ -106,7 +109,10 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
 ## Next
 
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
-  - Authentication for the REST API, before it may listen beyond loopback.
+  - REST authentication follow-ups
+    ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher
+    on another host, logging of failed attempts, token reload without a restart, and the live run
+    of the updated bed.
   - Mark caught failures in the run status
     ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
   - Built, verified live in pod mode, both harness modes: `serve` starts and supervises
@@ -135,8 +141,8 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     rule. It is covered only by the rule's decision table, not seen in any live run.
     Residual: `serve` keeps SETUID and SETGID for its whole life. Open: whether `serve` removes
     the session directory of a run killed by stopping it (see the clean-up item below).
-    The split does not protect the REST API from a harness-uid process outside srt, because the
-    API has no authentication (see the first item of this list).
+    A harness-uid process outside srt can still reach the REST API port; the bearer token
+    stops it (ADR-0032, Proposed).
   - A harness uid per run, so one run's harness cannot touch another run's `home` and `tmp`
     (ADR-0022). Not decided. Moot inside a one-task cell (ADR-0024).
   - Repair or remove harness-owned entries that block a later step (the engine now refuses them
@@ -209,8 +215,8 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     through a git route that injects the credential.
   - **A2A server on the control plane** (N7). `Waiting` maps to `input-required`, and the human's
     answer is a message with the same task id. Builds on "Approval API and the `Waiting`
-    outcome" above. REST authentication is required before a launcher on another host can reach
-    the cell.
+    outcome" above. TLS in front of the REST API is required before a launcher on another host
+    can reach the cell (ADR-0032).
   - **Event stream on the control plane** (N8). For launchers that do not speak A2A.
   - **One run per cell** (N9). Decide whether the engine enforces it, and what a cell does at the
     end of its life.

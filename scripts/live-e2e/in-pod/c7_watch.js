@@ -129,16 +129,42 @@ function listFds(pid) {
   return fds.length ? fds : null;
 }
 
+// An answer of the API (or a missing token) that fails the items, as opposed to "not observed".
+class ApiError extends Error {}
+// The API token file is 0600 and owned by the serve uid, so root cannot read it: `cat` it as that
+// uid. The token reaches this process through a pipe only and is never printed. The environment
+// holds the path only.
+let token = '';
+function auth() {
+  if (!token) {
+    const file = process.env.WCE2E_API_TOKEN_FILE;
+    const r = file ? sh(asUid(SERVE, ['cat', file])) : null;
+    if (!r || r.code !== 0 || !r.out) throw new ApiError(`cannot read the API token file as uid ${SERVE} (WCE2E_API_TOKEN_FILE)`);
+    token = r.out;
+  }
+  return { authorization: `Bearer ${token}` };
+}
 async function post() {
   const r = await fetch(`${API}/v1/runs`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...auth() },
     body: JSON.stringify({ workflow, run_id: runId }),
   });
   console.log(`POST /v1/runs (${workflow}, ${runId}): HTTP ${r.status}`);
-  return r.status === 202;
+  if (r.status === 202) return;
+  // Only the error `code` field of the body is read; the body itself is never printed.
+  let code = '';
+  try { code = (await r.json()).error.code; } catch { /* no JSON error body */ }
+  throw new ApiError(`POST /v1/runs: HTTP ${r.status}, not 202${code ? ` (${code})` : ''}`);
 }
 async function runState() {
-  try { return (await (await fetch(`${API}/v1/runs/${runId}`)).json()).state; } catch { return 'unreachable'; }
+  const headers = auth();
+  let status;
+  try {
+    const r = await fetch(`${API}/v1/runs/${runId}`, { headers });
+    status = r.status;
+    if (status === 200) return (await r.json()).state;
+  } catch { return 'unreachable'; }
+  throw new ApiError(`GET /v1/runs/${runId}: HTTP ${status}, not 200`);
 }
 function cat(f) { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return ''; } }
 function sh(args, opts = {}) {
@@ -149,7 +175,7 @@ function sh(args, opts = {}) {
 // ---- E and F ----
 async function watch() {
   const servePid = Number(cat(`${STATE}/workcell.pid`));
-  if (!(await post())) { console.log('E_RESULT NOT_OBSERVED the control plane did not accept the run'); return; }
+  await post();
   const t0 = Date.now();
   const tree = new Map(); // pid -> first observation
   const odd = new Map(); // 1001 and 1002 processes that should not exist
@@ -329,7 +355,7 @@ async function watch() {
 // ---- G ----
 async function forcedStop() {
   const baseline = new Set(scan().filter((p) => p.uid[0] === HARNESS).map((p) => p.pid));
-  if (!(await post())) { console.log('G_RESULT NOT_RUN the control plane did not accept the run'); return; }
+  await post();
   const t0 = Date.now();
   let list = [];
   while (Date.now() - t0 < 90000) {
@@ -397,5 +423,6 @@ async function forcedStop() {
   else console.log('usage: c7_watch.js watch|forced-stop <workflow>');
 })().catch((e) => {
   console.log(`error: ${e.name}: ${e.message}`);
-  console.log(`${mode === 'watch' ? 'E_RESULT NOT_OBSERVED' : 'G_RESULT NOT_RUN'} the watcher itself failed`);
+  if (e instanceof ApiError) console.log(`${mode === 'watch' ? 'E' : 'G'}_RESULT FAIL ${e.message}`);
+  else console.log(`${mode === 'watch' ? 'E_RESULT NOT_OBSERVED' : 'G_RESULT NOT_RUN'} the watcher itself failed`);
 });

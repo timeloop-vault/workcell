@@ -22,6 +22,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 const WORKFLOW_NAME: &str = "demo";
 
+const TOKEN: &str = "test-token-not-a-real-secret-0123456789abcdef";
+
 /// A unique directory under the system temp dir, removed on drop.
 struct TempDir(PathBuf);
 
@@ -53,14 +55,19 @@ impl Drop for TempDir {
 /// The fake ACP agent is a binary of `workcell-engine`, so Cargo does not hand its path to this
 /// crate's tests. `cargo build --workspace` and `cargo test --workspace` put it next to `workcell`.
 fn fake_agent() -> PathBuf {
+    engine_fake("fake-acp-agent")
+}
+
+/// One of the `workcell-engine` stand-in binaries, found the same way.
+fn engine_fake(name: &str) -> PathBuf {
     let exe = Path::new(env!("CARGO_BIN_EXE_workcell"));
     let path = exe
         .parent()
         .expect("the workcell binary has a directory")
-        .join(format!("fake-acp-agent{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     assert!(
         path.is_file(),
-        "the fake ACP agent is missing at {}: run `cargo build --workspace` (or `cargo test \
+        "the fake {name} is missing at {}: run `cargo build --workspace` (or `cargo test \
          --workspace`) so that it is built",
         path.display()
     );
@@ -103,6 +110,14 @@ impl World {
             }
         });
         std::fs::write(dir.path("engine.json"), config.to_string()).unwrap();
+        std::fs::write(dir.path("token"), format!("{TOKEN}\n")).unwrap();
+        // serve refuses a token file that group or others can access.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path("token"), std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
         std::fs::write(dir.path("workflows").join("demo.yaml"), workflow_text(&dir)).unwrap();
         Self { dir }
     }
@@ -119,6 +134,10 @@ impl World {
         self.dir.path("log.sqlite3")
     }
 
+    fn token_file(&self) -> PathBuf {
+        self.dir.path("token")
+    }
+
     /// Start `serve` on `127.0.0.1:0` with this world's files.
     fn serve(&self) -> Server {
         Server::start(&[
@@ -128,6 +147,8 @@ impl World {
             &self.workflows().to_string_lossy(),
             "--db",
             &self.db().to_string_lossy(),
+            "--auth-token-file",
+            &self.token_file().to_string_lossy(),
             "--listen",
             "127.0.0.1:0",
         ])
@@ -185,7 +206,10 @@ struct Server {
     child: Child,
     port: u16,
     addr: SocketAddr,
+    stdout: Arc<Lines>,
     stderr: Arc<Lines>,
+    /// The threads reading the two pipes; they end when the child is gone.
+    readers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Server {
@@ -203,18 +227,20 @@ impl Server {
         let stderr_pipe = child.stderr.take().expect("piped stderr");
         let stderr = Arc::new(Lines::default());
         let sink = Arc::clone(&stderr);
-        std::thread::spawn(move || {
+        let stderr_reader = std::thread::spawn(move || {
             for line in BufReader::new(stderr_pipe).lines().map_while(Result::ok) {
                 sink.lines.lock().unwrap().push(line);
                 sink.changed.notify_all();
             }
         });
         let (sender, lines) = mpsc::channel();
-        std::thread::spawn(move || {
+        let captured = Arc::new(Lines::default());
+        let sink = Arc::clone(&captured);
+        let stdout_reader = std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if sender.send(line).is_err() {
-                    break;
-                }
+                sink.lines.lock().unwrap().push(line.clone());
+                // Only the first line is waited for; later ones have no receiver.
+                let _ = sender.send(line);
             }
         });
         // The guard exists from here on, so a panic below still kills the child.
@@ -222,7 +248,9 @@ impl Server {
             child,
             port: 0,
             addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            stdout: captured,
             stderr,
+            readers: vec![stderr_reader, stdout_reader],
         };
         let line = match lines.recv_timeout(PATIENCE) {
             Ok(line) => line,
@@ -275,6 +303,19 @@ impl Server {
         self.kill();
     }
 
+    /// Stop the child and return everything it wrote to stdout and stderr. Only for a server
+    /// without a gateway, which could keep the pipes open.
+    fn stop_and_capture(mut self) -> (String, String) {
+        self.kill();
+        for reader in std::mem::take(&mut self.readers) {
+            reader.join().expect("the reader thread ends");
+        }
+        (
+            self.stdout.snapshot().join("\n"),
+            self.stderr.snapshot().join("\n"),
+        )
+    }
+
     fn kill(&mut self) {
         // Ask serve to stop first (unix): it stops its gateway before it exits, so no fake
         // outlives the test holding its readiness port. SIGKILL alone orphaned the fake for up to
@@ -293,12 +334,29 @@ impl Server {
         let _ = self.child.wait();
     }
 
+    /// A request with the right token.
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> Reply {
+        self.request_with(method, path, &[&format!("Bearer {TOKEN}")], body)
+    }
+
+    /// A request with exactly these `Authorization` header values, sent as written.
+    fn request_with(
+        &self,
+        method: &str,
+        path: &str,
+        authorization: &[&str],
+        body: Option<&str>,
+    ) -> Reply {
+        let authorization: String = authorization
+            .iter()
+            .map(|value| ["Authorization: ", value, "\r\n"].concat())
+            .collect();
         let mut stream = TcpStream::connect(self.addr).expect("connect to the server");
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
         let body = body.unwrap_or_default();
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+             {authorization}\
              Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             self.addr,
             body.len()
@@ -630,6 +688,8 @@ fn a_missing_config_file_fails_at_start_up() {
         .arg(world.workflows())
         .arg("--db")
         .arg(world.db())
+        .arg("--auth-token-file")
+        .arg(world.token_file())
         .args(["--listen", "127.0.0.1:0"])
         .stdin(Stdio::null())
         .output()
@@ -652,6 +712,8 @@ fn an_unusable_workflows_directory_fails_at_start_up() {
             .arg(workflows)
             .arg("--db")
             .arg(world.db())
+            .arg("--auth-token-file")
+            .arg(world.token_file())
             .args(["--listen", "127.0.0.1:0"])
             .stdin(Stdio::null())
             .output()
@@ -680,6 +742,8 @@ fn a_non_loopback_address_without_the_override_exits_before_listening() {
         .arg(dir.path("no-such-dir"))
         .arg("--db")
         .arg(dir.path("log.sqlite3"))
+        .arg("--auth-token-file")
+        .arg(dir.path("no-such-token"))
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -794,6 +858,8 @@ fn run_serve(world: &World) -> std::process::Output {
         .arg(world.workflows())
         .arg("--db")
         .arg(world.db())
+        .arg("--auth-token-file")
+        .arg(world.token_file())
         .args(["--listen", "127.0.0.1:0"])
         .stdin(Stdio::null())
         .output()
@@ -961,6 +1027,8 @@ fn a_terminated_serve_that_is_still_waiting_for_the_gateway_stops_it_and_exits_c
         .arg(world.workflows())
         .arg("--db")
         .arg(world.db())
+        .arg("--auth-token-file")
+        .arg(world.token_file())
         .args(["--listen", "127.0.0.1:0"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1036,6 +1104,8 @@ fn a_proxy_host_that_does_not_resolve_to_loopback_refuses_to_start() {
         .arg(world.workflows())
         .arg("--db")
         .arg(world.db())
+        .arg("--auth-token-file")
+        .arg(world.token_file())
         .args(["--listen", "127.0.0.1:0"])
         .stdin(Stdio::null())
         .output()
@@ -1054,4 +1124,283 @@ fn a_bad_command_line_exits_with_usage() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage: workcell serve"));
+}
+
+// Authentication --------------------------------------------------------------------------------
+
+/// Run `serve` on a token file it must refuse, and check that it says so without the content.
+fn assert_token_file_refused(world: &World, case: &str) {
+    let output = run_serve(world);
+    assert_eq!(output.status.code(), Some(1), "{case}");
+    assert!(output.stdout.is_empty(), "{case}: nothing is listening");
+    // The token is loaded before the event log is opened and interrupted runs are resumed.
+    assert!(!world.db().exists(), "{case}: the database was opened");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let path = world.token_file().display().to_string();
+    assert!(stderr.contains("auth token file"), "{case}: {stderr}");
+    assert!(stderr.contains(&path), "{case}: {stderr}");
+    assert!(!stderr.contains("not-a-real"), "{case}: {stderr}");
+}
+
+#[test]
+fn a_bad_token_file_stops_serve_before_it_listens() {
+    let world = World::new("badtoken", &hello());
+    // Overwriting keeps the owner-only mode the world gave the file.
+    for (case, content) in [
+        ("empty", String::new()),
+        ("short", TOKEN[..31].to_owned()),
+        ("long", TOKEN.repeat(12)),
+        ("space", format!("{TOKEN} {TOKEN}\n")),
+        ("two lines", format!("{TOKEN}\n{TOKEN}\n")),
+    ] {
+        std::fs::write(world.token_file(), content).unwrap();
+        assert_token_file_refused(&world, case);
+    }
+    std::fs::remove_file(world.token_file()).unwrap();
+    assert_token_file_refused(&world, "missing");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_token_file_that_others_can_read_stops_serve_before_it_listens() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new("opentoken", &hello());
+    std::fs::set_permissions(world.token_file(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_token_file_refused(&world, "mode 0644");
+}
+
+#[test]
+fn over_http_only_the_surrounding_whitespace_of_the_header_is_ignored() {
+    let world = World::new("ows", &hello());
+    let server = world.serve();
+    // HTTP does not count whitespace around a field value as part of it (RFC 9110, 5.5): the
+    // server trims it before the check, unlike the in-process router tests.
+    for value in [format!("Bearer {TOKEN} "), format!("  Bearer {TOKEN}\t")] {
+        let reply = server.request_with("GET", "/v1/runs", &[&value], None);
+        assert_eq!(reply.status, 200, "{value:?}");
+    }
+    let good = format!("Bearer {TOKEN}");
+    for values in [
+        &["Bearer "][..],
+        &[&format!("Bearer  {TOKEN}")],
+        &[&good, "Bearer wrong"],
+        &["Bearer wrong", &good],
+    ] {
+        let reply = server.request_with("GET", "/v1/runs", values, None);
+        assert_eq!(reply.status, 401, "{values:?}");
+    }
+}
+
+#[test]
+fn neither_the_token_nor_a_wrong_candidate_shows_in_the_output_or_in_a_refusal() {
+    const WRONG: &str = "wrong-candidate-not-a-real-secret-fedcba9876543210";
+    let world = World::new("noleak", &hello());
+    let server = world.serve();
+    let mut replies = Vec::new();
+
+    let started = server.post_run(&json!({"workflow": WORKFLOW_NAME, "run_id": "r"}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    server.wait_state("r", &["completed", "failed"]);
+    replies.push(started);
+    for path in ["/v1/runs", "/v1/runs/r", "/openapi.json"] {
+        replies.push(server.get(path));
+    }
+
+    let body = json!({"workflow": WORKFLOW_NAME}).to_string();
+    let good = format!("Bearer {TOKEN}");
+    let wrong = format!("Bearer {WRONG}");
+    let basic = format!("Basic {WRONG}");
+    let longer = format!("Bearer {TOKEN}x");
+    for authorization in [
+        &[][..],
+        &[wrong.as_str()],
+        &[basic.as_str()],
+        &[WRONG],
+        &[good.as_str(), wrong.as_str()],
+        &[longer.as_str()],
+    ] {
+        for (method, path) in [
+            ("POST", "/v1/runs"),
+            ("GET", "/v1/runs/r"),
+            ("GET", "/openapi.json"),
+            ("GET", "/nope"),
+            ("DELETE", "/v1/runs"),
+        ] {
+            let reply = server.request_with(method, path, authorization, Some(&body));
+            assert_eq!(reply.status, 401, "{method} {path} {authorization:?}");
+            assert_eq!(reply.header("www-authenticate"), Some("Bearer"));
+            assert_eq!(reply.header("allow"), None, "{method} {path}");
+            assert_eq!(
+                reply.body,
+                r#"{"error":{"code":"unauthorized","message":"missing or invalid credentials"}}"#
+            );
+            replies.push(reply);
+        }
+    }
+
+    // Validation errors.
+    for bad in ["{", r#"{"workflow":"nope"}"#] {
+        let reply = server.request("POST", "/v1/runs", Some(bad));
+        assert!(matches!(reply.status, 400 | 404), "{}", reply.body);
+        replies.push(reply);
+    }
+    // An internal error: a run_started event without its workflow cannot be read.
+    EventLog::open(world.db())
+        .unwrap()
+        .append(&NewEvent {
+            run_id: "corrupt".to_owned(),
+            step_path: None,
+            attempt: None,
+            kind: EventKind::RunStarted,
+            payload: json!({}),
+        })
+        .unwrap();
+    let reply = server.get("/v1/runs/corrupt");
+    assert_eq!(reply.status, 500, "{}", reply.body);
+    replies.push(reply);
+    assert!(
+        server.stderr.wait_for("internal error"),
+        "stderr: {:?}",
+        server.stderr_lines()
+    );
+
+    for reply in &replies {
+        let response = format!("{:?}\n{}", reply.headers, reply.body);
+        assert!(!response.contains(TOKEN), "{response}");
+        assert!(!response.contains(WRONG), "{response}");
+    }
+    let (stdout, stderr) = server.stop_and_capture();
+    assert!(stdout.starts_with("listening on http://"), "{stdout}");
+    assert!(stderr.contains("internal error"), "{stderr}");
+    // A loopback address gets no plain-HTTP warning.
+    assert!(!stderr.contains("warning"), "{stderr}");
+    for output in [&stdout, &stderr] {
+        assert!(!output.contains(TOKEN), "{output}");
+        assert!(!output.contains(WRONG), "{output}");
+    }
+}
+
+#[test]
+fn the_token_reaches_neither_the_harness_nor_the_gateway() {
+    let world = World::new("tokenharness", &hello());
+    // Put the stand-in `srt` in front of the agent: it records the arguments and the names and
+    // values of the environment the harness is launched with, outside the session directory.
+    let recorder = world.dir.path("recorder");
+    std::fs::create_dir_all(&recorder).unwrap();
+    std::fs::write(recorder.join("settings.json"), "{}").unwrap();
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
+    let coder = &mut config["agents"]["coder"];
+    let mut args = vec![
+        json!("--settings"),
+        json!(recorder.join("settings.json").to_string_lossy()),
+        json!("--"),
+        coder["command"].clone(),
+    ];
+    args.extend(coder["args"].as_array().unwrap().clone());
+    coder["args"] = json!(args);
+    coder["command"] = json!(engine_fake("fake-srt").to_string_lossy());
+    std::fs::write(world.config(), config.to_string()).unwrap();
+    let gateway = add_gateway(&world, "127.0.0.1");
+
+    let server = world.serve();
+    let started = server.post_run(&json!({"workflow": WORKFLOW_NAME, "run_id": "r"}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let done = server.wait_state("r", &["completed", "failed"]);
+    assert_eq!(done["state"], "completed", "{done}");
+
+    let record = std::fs::read_to_string(recorder.join("fake-srt-record.json")).unwrap();
+    let parsed: Value = serde_json::from_str(&record).unwrap();
+    assert!(
+        !parsed["env"].as_object().unwrap().is_empty(),
+        "the harness environment was recorded"
+    );
+    assert!(!record.contains(TOKEN), "the token reached the harness");
+    let seen = gateway.seen();
+    for field in ["env_names", "env_values", "argv"] {
+        let dumped = seen[field].as_array().unwrap();
+        assert!(!dumped.is_empty(), "the gateway recorded its {field}");
+        assert!(
+            !seen[field].to_string().contains(TOKEN),
+            "the token reached the gateway in {field}"
+        );
+    }
+    assert!(
+        !seen.to_string().contains(TOKEN),
+        "the token reached the gateway"
+    );
+}
+
+#[test]
+fn under_srt_the_token_file_is_denied_to_the_harness() {
+    const CONFIGURED: &str = "/run/secrets/example";
+    let world = World::new("tokendeny", &hello());
+    // On Unix the token file is a symlink, as a mounted secret is, so both forms are listed.
+    #[cfg(unix)]
+    {
+        std::fs::rename(world.token_file(), world.dir.path("token-target")).unwrap();
+        std::os::unix::fs::symlink(world.dir.path("token-target"), world.token_file()).unwrap();
+    }
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
+    config["sandbox"] = json!({
+        "kind": "srt",
+        "command": engine_fake("fake-srt").to_string_lossy(),
+        "weaker_nested": false,
+        "allowed_domains": [],
+        "deny_read": [CONFIGURED]
+    });
+    std::fs::write(world.config(), config.to_string()).unwrap();
+    // The session directory, with the record in it, is removed when the run ends, so a wait after
+    // the agent step keeps the run going while the record is read.
+    let workflow = workflow_text(&world.dir) + "  - hold:\n      wait: PT600S\n";
+    std::fs::write(world.workflows().join("demo.yaml"), workflow).unwrap();
+
+    let server = world.serve();
+    let started = server.post_run(&json!({"workflow": WORKFLOW_NAME, "run_id": "r"}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let run = server.get("/v1/runs/r").json();
+        if run["steps"][0]["state"] == "completed" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline && run["state"] != "failed",
+            "the agent step did not complete: {run}; stderr {:?}",
+            server.stderr_lines()
+        );
+        // The API has no event to wait on; poll.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let absolute = std::path::absolute(world.token_file()).unwrap();
+    let canonical = std::fs::canonicalize(world.token_file()).unwrap();
+    let mut expected = vec![CONFIGURED.to_owned(), absolute.to_str().unwrap().to_owned()];
+    if canonical != absolute {
+        expected.push(canonical.to_str().unwrap().to_owned());
+    }
+    // What the stand-in `srt` was launched with, read back from its record.
+    let record = find_file(&world.dir.path("sessions"), "fake-srt-record.json")
+        .expect("the harness was launched through srt");
+    let record: Value = serde_json::from_str(&std::fs::read_to_string(record).unwrap()).unwrap();
+    assert_eq!(
+        record["settings"]["filesystem"]["denyRead"],
+        json!(expected)
+    );
+}
+
+/// The first file called `name` anywhere under `dir`.
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .find_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                find_file(&path, name)
+            } else {
+                (entry.file_name() == name).then_some(path)
+            }
+        })
 }

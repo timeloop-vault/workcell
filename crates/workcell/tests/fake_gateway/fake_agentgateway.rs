@@ -14,8 +14,9 @@
 //!
 //! `readiness` is where it serves `GET /healthz/ready` (503 until `ready_after_ms` has passed,
 //! then 200). `exit_after_ms`, when set, makes it exit with status 3 after that long, to simulate
-//! a crash. `env_dump`, when set, is written first: the names of its environment variables, the
-//! `SESSION_KEY` value (a test value only) and its length. `max_lifetime_ms` (default two
+//! a crash. `env_dump`, when set, is written first: the names and values of its environment
+//! variables and its arguments (test values only), the `SESSION_KEY` value and its length.
+//! `max_lifetime_ms` (default two
 //! minutes) stops a stray fake from outliving a killed test.
 
 use std::io::{Read, Write};
@@ -39,9 +40,16 @@ fn main() {
     let millis = |key: &str| behaviour[key].as_u64().map(Duration::from_millis);
 
     if let Some(dump) = behaviour["env_dump"].as_str() {
-        let names: Vec<String> = std::env::vars().map(|(name, _)| name).collect();
+        let (names, values): (Vec<String>, Vec<String>) = std::env::vars().unzip();
+        let command_line: Vec<String> = std::env::args().collect();
         let key = std::env::var("SESSION_KEY").unwrap_or_default();
-        let body = json!({"env_names": names, "session_key": key, "session_key_len": key.len()});
+        let body = json!({
+            "env_names": names,
+            "env_values": values,
+            "argv": command_line,
+            "session_key": key,
+            "session_key_len": key.len(),
+        });
         std::fs::write(dump, body.to_string()).expect("write the env dump");
     }
 

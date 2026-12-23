@@ -444,7 +444,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | post-intent-comment | Nothing. An earlier step's text can be read from `$context`, but there is no HTTP step to send it. | An HTTP step. | HTTP step (N2); run input and step results (N4, done) |
 | watch | `wait`, `for` with `while`, `try`, `switch`, `if`, `set` and `then: exit/end` run. A loop that hits its cap fails the run. | A top-level `timeout`, a wait that survives a restart of serve (a wait restarts in full today), a pause for a human at the cap. | control flow (N3, done), durable waits (N11) |
 | mark-ready | Nothing. The run result can be set with the workflow `output.as`, but there is no HTTP step. | An HTTP step. | HTTP step (N2); run input and step results (N4, done) |
-| run as a whole | Many concurrent runs per serve. No cancel, no event stream, no auth, loopback only. | Cell end-of-life, a stream for launchers, a cancel path, authentication beyond loopback. | event stream (N8), one run per cell (N9), cancel API and `session/cancel`, REST auth |
+| run as a whole | Many concurrent runs per serve. No cancel, no event stream. One bearer token (ADR-0032, Proposed), plain HTTP, loopback by default. | Cell end-of-life, a stream for launchers, a cancel path, TLS beyond loopback. | event stream (N8), one run per cell (N9), cancel API and `session/cancel`, TLS in front |
 
 ### New roadmap items
 
@@ -471,7 +471,8 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 - Cancel API and `session/cancel`.
 - A time limit for ACP `initialize`.
 - Clean-up of failed sessions' directories.
-- Authentication for the REST API, before it may listen beyond loopback.
+- TLS in front of the REST API, before a launcher on another host can use it. The bearer token
+  exists ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed).
 - Restrict the pod's egress (edge-egress), for the workspace and agent profiles.
 
 ### Suggested order

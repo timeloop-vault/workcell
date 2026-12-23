@@ -56,9 +56,11 @@ function opencodeVersion() {
   const before = OPENCODE ? chatLines() : 0;
   try { fs.rmSync(OUT, { force: true }); } catch { /* none */ }
   console.log(`RUNID ${runId}`);
+  // The environment holds the path of the API token file only; the token is never printed.
+  const auth = { authorization: `Bearer ${fs.readFileSync(process.env.WCE2E_API_TOKEN_FILE, 'utf8').trim()}` };
   const post = await fetch(`${API}/v1/runs`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...auth },
     body: JSON.stringify({ workflow: 'hello', run_id: runId }),
   });
   console.log(`POST /v1/runs: HTTP ${post.status}`);
@@ -83,7 +85,12 @@ function opencodeVersion() {
         captured = true;
       } catch { /* not written yet, or already gone */ }
     }
-    const r = await fetch(`${API}/v1/runs/${runId}`);
+    const r = await fetch(`${API}/v1/runs/${runId}`, { headers: auth });
+    if (r.status !== 200) {
+      console.log(`GET /v1/runs/${runId}: HTTP ${r.status}`);
+      console.log(`RESULT FAIL reading the run state gave HTTP ${r.status}, not 200`);
+      return;
+    }
     view = await r.json();
     state = view.state;
     if (state !== 'running') break;

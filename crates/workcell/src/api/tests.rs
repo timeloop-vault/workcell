@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
@@ -16,7 +16,17 @@ use workcell_engine::{
     StepExecutor, StepOutput, StepRequest, Workflow, parse_workflow,
 };
 
-use super::{WorkflowMap, is_valid_run_id, openapi, router};
+use super::{ApiToken, WorkflowMap, is_valid_run_id, openapi, router};
+
+const TOKEN: &str = "test-token-not-a-real-secret-0123456789abcdef";
+
+fn token() -> Arc<ApiToken> {
+    Arc::new(ApiToken::for_test(TOKEN))
+}
+
+fn bearer() -> String {
+    format!("Bearer {TOKEN}")
+}
 
 /// A step executor the test controls. A step named `block` waits for the test to release it, a
 /// step named `fail` fails, a step named `flaky` fails the first time it runs, any other step outputs `out:<name>`. Every run input is recorded.
@@ -168,24 +178,41 @@ impl Rig {
             .unwrap(),
         );
         Self {
-            router: router(registry.clone(), Arc::new(workflows)),
+            router: router(registry.clone(), Arc::new(workflows), token()),
             registry,
             stub,
             log,
         }
     }
 
+    /// A request with the right token.
     async fn call(&self, method: &str, uri: &str, body: Option<&str>) -> Reply {
-        let request = Request::builder()
+        let authorization = HeaderValue::from_str(&bearer()).unwrap();
+        self.send(method, uri, &[authorization], body).await
+    }
+
+    /// A request with exactly these `Authorization` headers.
+    async fn send(
+        &self,
+        method: &str,
+        uri: &str,
+        authorization: &[HeaderValue],
+        body: Option<&str>,
+    ) -> Reply {
+        let mut request = Request::builder()
             .method(method)
             .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_TYPE, "application/json");
+        for value in authorization {
+            request = request.header(header::AUTHORIZATION, value);
+        }
+        let request = request
             .body(Body::from(body.unwrap_or_default().to_owned()))
             .unwrap();
         let response = self.router.clone().oneshot(request).await.unwrap();
         let status = response.status();
-        let location = response
-            .headers()
+        let headers = response.headers().clone();
+        let location = headers
             .get(header::LOCATION)
             .map(|v| v.to_str().unwrap().to_owned());
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -193,6 +220,7 @@ impl Rig {
             .unwrap();
         Reply {
             status,
+            headers,
             location,
             text: String::from_utf8(bytes.to_vec()).unwrap(),
         }
@@ -225,6 +253,7 @@ impl Rig {
 
 struct Reply {
     status: StatusCode,
+    headers: HeaderMap,
     location: Option<String>,
     text: String,
 }
@@ -324,10 +353,11 @@ async fn the_run_input_flows_through_prompts_export_and_output() {
     .unwrap();
     let mut workflows = WorkflowMap::new();
     workflows.insert("flow".to_owned(), flow);
-    let router = router(rig.registry.clone(), Arc::new(workflows));
+    let router = router(rig.registry.clone(), Arc::new(workflows), token());
     let request = Request::builder()
         .method("POST")
         .uri("/v1/runs")
+        .header(header::AUTHORIZATION, bearer())
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
             json!({"workflow": "flow", "run_id": "df", "input": {"ask": "add a health endpoint"}})
@@ -673,6 +703,134 @@ async fn a_wrong_method_is_405_in_the_error_shape() {
     }
 }
 
+#[tokio::test]
+async fn the_fallbacks_need_the_token_too() {
+    let rig = Rig::new();
+    for (method, uri) in [("GET", "/nope"), ("DELETE", "/v1/runs")] {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        let response = rig.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {uri}"
+        );
+        assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+        assert!(!response.headers().contains_key(header::ALLOW), "{uri}");
+    }
+}
+
+// Authentication --------------------------------------------------------------------------------
+
+/// The one answer to missing, malformed and wrong credentials.
+const UNAUTHORIZED_BODY: &str =
+    r#"{"error":{"code":"unauthorized","message":"missing or invalid credentials"}}"#;
+
+/// Every route, both fallbacks and a method nothing routes.
+const ROUTES: [(&str, &str); 9] = [
+    ("POST", "/v1/runs"),
+    ("GET", "/v1/runs"),
+    ("GET", "/v1/runs/r"),
+    ("GET", "/openapi.json"),
+    ("GET", "/nope"),
+    ("DELETE", "/v1/runs"),
+    ("OPTIONS", "/v1/runs"),
+    ("HEAD", "/v1/runs"),
+    ("HEAD", "/openapi.json"),
+];
+
+/// A body that starts a run if the request gets through.
+const START_R: &str = r#"{"workflow":"quick","run_id":"r"}"#;
+
+/// The credentials that must all be refused, as the `Authorization` headers of one request.
+fn bad_credentials() -> Vec<(&'static str, Vec<HeaderValue>)> {
+    let value = |bytes: &[u8]| HeaderValue::from_bytes(bytes).unwrap();
+    let one = |text: String| vec![value(text.as_bytes())];
+    let good = || value(bearer().as_bytes());
+    let same_length = format!("{}0", &TOKEN[..TOKEN.len() - 1]);
+    assert!(same_length.len() == TOKEN.len() && same_length != TOKEN);
+    let mut non_utf8 = bearer().into_bytes();
+    non_utf8.push(0xff);
+    vec![
+        ("no header", vec![]),
+        ("empty value", one(String::new())),
+        ("scheme only", one("Bearer".to_owned())),
+        ("empty token", one("Bearer ".to_owned())),
+        ("basic", one("Basic dXNlcjpwYXNz".to_owned())),
+        ("basic with the token", one(format!("Basic {TOKEN}"))),
+        ("other scheme", one(format!("Token {TOKEN}"))),
+        ("no scheme", one(TOKEN.to_owned())),
+        ("two spaces", one(format!("Bearer  {TOKEN}"))),
+        ("a tab", one(format!("Bearer\t{TOKEN}"))),
+        // Over HTTP the server trims this before the check sees it: see `tests/serve.rs`.
+        ("trailing space", one(format!("Bearer {TOKEN} "))),
+        ("wrong, same length", one(format!("Bearer {same_length}"))),
+        (
+            "strict prefix",
+            one(format!("Bearer {}", &TOKEN[..TOKEN.len() - 1])),
+        ),
+        ("one character more", one(format!("Bearer {TOKEN}x"))),
+        ("non-UTF-8 token", vec![value(b"Bearer \xff\xfe")]),
+        ("non-UTF-8 after the token", vec![value(&non_utf8)]),
+        ("good then wrong", vec![good(), value(b"Bearer wrong")]),
+        ("wrong then good", vec![value(b"Bearer wrong"), good()]),
+        ("the good one twice", vec![good(), good()]),
+    ]
+}
+
+#[tokio::test]
+async fn every_bad_credential_on_every_route_is_the_same_401() {
+    let rig = Rig::new();
+    for (case, authorization) in bad_credentials() {
+        for (method, uri) in ROUTES {
+            let context = format!("{case}: {method} {uri}");
+            let reply = rig.send(method, uri, &authorization, Some(START_R)).await;
+            assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{context}");
+            let challenges: Vec<_> = reply
+                .headers
+                .get_all(header::WWW_AUTHENTICATE)
+                .iter()
+                .collect();
+            assert_eq!(challenges, ["Bearer"], "{context}");
+            assert!(!reply.headers.contains_key(header::ALLOW), "{context}");
+            // A response to HEAD has no body.
+            if method != "HEAD" {
+                assert_eq!(reply.text, UNAUTHORIZED_BODY, "{context}");
+            }
+            assert!(!format!("{:?}", reply.headers).contains(TOKEN), "{context}");
+        }
+    }
+    // None of the refused `POST /v1/runs` started anything.
+    assert_eq!(rig.registry.list().await.unwrap(), Vec::<RunStatus>::new());
+    assert_eq!(rig.log.events("r").unwrap(), Vec::<Event>::new());
+    assert_eq!(rig.stub.inputs(), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn the_right_token_gives_each_route_its_normal_answer_in_any_case_of_the_scheme() {
+    for scheme in ["Bearer", "bearer", "BEARER", "bEaReR"] {
+        let rig = Rig::new();
+        let authorization = [HeaderValue::from_str(&format!("{scheme} {TOKEN}")).unwrap()];
+        for (method, uri) in ROUTES {
+            let expected = match (method, uri) {
+                ("POST", _) => StatusCode::ACCEPTED,
+                ("GET", "/nope") => StatusCode::NOT_FOUND,
+                ("GET" | "HEAD", _) => StatusCode::OK,
+                _ => StatusCode::METHOD_NOT_ALLOWED,
+            };
+            let reply = rig.send(method, uri, &authorization, Some(START_R)).await;
+            assert_eq!(reply.status, expected, "{scheme}: {method} {uri}");
+            assert!(!reply.headers.contains_key(header::WWW_AUTHENTICATE));
+            if method == "POST" {
+                within(rig.registry.wait("r")).await;
+            }
+        }
+    }
+}
+
 // OpenAPI ---------------------------------------------------------------------------------------
 
 fn doc() -> Value {
@@ -697,6 +855,25 @@ fn the_openapi_document_has_a_version_and_the_three_operations() {
     assert_eq!(methods("/v1/runs/{run_id}"), ["get"]);
 }
 
+#[test]
+fn the_openapi_document_requires_the_bearer_token_for_each_operation() {
+    let doc = doc();
+    let scheme = &doc["components"]["securitySchemes"]["bearerAuth"];
+    assert_eq!(scheme["type"], "http");
+    assert_eq!(scheme["scheme"], "bearer");
+    for (path, method) in [
+        ("/v1/runs", "post"),
+        ("/v1/runs", "get"),
+        ("/v1/runs/{run_id}", "get"),
+    ] {
+        assert_eq!(
+            doc["paths"][path][method]["security"],
+            json!([{"bearerAuth": []}]),
+            "{method} {path}"
+        );
+    }
+}
+
 fn response_codes(operation: &Value) -> Vec<String> {
     let mut codes: Vec<_> = operation["responses"]
         .as_object()
@@ -718,7 +895,7 @@ fn the_openapi_document_describes_the_responses_of_each_operation() {
     let post = &doc["paths"]["/v1/runs"]["post"];
     assert_eq!(
         response_codes(post),
-        ["202", "400", "404", "409", "422", "500"]
+        ["202", "400", "401", "404", "409", "422", "500"]
     );
     assert!(
         schema_ref(&post["requestBody"]["content"]["application/json"]["schema"])
@@ -727,18 +904,18 @@ fn the_openapi_document_describes_the_responses_of_each_operation() {
     let accepted = &post["responses"]["202"];
     assert!(schema_ref(&accepted["content"]["application/json"]["schema"]).ends_with("/RunBody"));
     assert!(accepted["headers"]["Location"].is_object());
-    for code in ["400", "404", "409", "422", "500"] {
+    for code in ["400", "401", "404", "409", "422", "500"] {
         let schema = &post["responses"][code]["content"]["application/json"]["schema"];
         assert!(schema_ref(schema).ends_with("/ErrorBody"), "{code}");
     }
 
     let list = &doc["paths"]["/v1/runs"]["get"];
-    assert_eq!(response_codes(list), ["200", "500"]);
+    assert_eq!(response_codes(list), ["200", "401", "500"]);
     let ok = &list["responses"]["200"]["content"]["application/json"]["schema"];
     assert!(schema_ref(ok).ends_with("/RunListBody"));
 
     let get = &doc["paths"]["/v1/runs/{run_id}"]["get"];
-    assert_eq!(response_codes(get), ["200", "404", "500"]);
+    assert_eq!(response_codes(get), ["200", "401", "404", "500"]);
     let parameter = &get["parameters"][0];
     assert_eq!(parameter["name"], "run_id");
     assert_eq!(parameter["in"], "path");

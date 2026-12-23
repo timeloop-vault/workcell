@@ -10,18 +10,23 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use utoipa::{OpenApi, ToSchema};
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi, ToSchema};
 use workcell_engine::{
     Engine, RunFailure, RunPhase, RunRegistry, RunStatus, StartError, StepPhase, StepStatus,
     Workflow,
 };
 
+mod auth;
 #[cfg(test)]
 mod tests;
+
+pub use auth::ApiToken;
 
 /// The longest run id a caller may send.
 const MAX_RUN_ID_LEN: usize = 128;
@@ -308,6 +313,7 @@ impl<E> Clone for AppState<E> {
         version = "0.1.0"
     ),
     paths(start_run, get_run, list_runs),
+    modifiers(&BearerAuth),
     components(schemas(
         StartRunRequest,
         RunBody,
@@ -323,17 +329,34 @@ impl<E> Clone for AppState<E> {
 )]
 struct ApiDoc;
 
+/// Declares the `bearerAuth` security scheme the operations refer to.
+struct BearerAuth;
+
+impl Modify for BearerAuth {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        openapi
+            .components
+            .get_or_insert_default()
+            .add_security_scheme(
+                "bearerAuth",
+                SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+            );
+    }
+}
+
 /// The `OpenAPI` document, as served at `GET /openapi.json`.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     ApiDoc::openapi()
 }
 
-/// Builds the router over a registry and the workflows a request may name.
+/// Builds the router over a registry and the workflows a request may name. Every request must
+/// carry `token` as a bearer token.
 pub fn router<E: Engine + 'static>(
     registry: RunRegistry<E>,
     workflows: Arc<WorkflowMap>,
+    token: Arc<ApiToken>,
 ) -> Router {
-    Router::new()
+    let api = Router::new()
         .route("/v1/runs", get(list_runs::<E>).post(start_run::<E>))
         .route("/v1/runs/{run_id}", get(get_run::<E>))
         .route("/openapi.json", get(openapi_document))
@@ -342,7 +365,12 @@ pub fn router<E: Engine + 'static>(
         .with_state(AppState {
             registry,
             workflows,
-        })
+        });
+    // The check wraps the whole API, so it runs before routing: a layer on `api` itself would
+    // still let axum add an `Allow` header to the 401 of a wrong method.
+    Router::new()
+        .fallback_service(api)
+        .layer(middleware::from_fn_with_state(token, auth::require_bearer))
 }
 
 async fn not_found() -> ApiError {
@@ -366,10 +394,13 @@ async fn openapi_document() -> axum::Json<utoipa::openapi::OpenApi> {
     post,
     path = "/v1/runs",
     request_body = StartRunRequest,
+    security(("bearerAuth" = [])),
     responses(
         (status = 202, description = "The run was accepted and is running", body = RunBody,
             headers(("Location" = String, description = "The URL of the run"))),
         (status = 400, description = "Malformed body, unknown field or bad run id (invalid_request)",
+            body = ErrorBody),
+        (status = 401, description = "Missing or invalid credentials (unauthorized)",
             body = ErrorBody),
         (status = 404, description = "No workflow has that name (workflow_not_found)",
             body = ErrorBody),
@@ -447,8 +478,11 @@ async fn start_run<E: Engine + 'static>(
     get,
     path = "/v1/runs/{run_id}",
     params(("run_id" = String, Path, description = "The run id")),
+    security(("bearerAuth" = [])),
     responses(
         (status = 200, description = "The run status", body = RunBody),
+        (status = 401, description = "Missing or invalid credentials (unauthorized)",
+            body = ErrorBody),
         (status = 404, description = "No such run (run_not_found)", body = ErrorBody),
         (status = 500, description = "Internal error (internal_error)", body = ErrorBody)
     )
@@ -472,8 +506,11 @@ async fn get_run<E: Engine + 'static>(
 #[utoipa::path(
     get,
     path = "/v1/runs",
+    security(("bearerAuth" = [])),
     responses(
         (status = 200, description = "Every known run", body = RunListBody),
+        (status = 401, description = "Missing or invalid credentials (unauthorized)",
+            body = ErrorBody),
         (status = 500, description = "Internal error (internal_error)", body = ErrorBody)
     )
 )]

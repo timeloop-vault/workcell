@@ -403,7 +403,7 @@ the roadmap yet.
 
 | Step | Today | Missing | Item |
 |---|---|---|---|
-| input | Any JSON input, optional run id. | Launcher, network auth. | N4 (done), M1, M6 |
+| input | Any JSON input, optional run id. | Launcher, TLS for network use. | N4 (done), M1, M6 |
 | fetch, history, send | `call: http` is refused. | HTTP step, service routes. | N2, N5 |
 | evaluate | `set` with jq and `export.as` run. | Nothing, if the jq is in the subset. | N3, N4 (done) |
 | quiet | `switch` with a forward `then`. | Nothing. | N3 (done) |
@@ -417,7 +417,8 @@ the roadmap yet.
 - approve needs the `Waiting` outcome, the approval API, a timeout and durable waits. A channel
   such as A2A is one option.
 - The whole run needs a schedule and event trigger, state, an overlap policy and REST auth. Today
-  there is no cancel, no auth, and the API is loopback only.
+  there is no cancel. REST auth is one bearer token over plain HTTP
+  ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed).
 
 Needed from the N list, in order: N2, or N1 as a stopgap (a command step that runs `curl`
 against the route); N3 and N4 are done; N5 generalised from forge routes to service routes
@@ -442,8 +443,9 @@ New items. All but M5 look architectural.
 - **M5. Result validation for agent proposals.** A schema check on `{summary, severity,
   actions}`. Today only the `classify` allowlist limits what runs. Not architectural; it follows
   input schemas.
-- **M6. REST auth for a launcher over the network.** The API is unauthenticated and loopback
-  only unless `--allow-non-loopback`. Architectural.
+- **M6. REST auth for a launcher over the network.** Partly answered: every request needs a
+  bearer token ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Still
+  open: TLS in front, which is the deployment's job. Architectural.
 
 ### Open questions
 
@@ -452,7 +454,7 @@ These look architectural. They need decisions before any ADR; none is written he
 1. Who owns the schedule and the state: the launcher (M1, M2), and which of options A to E.
 2. Overlap across cells (M3).
 3. What an approval timeout does (M4).
-4. Launcher auth over a network (M6).
+4. TLS for a launcher over a network (M6; the bearer token is ADR-0032, Proposed).
 5. REST only, or MCP for the agent, and OAuth or a gateway-held token.
 6. Pre-check in the launcher or in the workflow (cost).
 7. One act profile or two.

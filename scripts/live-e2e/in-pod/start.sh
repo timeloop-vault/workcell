@@ -20,6 +20,9 @@ DB=$DB_DIR/workcell.db
 SESS_ROOT=/var/lib/wce2e/sessions/runs
 WC_LOG=$STATE/serve/workcell.log
 WC_PID=$STATE/workcell.pid
+# The API bearer token and the curl header file that carries it: both 0600, the serve uid alone.
+API_TOKEN=$STATE/serve/api-token
+API_HEADER=$STATE/serve/api-auth.header
 # WCE2E_MODE (claude by default, or opencode) comes from run.sh on the call line.
 MODE=${WCE2E_MODE:-claude}
 case "$MODE" in claude|opencode) ;; *) echo "start.sh: bad WCE2E_MODE '$MODE'" >&2; exit 1 ;; esac
@@ -40,6 +43,7 @@ command -v setpriv >/dev/null 2>&1 || fail "setpriv (util-linux) is missing"
 
 # Run a command as one of the uids. No capability stays.
 as_gw() { setpriv --reuid "$GW_UID" --regid "$GW_GID" --clear-groups --inh-caps=-all -- "$@"; }
+as_sv() { setpriv --reuid "$SV_UID" --regid "$SV_GID" --clear-groups --inh-caps=-all -- "$@"; }
 # mk_as <uid> <gid> <mode> <dir>: create <dir> owned by that uid and gid. Root has no CAP_CHOWN, so
 # the directory has to be created by its owner. The mount roots are setgid; chgrp and a 5-digit
 # mode drop that.
@@ -79,7 +83,8 @@ if [ "$ONLY" = all ]; then
   for d in "$STATE" /var/lib/wce2e/db /var/lib/wce2e/sessions; do chmod 001777 "$d" || fail "cannot chmod $d"; done
   mkdir -p "$STATE/bin" || fail "cannot create $STATE/bin"
   # serve-side evidence of the checks. 0755, not 0700: the harness uid reads the captured srt settings
-  # there (checks 2 and 3), and nothing in it is secret. The harness cannot write to it.
+  # there (checks 2 and 3). The secrets in it (serve's log, the API token) are 0600. The harness
+  # cannot write to it.
   mk_as "$SV_UID" "$SV_GID" 00755 "$STATE/serve"
   mk_as "$SV_UID" "$SV_GID" 00700 "$DB_DIR"            # event log database: the serve uid alone
   mk_as "$SV_UID" "$SV_GID" 00711 "$SESS_ROOT"         # sessions_root: x for the harness uid only
@@ -90,6 +95,14 @@ if [ "$ONLY" = all ]; then
   cp /stage/bin/agentgateway /stage/bin/workcell "$STATE/bin/" || fail "cannot copy binaries"
   chmod 755 "$STATE/bin/agentgateway" "$STATE/bin/workcell"
 fi
+
+# A fresh API token on every start: 64 hex characters, so the drivers' redaction filter covers it.
+# The serve uid writes both files through pipes and redirections: the value is never an argument, an
+# environment variable or output.
+as_sv sh -c 'umask 077; rm -f -- "$1" "$2" &&
+  head -c 32 /dev/urandom | od -An -v -tx1 | tr -d " \n" > "$1" && [ "$(wc -c < "$1")" -eq 64 ] &&
+  echo >> "$1" && { printf "Authorization: Bearer " && cat -- "$1"; } > "$2"' sh "$API_TOKEN" "$API_HEADER" \
+  || fail "cannot create the API token files in $STATE/serve as uid $SV_UID"
 
 if [ "$MODE" = opencode ]; then
   # The engine launches /usr/local/bin/opencode (harnesses.opencode.command in the config).
@@ -109,12 +122,13 @@ fi
   sh -c 'l=$1; shift; (umask 077; : > "$l") && exec "$@" > "$l" 2>&1' sh "$WC_LOG" \
   "$STATE/bin/workcell" serve --config /stage/gen/engine.json \
   --workflows /stage/workflows --db "$DB" --listen 127.0.0.1:8080 \
+  --auth-token-file "$API_TOKEN" \
   < /dev/null) &
 echo $! > "$WC_PID"
 
 ready=
 for _ in $(seq 1 70); do
-  if curl -fsS -m 2 -o /dev/null http://127.0.0.1:8080/v1/runs 2>/dev/null; then
+  if bash "$(dirname "$0")/apicurl.sh" -fsS -m 2 -o /dev/null http://127.0.0.1:8080/v1/runs 2>/dev/null; then
     ready=1; break
   fi
   alive "$(cat "$WC_PID")" || fail "workcell serve exited" "$WC_LOG" "$SV_UID" "$SV_GID"

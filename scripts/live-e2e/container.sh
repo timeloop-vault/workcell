@@ -123,7 +123,7 @@ strict_flags() {
 
 # Run a command in the container, bounded by PX_TIMEOUT seconds (default 120). Stdin is passed
 # through. Reuse this for checks:
-#   px curl -fsS http://127.0.0.1:8080/v1/runs
+#   px bash /stage/in-pod/apicurl.sh -fsS http://127.0.0.1:8080/v1/runs
 px() { timeout "${PX_TIMEOUT:-120}" docker exec -i "$CTR" "$@"; }
 
 ctr_label() {
@@ -349,7 +349,7 @@ start_procs() {
   px bash /stage/in-pod/start.sh 2>&1 | tr -d '\r' | redact || die "in-pod start.sh failed"
   px curl -fsS -m 5 -o /dev/null -w 'agentgateway ready: HTTP %{http_code}\n' \
     http://127.0.0.1:15021/healthz/ready
-  px curl -fsS -m 5 -w '\nGET /v1/runs: HTTP %{http_code}\n' http://127.0.0.1:8080/v1/runs
+  px bash /stage/in-pod/apicurl.sh -fsS -m 5 -w '\nGET /v1/runs: HTTP %{http_code}\n' http://127.0.0.1:8080/v1/runs
 }
 
 # Probe egress from the container (outside the sandbox) with a bare TLS connect: no credential, any
@@ -602,7 +602,7 @@ cmd_check() {
   # request lines in it).
   local as_serve=(setpriv --reuid 1002 --regid 1002 --groups 1000 --inh-caps=-all --)
   px setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all -- rm -f /work/hello.txt || true
-  if [ "$tok" = real ]; then PX_TIMEOUT=330 run_inpod 4 id "${as_serve[@]}" env NODE_NO_WARNINGS=1 node /stage/in-pod/c4_run.js
+  if [ "$tok" = real ]; then PX_TIMEOUT=330 run_inpod 4 id "${as_serve[@]}" env NODE_NO_WARNINGS=1 WCE2E_API_TOKEN_FILE=/var/lib/wce2e/state/serve/api-token node /stage/in-pod/c4_run.js
   else record 4 "NOT RUN" "the token copy holds the placeholder token (token state: ${tok:-unknown})"; fi
   emit ""; emit "== CHECK 2: ${C_NAME[2]}"
   PX_TIMEOUT=600 run_inpod 2 - bash /stage/in-pod/sandbox.sh probe "$id"

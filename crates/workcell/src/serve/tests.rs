@@ -15,7 +15,16 @@ fn addr(text: &str) -> SocketAddr {
 }
 
 fn required() -> Vec<&'static str> {
-    vec!["--config", "e.json", "--workflows", "wf", "--db", "log.db"]
+    vec![
+        "--config",
+        "e.json",
+        "--workflows",
+        "wf",
+        "--db",
+        "log.db",
+        "--auth-token-file",
+        "token",
+    ]
 }
 
 // parse_serve_args ------------------------------------------------------------------------------
@@ -29,6 +38,8 @@ fn parse_all_flags() {
         "wf",
         "--db",
         "log.db",
+        "--auth-token-file",
+        "token",
         "--listen",
         "127.0.0.1:9000",
         "--allow-non-loopback",
@@ -39,6 +50,7 @@ fn parse_all_flags() {
             config: PathBuf::from("e.json"),
             workflows: PathBuf::from("wf"),
             db: PathBuf::from("log.db"),
+            auth_token_file: PathBuf::from("token"),
             listen: addr("127.0.0.1:9000"),
             allow_non_loopback: true,
         })
@@ -60,17 +72,27 @@ fn parse_accepts_flag_equals_value_and_any_order() {
         "--listen=[::1]:0",
         "--workflows=wf",
         "--config=e.json",
+        "--auth-token-file=token",
     ]);
     let parsed = parse_serve_args(&args).unwrap();
     assert_eq!(parsed.config, Path::new("e.json"));
     assert_eq!(parsed.workflows, Path::new("wf"));
     assert_eq!(parsed.db, Path::new("log.db"));
+    assert_eq!(parsed.auth_token_file, Path::new("token"));
     assert_eq!(parsed.listen, addr("[::1]:0"));
 }
 
 #[test]
 fn parse_keeps_an_equals_sign_inside_a_value() {
-    let args = strings(&["--config=a=b.json", "--workflows", "wf", "--db", "log.db"]);
+    let args = strings(&[
+        "--config=a=b.json",
+        "--workflows",
+        "wf",
+        "--db",
+        "log.db",
+        "--auth-token-file",
+        "token",
+    ]);
     assert_eq!(
         parse_serve_args(&args).unwrap().config,
         Path::new("a=b.json")
@@ -79,7 +101,7 @@ fn parse_keeps_an_equals_sign_inside_a_value() {
 
 #[test]
 fn parse_a_missing_required_flag_is_a_usage_error() {
-    for skip in ["--config", "--workflows", "--db"] {
+    for skip in ["--config", "--workflows", "--db", "--auth-token-file"] {
         let mut args = required();
         let at = args.iter().position(|a| *a == skip).unwrap();
         args.drain(at..at + 2);
@@ -94,7 +116,13 @@ fn parse_a_missing_required_flag_is_a_usage_error() {
 
 #[test]
 fn parse_a_flag_without_a_value_is_a_usage_error() {
-    for flag in ["--config", "--workflows", "--db", "--listen"] {
+    for flag in [
+        "--config",
+        "--workflows",
+        "--db",
+        "--listen",
+        "--auth-token-file",
+    ] {
         let mut args = required();
         args.push(flag);
         assert_eq!(
@@ -158,6 +186,20 @@ fn run_reports_usage_and_listen_errors_with_exit_code_2() {
     );
 }
 
+#[test]
+fn run_without_the_auth_token_file_flag_exits_with_code_2() {
+    let mut args = required();
+    let at = args.iter().position(|a| *a == "--auth-token-file").unwrap();
+    args.drain(at..at + 2);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(&strings(&args), &mut out, &mut err);
+    assert_eq!(code, ExitCode::from(2));
+    assert_eq!(out, Vec::<u8>::new());
+    let err = String::from_utf8_lossy(&err);
+    assert!(err.contains("usage: workcell serve"), "{err}");
+    assert!(err.contains("--auth-token-file <path>"), "{err}");
+}
+
 // check_listen ----------------------------------------------------------------------------------
 
 #[test]
@@ -195,6 +237,112 @@ fn non_loopback_addresses_pass_with_the_override() {
     for text in ["0.0.0.0:0", "[::]:0", "192.168.1.20:8080", "203.0.113.7:80"] {
         assert!(check_listen(addr(text), true).is_ok(), "{text}");
     }
+}
+
+#[test]
+fn a_loopback_address_gets_no_plain_http_warning() {
+    for text in ["127.0.0.1:8080", "[::1]:8080", "[::ffff:127.0.0.1]:8080"] {
+        assert_eq!(plain_http_warning(addr(text)), None, "{text}");
+    }
+}
+
+#[test]
+fn a_non_loopback_address_gets_the_plain_http_warning() {
+    for text in ["0.0.0.0:8080", "192.0.2.1:8080", "[2001:db8::1]:8080"] {
+        let warning = plain_http_warning(addr(text)).expect(text);
+        assert!(warning.starts_with("warning: "), "{warning}");
+        assert!(warning.contains("plain HTTP"), "{warning}");
+        assert!(warning.contains("TLS"), "{warning}");
+    }
+}
+
+// deny_token_file -------------------------------------------------------------------------------
+
+fn environment(sandbox: SandboxConfig) -> HarnessEnvironment {
+    HarnessEnvironment {
+        sessions_root: PathBuf::from("/var/lib/example/sessions"),
+        sandbox,
+        harness_user: None,
+    }
+}
+
+fn srt(deny_read: &[&str]) -> HarnessEnvironment {
+    environment(SandboxConfig::Srt {
+        command: "srt".to_owned(),
+        weaker_nested: false,
+        allowed_domains: vec!["example.com".to_owned()],
+        deny_read: strings(deny_read),
+    })
+}
+
+/// The deny list after the token file at `absolute`, canonically `canonical`, was added.
+fn denied(deny_read: &[&str], absolute: &str, canonical: &str) -> HarnessEnvironment {
+    let mut environment = srt(deny_read);
+    deny_token_file(&mut environment, Path::new(absolute), Path::new(canonical)).unwrap();
+    environment
+}
+
+#[test]
+fn the_token_file_is_appended_once_to_the_configured_deny_list() {
+    assert_eq!(
+        denied(&["/etc/example"], "/run/token", "/run/token"),
+        srt(&["/etc/example", "/run/token"])
+    );
+}
+
+#[test]
+fn a_listed_token_file_path_is_not_listed_twice() {
+    assert_eq!(
+        denied(&["/run/token"], "/run/token", "/run/token"),
+        srt(&["/run/token"])
+    );
+    assert_eq!(
+        denied(&["/run/data/token"], "/run/token", "/run/data/token"),
+        srt(&["/run/data/token", "/run/token"])
+    );
+}
+
+#[test]
+fn a_symlinked_token_file_is_listed_in_both_forms() {
+    assert_eq!(
+        denied(&[], "/run/token", "/run/data/token"),
+        srt(&["/run/token", "/run/data/token"])
+    );
+}
+
+#[test]
+fn a_relative_token_file_path_is_made_absolute_for_the_deny_list() {
+    // Cargo runs unit tests in the crate directory, so this relative path names a real file.
+    let relative = Path::new("src/serve/tests.rs");
+    let (absolute, canonical) = token_file_paths(relative).unwrap();
+    assert!(absolute.is_absolute(), "{}", absolute.display());
+    assert!(absolute.ends_with(relative), "{}", absolute.display());
+    assert!(canonical.is_absolute(), "{}", canonical.display());
+    assert!(canonical.ends_with(relative), "{}", canonical.display());
+}
+
+#[test]
+fn without_a_sandbox_the_environment_is_unchanged() {
+    let mut unchanged = environment(SandboxConfig::None {});
+    deny_token_file(
+        &mut unchanged,
+        Path::new("/run/token"),
+        Path::new("/run/data/token"),
+    )
+    .unwrap();
+    assert_eq!(unchanged, environment(SandboxConfig::None {}));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_token_file_path_that_is_not_utf_8_is_an_error_naming_the_flag() {
+    use std::os::unix::ffi::OsStrExt;
+    let bad = Path::new(std::ffi::OsStr::from_bytes(b"/run/\xff/token"));
+    let error = deny_token_file(&mut srt(&[]), Path::new("/run/token"), bad)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("--auth-token-file"), "{error}");
+    assert!(error.contains("not valid UTF-8"), "{error}");
 }
 
 // load_workflows --------------------------------------------------------------------------------

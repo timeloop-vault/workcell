@@ -18,17 +18,24 @@ lists runs. The proxies are not built yet. See [docs/roadmap.md](docs/roadmap.md
 
 ```
 workcell serve --config <engine.json> --workflows <dir> --db <file> \
-    [--listen <addr:port>] [--allow-non-loopback]
+    --auth-token-file <path> [--listen <addr:port>] [--allow-non-loopback]
 ```
 
-The API has no authentication and listens on `127.0.0.1:8080` by default. A non-loopback address
-is refused unless you pass `--allow-non-loopback`. Workflows are loaded by name from the
-directory. `serve` does not start the model proxy.
+Every request needs `Authorization: Bearer <token>`
+([ADR-0032](docs/adr/0032-rest-api-bearer-token-authentication.md), proposed). `serve` reads the
+token from the file: 32 to 512 visible ASCII characters, and on Unix no access for group or others.
+It listens on `127.0.0.1:8080` by default. A non-loopback address is refused unless you pass
+`--allow-non-loopback`. `serve` speaks plain HTTP, so put TLS in front of it for any use beyond
+loopback. Workflows are loaded by name from the directory. `serve` does not start the model proxy.
 
 ```
-curl -X POST http://127.0.0.1:8080/v1/runs -H 'content-type: application/json' \
+(umask 077; openssl rand -hex 32 > api-token)
+(umask 077; printf 'Authorization: Bearer %s\n' "$(cat api-token)" > api-auth.header)
+# start serve with --auth-token-file api-token, then:
+curl -X POST http://127.0.0.1:8080/v1/runs -H @api-auth.header \
+    -H 'content-type: application/json' \
     -d '{"workflow": "example-flow", "input": {"task": "say hello"}, "run_id": "demo-1"}'
-curl http://127.0.0.1:8080/v1/runs/demo-1
+curl -H @api-auth.header http://127.0.0.1:8080/v1/runs/demo-1
 ```
 
 ## Docs

@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: workcell [generate [--harness <name>] <config-dir> <out-dir>]\n       \
-workcell serve --config <engine.json> --workflows <dir> --db <file> [--listen <addr:port>] \
-[--allow-non-loopback]";
+workcell serve --config <engine.json> --workflows <dir> --db <file> --auth-token-file <path> \
+[--listen <addr:port>] [--allow-non-loopback]";
 
 /// The parsed `generate` arguments.
 #[derive(Debug, PartialEq)]

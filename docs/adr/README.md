@@ -48,6 +48,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0029 | [Visual workflow editor: a visual canvas over the workflow YAML](0029-visual-workflow-editor.md) | Accepted | 2026-12-21 |
 | 0030 | [The `workcell-workflow` crate: one workflow core for the engine and the editor](0030-workcell-workflow-crate.md) | Accepted | 2026-12-21 |
 | 0031 | [Editor crate outside the workspace build, with gpui-component for text input](0031-editor-crate-outside-the-workspace.md) | Accepted | 2026-12-23 |
+| 0032 | [REST API authentication: a bearer token read from a file](0032-rest-api-bearer-token-authentication.md) | Proposed | 2026-12-23 |
 
 ## Status vocabulary
 

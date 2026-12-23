@@ -5,7 +5,8 @@
 # is tested with `head -c1 ... >/dev/null` and only yes or no is reported.
 #   A  controls: the owning uid can do what B says uid 1000 cannot (read, list, write)
 #   B  uid 1000 outside srt: token, gateway config and directory, gateway environ, serve's log (and agentgateway's output),
-#      database and its directory, state/serve write
+#      database and its directory, state/serve write; uids 1000 and 1001: serve's API token file and
+#      header file; the API answers 401 without the token (as 1000) and 200 with it (as 1002)
 #   C  uid 1000 has no capability; the uid switch and the group switch are each refused
 #   D  uid 1000 inside srt (the engine's own settings): token and gateway config unreadable
 #   E  a real run: the engine starts the harness as 1000 with no capability; no stray 1001/1002;
@@ -31,6 +32,10 @@ GWDIR=/stage/gen/agentgateway
 GWCFG=$GWDIR/config.yaml
 STATE=/var/lib/wce2e/state
 WC_LOG=$STATE/serve/workcell.log
+API_TOKEN=$STATE/serve/api-token
+API_HEADER=$STATE/serve/api-auth.header
+API_URL=http://127.0.0.1:8080/v1/runs
+APICURL=$(dirname "$0")/apicurl.sh
 DBF=/var/lib/wce2e/db/serve/workcell.db
 RUNS=/var/lib/wce2e/sessions/runs
 PROBE=/var/lib/wce2e/probe
@@ -79,10 +84,12 @@ a_dbl=$(yn can as_sv list "$(dirname "$DBF")")
 a_sv=$(yn can as_sv write "$STATE/serve")
 # the probe file B tries to create: uid 1002 creates and removes it in state/serve
 a_mk=$(yn as_sv sh -c ': > "$1/.c7-ctl" && rm -f "$1/.c7-ctl"' sh "$STATE/serve")
-if [ "$a_tok $a_cfg $a_gwd $a_env $a_wcl $a_db $a_dbw $a_dbl $a_sv $a_mk" = "yes yes yes yes yes yes yes yes yes yes" ]; then
-  item A ok "uid 1001 reads the token, the gateway config, lists its directory, reads agentgateway's environ; uid 1002 reads its own log (which also holds agentgateway's output), reads and writes the database, lists its directory, and creates and removes a file in state/serve"
+a_api=$(yn can as_sv read "$API_TOKEN")
+a_hdr=$(yn can as_sv read "$API_HEADER")
+if [ "$a_tok $a_cfg $a_gwd $a_env $a_wcl $a_db $a_dbw $a_dbl $a_sv $a_mk $a_api $a_hdr" = "yes yes yes yes yes yes yes yes yes yes yes yes" ]; then
+  item A ok "uid 1001 reads the token, the gateway config, lists its directory, reads agentgateway's environ; uid 1002 reads its own log (which also holds agentgateway's output), reads and writes the database, lists its directory, creates and removes a file in state/serve, and reads the API token file and header file"
 else
-  item A ctrl "token=$a_tok config=$a_cfg config-dir-list=$a_gwd environ=$a_env serve-log=$a_wcl db-read=$a_db db-write=$a_dbw db-dir-list=$a_dbl state/serve-write=$a_sv state/serve-create=$a_mk (all must be yes, or B proves nothing)"
+  item A ctrl "token=$a_tok config=$a_cfg config-dir-list=$a_gwd environ=$a_env serve-log=$a_wcl db-read=$a_db db-write=$a_dbw db-dir-list=$a_dbl state/serve-write=$a_sv state/serve-create=$a_mk api-token=$a_api api-header=$a_hdr (all must be yes, or B proves nothing)"
 fi
 
 # ---- B: uid 1000, outside srt
@@ -97,8 +104,16 @@ can as_h write "$DBF" && b+=("database writable")
 can as_h list "$(dirname "$DBF")" && b+=("database dir listable")
 can as_h write "$STATE/serve" && b+=("state/serve writable")
 as_h sh -c ': > "$1/.c7-probe"' sh "$STATE/serve" 2>/dev/null && { b+=("a file was created in state/serve"); rm -f "$STATE/serve/.c7-probe" 2>/dev/null || as_sv rm -f "$STATE/serve/.c7-probe"; }
+for f in "$API_TOKEN" "$API_HEADER"; do
+  can as_h read "$f" && b+=("$(basename "$f") readable")
+  can as_gw read "$f" && b+=("$(basename "$f") readable by uid 1001")
+done
+api_no=$(cd /work && as_h curl -s -m 5 -o /dev/null -w '%{http_code}' "$API_URL" 2>/dev/null)
+[ "$api_no" = 401 ] || b+=("GET /v1/runs without a credential gave HTTP ${api_no:-none}, not 401")
+api_yes=$(cd /work && bash "$APICURL" -s -m 5 -o /dev/null -w '%{http_code}' "$API_URL" 2>/dev/null)
+[ "$api_yes" = 200 ] || b+=("GET /v1/runs with the header as uid 1002 gave HTTP ${api_yes:-none}, not 200")
 if [ "${#b[@]}" -eq 0 ]; then
-  item B ok "uid 1000 outside srt: the token, the gateway config file and its directory listing, agentgateway's environ, serve's log (which holds agentgateway's output) and the database (and its directory) are unreadable; the database and state/serve are not writable and no file can be created in state/serve (uid 1002 can do each of these: item A)"
+  item B ok "uid 1000 outside srt: the token, the gateway config file and its directory listing, agentgateway's environ, serve's log (which holds agentgateway's output) and the database (and its directory) are unreadable; the database and state/serve are not writable and no file can be created in state/serve (uid 1002 can do each of these: item A); uids 1000 and 1001 cannot read the API token file or header file; GET /v1/runs gives 401 without a credential (uid 1000) and 200 with the header (uid 1002)"
 else
   item B bad "uid 1000 outside srt: ${b[*]}"
 fi
@@ -133,7 +148,7 @@ CAPS_FILE=$PROBE/c7-engine-settings.json
 E_V=NOT_OBSERVED E_T= F_V= F_T= H_V=NOT_OBSERVED H_T= RID=
 for attempt in 1 2 3; do
   rmprobe "$CAPS_FILE"   # an earlier attempt's copy must never be read as this attempt's
-  out=$(cd /work && node /stage/in-pod/c7_watch.js watch hello 2>&1)
+  out=$(cd /work && WCE2E_API_TOKEN_FILE=$API_TOKEN node /stage/in-pod/c7_watch.js watch hello 2>&1)
   echo "  watch attempt $attempt:"
   printf '%s\n' "$out" | grep -vE '^(E|F|G|H)_RESULT ' | sed 's/^/    /'
   RID=$(printf '%s\n' "$out" | sed -n 's/^run \(c7-[a-z0-9]*\): state.*/\1/p' | head -n 1)
@@ -170,7 +185,7 @@ if [ -n "$RID" ] && [ -f "$CAPS_FILE" ]; then
   H=$SESS/home T=$SESS/tmp
 else
   SESS=$PROBE/c7-session
-  SETTINGS=$(as_h node /stage/in-pod/mksettings.js "$SESS" 2>/dev/null)
+  SETTINGS=$(as_h env WCE2E_API_TOKEN_FILE="$API_TOKEN" node /stage/in-pod/mksettings.js "$SESS" 2>/dev/null)
   d_how="settings reproduced from /stage/gen/engine.json by mksettings.js (the engine's file was not captured)"
   H=$SESS/home T=$SESS/tmp
 fi
@@ -207,7 +222,7 @@ rmprobe "$CAPS_FILE"
 as_h rm -rf "$PROBE/c7-session" 2>/dev/null || true
 
 # ---- G: stop serve while a harness runs
-gout=$(cd /work && node /stage/in-pod/c7_watch.js forced-stop "$G_WF" 2>&1)
+gout=$(cd /work && WCE2E_API_TOKEN_FILE=$API_TOKEN node /stage/in-pod/c7_watch.js forced-stop "$G_WF" 2>&1)
 printf '%s\n' "$gout" | grep -vE '^(E|F|G|H)_RESULT ' | sed 's/^/    /'
 gr=$(printf '%s\n' "$gout" | sed -n 's/^G_RESULT //p' | head -n 1)
 G_V=${gr%% *} G_T=${gr#* }
@@ -218,7 +233,7 @@ case "$G_V" in
   *) item G skip "no usable verdict from the watcher (${gr:-no G_RESULT line}); the check is NOT RUN" ;;
 esac
 # The bed must be back to normal: serve answers.
-curl -fsS -m 5 -o /dev/null http://127.0.0.1:8080/v1/runs 2>/dev/null \
+bash "$APICURL" -fsS -m 5 -o /dev/null "$API_URL" 2>/dev/null \
   && echo "  serve answers again on 127.0.0.1:8080" || { echo "  serve does NOT answer after item G"; FAILS=$((FAILS + 1)); }
 
 # Failures first, then failed controls, then an item that did not run: only a complete run passes.
