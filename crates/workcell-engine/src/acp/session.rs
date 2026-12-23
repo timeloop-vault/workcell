@@ -56,6 +56,9 @@ pub const SESSION_BASE_ENV: &[&str] = &[
 /// File name of the srt settings inside the session directory.
 pub const SRT_SETTINGS_FILE: &str = "srt-settings.json";
 
+/// The command steps' start directory, below the session root.
+const START_DIR: &str = "start";
+
 /// Name of the empty marker file `prepare` puts in a run directory. `remove_run` deletes only a
 /// directory that has it.
 pub const RUN_MARKER: &str = ".workcell-run";
@@ -366,6 +369,19 @@ impl SessionDir {
         Ok(())
     }
 
+    /// Create `<root>/start`, the directory a command step's process tree is started in, with the
+    /// owner and mode of `tmp`. Call after [`SessionDir::prepare_as`]. srt puts mask files into
+    /// the directory it is started in, which must therefore not be the workspace.
+    pub(crate) fn prepare_start_dir(
+        &self,
+        user: Option<HarnessUser>,
+    ) -> Result<PathBuf, SessionError> {
+        let start = self.root.join(START_DIR);
+        let shared = user.map(|u| GroupAccess::new(u.gid, 0o2770));
+        ensure_dir(&start, Existing::Refuse, shared)?;
+        Ok(start)
+    }
+
     /// Write the srt settings file, overwriting. Call after [`SessionDir::prepare`].
     ///
     /// # Errors
@@ -394,6 +410,17 @@ impl SessionDir {
         cwd: &Path,
         user: Option<HarnessUser>,
     ) -> Result<(), SessionError> {
+        self.write_srt_settings_with(sandbox, cwd, None, user)
+    }
+
+    /// [`SessionDir::write_srt_settings_as`] with one more writable directory, `extra_write`.
+    pub(crate) fn write_srt_settings_with(
+        &self,
+        sandbox: &SandboxConfig,
+        cwd: &Path,
+        extra_write: Option<&Path>,
+        user: Option<HarnessUser>,
+    ) -> Result<(), SessionError> {
         #[cfg(not(unix))]
         if user.is_some() {
             return Err(SessionError::HarnessUserUnsupported);
@@ -407,7 +434,14 @@ impl SessionDir {
         else {
             return Ok(());
         };
-        let json = srt_settings_json(*weaker_nested, allowed_domains, deny_read, cwd, self)?;
+        let json = render_srt_settings(
+            *weaker_nested,
+            allowed_domains,
+            deny_read,
+            cwd,
+            self,
+            extra_write,
+        )?;
         // Link-safe like `place_file`: drop whatever is there, then create a fresh file.
         remove_entry(&self.srt_settings)?;
         let mut out = fs::OpenOptions::new()
@@ -636,6 +670,74 @@ fn remove_entry(path: &Path) -> Result<(), SessionError> {
     result.map_err(io_err("remove", path))
 }
 
+/// Make sure the workspace directory exists. A missing one is created, with its missing parents,
+/// like a session `home`: mode 2770 and the harness group with a harness user, 0700 without. One
+/// that exists must be a real directory and is left as it is: contents, owner and mode.
+///
+/// # Errors
+///
+/// [`SessionError::NotADirectory`] when something else, a symlink included, is at the path;
+/// [`SessionError::HarnessUserUnsupported`] for a user on a non-Unix platform;
+/// [`SessionError::Io`] or [`SessionError::GroupChown`] when it cannot be created or given to the
+/// harness group.
+pub(crate) fn provision_workspace(
+    workspace: &Path,
+    user: Option<HarnessUser>,
+) -> Result<(), SessionError> {
+    #[cfg(not(unix))]
+    if user.is_some() {
+        return Err(SessionError::HarnessUserUnsupported);
+    }
+    // `symlink_metadata` follows a link named with a trailing separator; the components have none.
+    let workspace: PathBuf = workspace.components().collect();
+    let workspace = workspace.as_path();
+    match fs::symlink_metadata(workspace) {
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(_) => {
+            return Err(SessionError::NotADirectory {
+                path: workspace.to_path_buf(),
+            });
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_err("inspect", workspace)(source)),
+    }
+    if let Some(parent) = workspace.parent() {
+        fs::create_dir_all(parent).map_err(io_err("create", parent))?;
+    }
+    ensure_dir(
+        workspace,
+        Existing::Refuse,
+        user.map(|u| GroupAccess::new(u.gid, 0o2770)),
+    )
+}
+
+/// Git's `safe.directory=<workspace>` as environment config pair number `index`, with
+/// `GIT_CONFIG_COUNT` set to end after it. Git refuses a repository that another user owns, which
+/// the engine-created workspace is to a harness user.
+///
+/// # Errors
+///
+/// [`SessionError::NonUtf8Path`] when the workspace path is not valid UTF-8.
+pub(crate) fn safe_directory_env(
+    index: usize,
+    workspace: &Path,
+) -> Result<[(String, String); 3], SessionError> {
+    let path = utf8(workspace)?;
+    // Git compares the text, so a trailing slash would not match.
+    let path = match path.trim_end_matches('/') {
+        "" => path,
+        trimmed => trimmed,
+    };
+    Ok([
+        ("GIT_CONFIG_COUNT".to_owned(), (index + 1).to_string()),
+        (
+            format!("GIT_CONFIG_KEY_{index}"),
+            "safe.directory".to_owned(),
+        ),
+        (format!("GIT_CONFIG_VALUE_{index}"), path.to_owned()),
+    ])
+}
+
 /// The variables the engine sets itself, to session paths, for `harness` on this platform. They
 /// are never taken from the engine's environment.
 ///
@@ -649,6 +751,13 @@ pub fn owned_env(
     dir: &SessionDir,
     harness: &dyn Harness,
 ) -> Result<BTreeMap<String, String>, SessionError> {
+    let mut env = owned_path_env(dir)?;
+    env.extend(harness.session_env(&dir.home));
+    Ok(env)
+}
+
+/// The part of [`owned_env`] that does not depend on a harness: the home and temp variables.
+pub(crate) fn owned_path_env(dir: &SessionDir) -> Result<BTreeMap<String, String>, SessionError> {
     let home = utf8(&dir.home)?;
     let tmp = utf8(&dir.tmp)?;
     let mut env = BTreeMap::new();
@@ -667,7 +776,6 @@ pub fn owned_env(
         set("HOME", home);
         set("TMPDIR", tmp);
     }
-    env.extend(harness.session_env(&dir.home));
     Ok(env)
 }
 
@@ -725,7 +833,7 @@ struct SrtNetwork<'a> {
 #[serde(rename_all = "camelCase")]
 struct SrtFilesystem<'a> {
     deny_read: &'a [String],
-    allow_write: [&'a str; 3],
+    allow_write: Vec<&'a str>,
     deny_write: [&'a str; 0],
 }
 
@@ -743,6 +851,22 @@ pub fn srt_settings_json(
     cwd: &Path,
     dir: &SessionDir,
 ) -> Result<String, SessionError> {
+    render_srt_settings(weaker_nested, allowed_domains, deny_read, cwd, dir, None)
+}
+
+/// [`srt_settings_json`] with `extra_write` added to the writable paths.
+fn render_srt_settings(
+    weaker_nested: bool,
+    allowed_domains: &[String],
+    deny_read: &[String],
+    cwd: &Path,
+    dir: &SessionDir,
+    extra_write: Option<&Path>,
+) -> Result<String, SessionError> {
+    let mut allow_write = vec![utf8(cwd)?, utf8(&dir.home)?, utf8(&dir.tmp)?];
+    if let Some(path) = extra_write {
+        allow_write.push(utf8(path)?);
+    }
     let settings = SrtSettings {
         enable_weaker_nested_sandbox: weaker_nested,
         network: SrtNetwork {
@@ -751,7 +875,7 @@ pub fn srt_settings_json(
         },
         filesystem: SrtFilesystem {
             deny_read,
-            allow_write: [utf8(cwd)?, utf8(&dir.home)?, utf8(&dir.tmp)?],
+            allow_write,
             deny_write: [],
         },
     };
@@ -843,8 +967,8 @@ pub(crate) fn clean_dirs_command(
     Some(harness_user_command(user, "find", &args))
 }
 
-/// The `home` and `tmp` directories of one run that are real directories (never symlinks), for
-/// each agent directory in `run_dir`.
+/// The `home`, `tmp` and `start` directories of one run that are real directories (never symlinks),
+/// for each agent directory in `run_dir`.
 fn harness_owned_dirs(run_dir: &Path) -> Vec<Vec<PathBuf>> {
     let is_real_dir =
         |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
@@ -856,7 +980,7 @@ fn harness_owned_dirs(run_dir: &Path) -> Vec<Vec<PathBuf>> {
         .map(|e| e.path())
         .filter(|agent| is_real_dir(agent))
         .map(|agent| {
-            ["home", "tmp"]
+            ["home", "tmp", START_DIR]
                 .iter()
                 .map(|name| agent.join(name))
                 .filter(|d| is_real_dir(d))
@@ -866,7 +990,8 @@ fn harness_owned_dirs(run_dir: &Path) -> Vec<Vec<PathBuf>> {
         .collect()
 }
 
-/// [`remove_run`], and with `user` set first empties each agent's `home` and `tmp` through a
+/// [`remove_run`], and with `user` set first empties each agent's `home`, `tmp` and, for command
+/// steps, `start` through a
 /// drop to that uid, because the harness creates owner-only directories there that the engine
 /// (another uid) cannot remove. One helper per agent; its exit status is ignored, the final
 /// removal reports what is left (Unix only: a set user fails earlier on other platforms).
@@ -1178,6 +1303,91 @@ mod tests {
         );
         let other = owned_env(&dir, &Opencode::new()).unwrap();
         assert!(!other.contains_key("CLAUDE_CONFIG_DIR"));
+    }
+
+    #[test]
+    fn a_missing_workspace_is_created_with_its_parents() {
+        let tmp = TempRoot::new("ws-create");
+        let workspace = tmp.0.join("a").join("work");
+        provision_workspace(&workspace, None).unwrap();
+        assert!(workspace.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&workspace).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o700);
+        }
+    }
+
+    #[test]
+    fn an_existing_workspace_is_left_as_it_is() {
+        let tmp = TempRoot::new("ws-keep");
+        let workspace = tmp.0.join("work");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("kept"), "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&workspace, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        provision_workspace(&workspace, None).unwrap();
+        assert_eq!(fs::read_to_string(workspace.join("kept")).unwrap(), "x");
+        assert_eq!(fs::read_dir(&workspace).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&workspace).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o755);
+        }
+    }
+
+    #[test]
+    fn a_file_in_place_of_the_workspace_is_refused() {
+        let tmp = TempRoot::new("ws-file");
+        fs::create_dir_all(&tmp.0).unwrap();
+        let workspace = tmp.0.join("work");
+        fs::write(&workspace, "x").unwrap();
+        assert!(matches!(
+            provision_workspace(&workspace, None),
+            Err(SessionError::NotADirectory { .. })
+        ));
+        assert_eq!(fs::read_to_string(&workspace).unwrap(), "x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_place_of_the_workspace_is_refused() {
+        let tmp = TempRoot::new("ws-link");
+        fs::create_dir_all(tmp.0.join("target")).unwrap();
+        for (name, target) in [("work", "target"), ("dangling", "absent")] {
+            let link = tmp.0.join(name);
+            std::os::unix::fs::symlink(tmp.0.join(target), &link).unwrap();
+            assert!(matches!(
+                provision_workspace(&link, None),
+                Err(SessionError::NotADirectory { .. })
+            ));
+        }
+        assert!(!tmp.0.join("absent").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_named_with_a_trailing_separator_is_refused() {
+        let tmp = TempRoot::new("ws-link-slash");
+        fs::create_dir_all(tmp.0.join("target")).unwrap();
+        for (name, target) in [("work", "target"), ("dangling", "absent")] {
+            let link = tmp.0.join(name);
+            std::os::unix::fs::symlink(tmp.0.join(target), &link).unwrap();
+            let slashed = PathBuf::from(format!("{}/", link.display()));
+            assert!(
+                matches!(
+                    provision_workspace(&slashed, None),
+                    Err(SessionError::NotADirectory { .. })
+                ),
+                "{name}"
+            );
+        }
+        assert!(!tmp.0.join("absent").exists());
     }
 
     #[test]

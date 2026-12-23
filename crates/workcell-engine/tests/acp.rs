@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use common::fake::*;
 use serde_json::{Value, json};
+#[cfg(unix)]
+use workcell_engine::command::CommandRunner;
 use workcell_engine::executor::EmitFuture;
 use workcell_engine::{
     Engine, EngineError, Event, EventKind, EventKind::*, EventLog, EventSink, NewEvent,
@@ -1415,4 +1417,53 @@ async fn a_relative_working_directory_fails_the_launch_naming_the_path() {
     assert!(message.contains("relative-work"), "{message}");
     assert_eq!(rig.launches(), 0);
     assert!(!rig.sessions_root().exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_allowed_domains_of_command_steps_do_not_change_an_agent_step() {
+    let rig = Rig::new("command-domains", json!({"turn": [text("done")]}));
+    rig.use_fake_srt(&["model.example.com"], &["/run/secrets/example"]);
+    let workspace = rig.dir.join("work");
+    std::fs::create_dir(&workspace).unwrap();
+    let cwd = serde_json::to_string(&workspace.to_string_lossy()).unwrap();
+    let workflow = parse_workflow(&format!(
+        "document:\n  dsl: 1.0.0\n  namespace: example\n  name: t\n  version: 0.1.0\n\
+         do:\n  - build: {{ run: {{ shell: {{ command: 'true' }} }} }}\n  - work:\n      \
+         call: agent-session:1.0.0@default\n      with: {{ agent: {AGENT}, prompt: go, \
+         cwd: {cwd} }}\n"
+    ))
+    .unwrap();
+    let mut settings = Vec::new();
+    for (run_id, domains) in [
+        ("without", vec![]),
+        ("with", vec!["git.example.com".to_owned()]),
+    ] {
+        let runner = CommandRunner::new(rig.environment(), Duration::from_secs(60))
+            .with_allowed_domains(domains.clone());
+        let outcome = rig
+            .engine_keeping_sessions()
+            .with_commands(runner, workspace.clone())
+            .run(run_id, &workflow, json!({}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, RunOutcome::Completed { .. }),
+            "{outcome:?}"
+        );
+        let session = rig.sessions_root().join(run_id);
+        let record = |name: &str| -> Value {
+            let path = session.join(name).join("fake-srt-record.json");
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        assert_eq!(
+            record("_command")["settings"]["network"]["allowedDomains"],
+            json!(domains)
+        );
+        // Only the run id differs between the two runs' paths.
+        let agent = record(AGENT)["settings"].to_string();
+        settings.push(agent.replace(&format!("/{run_id}/"), "/RUN/"));
+    }
+    assert!(settings[0].contains("model.example.com"), "{}", settings[0]);
+    assert_eq!(settings[0], settings[1]);
 }

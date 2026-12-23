@@ -30,11 +30,11 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
-use std::process::Command as StdCommand;
+use std::process::{Command as StdCommand, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use async_process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use futures_lite::AsyncReadExt;
 use tokio::task::JoinHandle;
 
@@ -100,6 +100,46 @@ pub fn spawn(
     cwd: &Path,
     harness_user: Option<HarnessUser>,
 ) -> io::Result<Spawned> {
+    let (mut process, pipes) = spawn_group(command, args, env, cwd, harness_user, Stdio::piped())?;
+    let tail = Arc::clone(&process.tail);
+    process.drain = pipes.stderr.map(|mut stderr| {
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 4096];
+            loop {
+                match stderr.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => push_tail(&tail, &buffer[..n]),
+                }
+            }
+        })
+    });
+    match (pipes.stdin, pipes.stdout) {
+        (Some(stdin), Some(stdout)) => Ok(Spawned {
+            process,
+            stdin,
+            stdout,
+        }),
+        _ => Err(io::Error::other("the child's pipes are missing")),
+    }
+}
+
+/// The pipes of a child started by [`spawn_group`]. `stdin` is set only when it was piped.
+pub(crate) struct Pipes {
+    pub(crate) stdin: Option<ChildStdin>,
+    pub(crate) stdout: Option<ChildStdout>,
+    pub(crate) stderr: Option<ChildStderr>,
+}
+
+/// [`spawn`] without the stderr drain: stdout and stderr are piped and handed to the caller,
+/// stdin is what the caller says. Lifetime and signals are the same.
+pub(crate) fn spawn_group(
+    command: &str,
+    args: &[String],
+    env: &ChildEnv,
+    cwd: &Path,
+    harness_user: Option<HarnessUser>,
+    stdin: Stdio,
+) -> io::Result<(HarnessProcess, Pipes)> {
     #[cfg(not(unix))]
     let _ = harness_user;
     let mut std_command = StdCommand::new(command);
@@ -116,27 +156,16 @@ pub fn spawn(
     }
     let mut command = Command::from(std_command);
     command
-        .stdin(Stdio::piped())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn()?;
-    // The guard owns the child from here on, so an early return below kills it.
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let tail = Arc::new(Mutex::new(Vec::new()));
-    let drain = stderr.map(|mut stderr| {
-        let tail = Arc::clone(&tail);
-        tokio::spawn(async move {
-            let mut buffer = [0u8; 4096];
-            loop {
-                match stderr.read(&mut buffer).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => push_tail(&tail, &buffer[..n]),
-                }
-            }
-        })
-    });
+    // The guard owns the child from here on, so an early return by a caller kills it.
+    let pipes = Pipes {
+        stdin: child.stdin.take(),
+        stdout: child.stdout.take(),
+        stderr: child.stderr.take(),
+    };
     #[cfg(unix)]
     let group = i32::try_from(child.id())
         .ok()
@@ -147,8 +176,8 @@ pub fn spawn(
         group,
         #[cfg(unix)]
         harness_user,
-        tail,
-        drain,
+        tail: Arc::new(Mutex::new(Vec::new())),
+        drain: None,
         reaped: false,
         done: false,
         #[cfg(unix)]
@@ -156,14 +185,15 @@ pub fn spawn(
         #[cfg(test)]
         skip_direct_kill: false,
     };
-    match (stdin, stdout) {
-        (Some(stdin), Some(stdout)) => Ok(Spawned {
-            process,
-            stdin,
-            stdout,
-        }),
-        _ => Err(io::Error::other("the child's pipes are missing")),
-    }
+    Ok((process, pipes))
+}
+
+/// How a run under a time limit ended ([`HarnessProcess::run_to_end`]).
+pub(crate) struct Ended {
+    /// The limit passed and the engine ended the child.
+    pub(crate) timed_out: bool,
+    /// The leader's exit status. An error when it is unknown or the child could not be stopped.
+    pub(crate) status: io::Result<ExitStatus>,
 }
 
 /// Keep the last [`STDERR_TAIL_BYTES`] bytes.
@@ -355,12 +385,13 @@ impl HarnessProcess {
     /// Poll until the leader has exited or `grace` has passed. True when it has exited.
     #[cfg(unix)]
     async fn exited_within(&mut self, grace: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + grace;
+        // Elapsed time, not a deadline: adding a very long limit to an instant would panic.
+        let started = tokio::time::Instant::now();
         loop {
             if self.exited_unreaped() {
                 return true;
             }
-            if tokio::time::Instant::now() >= deadline {
+            if started.elapsed() >= grace {
                 return false;
             }
             tokio::time::sleep(POLL_INTERVAL).await;
@@ -427,6 +458,46 @@ impl HarnessProcess {
             Err(_) => None,
         };
         (abnormal, None)
+    }
+
+    /// Wait up to `limit` for the leader to exit by itself. Past it: SIGTERM to the group,
+    /// [`TERM_GRACE`], then SIGKILL. The group also gets SIGKILL after an exit in time, before
+    /// the leader is reaped, so nothing it left in its group keeps running.
+    #[cfg(unix)]
+    pub(crate) async fn run_to_end(mut self, limit: Duration) -> Ended {
+        let timed_out = !self.exited_within(limit).await;
+        if timed_out {
+            self.terminate().await;
+        }
+        self.signal();
+        let status =
+            if let Ok(status) = tokio::time::timeout(self.kill_grace, self.child.status()).await {
+                self.reaped = true;
+                status
+            } else {
+                Err(io::Error::other(format!(
+                    "the process group {} could not be stopped",
+                    self.child.id()
+                )))
+            };
+        self.done = true;
+        Ended { timed_out, status }
+    }
+
+    /// Windows (development only): wait up to `limit`, then kill the child.
+    #[cfg(not(unix))]
+    pub(crate) async fn run_to_end(mut self, limit: Duration) -> Ended {
+        let (timed_out, status) =
+            if let Ok(status) = tokio::time::timeout(limit, self.child.status()).await {
+                (false, status)
+            } else {
+                // An error means the child already exited.
+                let _ = self.child.kill();
+                (true, self.child.status().await)
+            };
+        self.reaped = true;
+        self.done = true;
+        Ended { timed_out, status }
     }
 
     fn kill(&mut self) {

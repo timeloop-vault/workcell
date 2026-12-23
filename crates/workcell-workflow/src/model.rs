@@ -1,8 +1,9 @@
 //! The typed workflow model: the Workcell subset of Serverless Workflow (ADR-0008).
 //!
 //! Conditions (`if`, `when`, `while`) and `for.in` are kept as written; the engine evaluates them
-//! at run time. The data-flow expressions (`input.from`, `output.as`, `export.as`, `with.prompt`, `with.cwd`)
-//! are checked at parse time (see [`crate::expr`]) and kept as written.
+//! at run time. The data-flow expressions (`input.from`, `output.as`, `export.as`, `with.prompt`,
+//! `with.cwd`, the arguments and environment values of a `run` task) are checked at parse time (see
+//! [`crate::expr`]) and kept as written.
 //!
 //! Every data-flow field is optional and skipped when absent, so a workflow that uses none of them
 //! serialises exactly as it did before they existed (the event log compares that JSON on resume).
@@ -103,6 +104,36 @@ pub enum TaskKind {
     Wait(Duration),
     /// `try` / `catch`, with optional retry.
     Try(TryTask),
+    /// `run: shell`, run a command step.
+    Run(RunShell),
+}
+
+/// A `run: shell` task, with its sibling `timeout` and `metadata`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunShell {
+    /// `run.shell.command`: the script text. Always a literal, never an expression, so run
+    /// values cannot become script text.
+    pub command: String,
+    /// `run.shell.arguments`, as written: each a literal or a whole-string expression.
+    pub arguments: Vec<String>,
+    /// `run.shell.environment`: variable name to value, as written: each value a literal or a
+    /// whole-string expression.
+    pub environment: BTreeMap<String, String>,
+    /// `timeout.after`: optional limit on how long the command may run.
+    pub timeout: Option<Duration>,
+    /// `metadata.nonZeroExit`: what a non-zero exit status means.
+    pub non_zero_exit: NonZeroExit,
+}
+
+/// What `metadata.nonZeroExit` may ask for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NonZeroExit {
+    /// The step fails.
+    #[default]
+    Fail,
+    /// The exit status is part of the step's result.
+    Result,
 }
 
 /// A `call: agent-session:<semver>@default` task.

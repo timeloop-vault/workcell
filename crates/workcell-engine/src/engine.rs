@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -14,6 +15,9 @@ use workcell_workflow::path::{
 };
 use workcell_workflow::{ValidateError, validate};
 
+use crate::acp::SessionError;
+use crate::acp::session::provision_workspace;
+use crate::command::{CommandRequest, CommandRunner, is_reserved_env_name};
 use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
 use crate::executor::{
     EmitFuture, EventSink, StepError, StepErrorKind, StepEvents, StepEventsError, StepExecutor,
@@ -21,8 +25,8 @@ use crate::executor::{
 };
 use crate::expr::{self, Site};
 use crate::model::{
-    AgentSession, Duration, DurationError, FlowDirective, ForTask, SwitchCase, Task, TaskKind,
-    TryTask, Workflow,
+    AgentSession, Duration, DurationError, FlowDirective, ForTask, RunShell, SwitchCase, Task,
+    TaskKind, TryTask, Workflow,
 };
 
 /// How a run ended. A `Waiting` variant for human approval comes in a later slice.
@@ -81,6 +85,22 @@ pub enum EngineError {
         source: DurationError,
     },
 
+    /// A command step's `timeout.after` that cannot be turned into a time span.
+    #[error("{path}: `timeout.after` duration: {source}")]
+    BadRunTimeout {
+        /// Path of the `run` task.
+        path: String,
+        /// Why the duration cannot be used.
+        source: DurationError,
+    },
+
+    /// A command step's `timeout.after` of zero.
+    #[error("{path}: `timeout.after` must be greater than zero")]
+    ZeroRunTimeout {
+        /// Path of the `run` task.
+        path: String,
+    },
+
     /// A `catch.retry.delay` that cannot be turned into a time span the engine can sleep for.
     #[error("{path}: `catch.retry.delay`: {source}")]
     BadRetryDelay {
@@ -99,6 +119,28 @@ pub enum EngineError {
         path: String,
         /// The recorded case, as text.
         case: String,
+    },
+
+    /// A command step, and the engine has no workspace to run it in.
+    #[error(
+        "{path}: a `run` task needs a `workspace` in the engine config, and none is configured"
+    )]
+    NoWorkspace {
+        /// Path of the `run` task.
+        path: String,
+    },
+
+    /// The configured workspace cannot be created or is not a directory.
+    #[error("cannot prepare the workspace: {0}")]
+    Workspace(#[source] SessionError),
+
+    /// A command step's `environment` sets a variable the engine reserves.
+    #[error("{path}: `run.shell.environment` sets `{name}`, which is reserved")]
+    ReservedEnvName {
+        /// Path of the `run` task.
+        path: String,
+        /// The variable name.
+        name: String,
     },
 
     /// The step executor rejected the workflow before the run started.
@@ -150,8 +192,46 @@ impl From<ValidateError> for EngineError {
                 Self::BadWaitDuration { path, source }
             }
             ValidateError::BadRetryDelay { path, source } => Self::BadRetryDelay { path, source },
+            ValidateError::BadRunTimeout { path, source } => Self::BadRunTimeout { path, source },
+            ValidateError::ZeroRunTimeout { path } => Self::ZeroRunTimeout { path },
         }
     }
+}
+
+/// Check every `run` task in the tree before anything is written: there is a workspace to run it
+/// in, and its `environment` sets no reserved name. `validate` already refused `fork`.
+fn check_command_steps(
+    tasks: &[Task],
+    list_path: &str,
+    has_workspace: bool,
+) -> Result<(), EngineError> {
+    let check = |tasks, list_path: &str| check_command_steps(tasks, list_path, has_workspace);
+    for (index, task) in tasks.iter().enumerate() {
+        let path = task_path(list_path, index, task);
+        match &task.kind {
+            TaskKind::Run(run) => {
+                if !has_workspace {
+                    return Err(EngineError::NoWorkspace { path });
+                }
+                if let Some(name) = run.environment.keys().find(|n| is_reserved_env_name(n)) {
+                    return Err(EngineError::ReservedEnvName {
+                        path,
+                        name: name.clone(),
+                    });
+                }
+            }
+            TaskKind::Do(inner) => check(inner, &nested_list_path(&path))?,
+            TaskKind::For(spec) => check(&spec.tasks, &for_pass_path(&path, 0))?,
+            TaskKind::Try(spec) => {
+                check(&spec.tasks, &try_attempt_path(&path, 0))?;
+                if let Some(tasks) = &spec.catch.tasks {
+                    check(tasks, &catch_list_path(&path))?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The thin engine interface of ADR-0007.
@@ -176,10 +256,12 @@ pub trait Engine: Send + Sync {
     ) -> impl Future<Output = Result<RunOutcome, EngineError>> + Send;
 }
 
-/// An in-process engine that runs tasks through a [`StepExecutor`].
+/// An in-process engine that runs agent steps through a [`StepExecutor`] and command steps through
+/// a [`CommandRunner`].
 ///
-/// It walks the task tree at run time, one task at a time, and executes agent steps, `set` and
-/// `switch` and `wait` tasks and nested `do` lists (with their data flow), with `if` and `then`. See
+/// It walks the task tree at run time, one task at a time, and executes agent steps, command steps,
+/// `set` and `switch` and `wait` tasks and nested `do` lists (with their data flow), with `if` and
+/// `then`. See
 /// docs/adr/0027-conditional-control-flow.md. Every other construct is rejected with
 /// [`EngineError::NotExecutableYet`] before anything is written.
 ///
@@ -189,12 +271,33 @@ pub trait Engine: Send + Sync {
 pub struct LocalEngine<X> {
     log: EventLog,
     executor: X,
+    commands: Option<Commands>,
+}
+
+/// What command steps need: the runner, and the directory their commands run in.
+#[derive(Debug)]
+struct Commands {
+    runner: CommandRunner,
+    workspace: PathBuf,
 }
 
 impl<X: StepExecutor> LocalEngine<X> {
-    /// Create an engine that records to `log` and runs steps with `executor`.
+    /// Create an engine that records to `log` and runs agent steps with `executor`. It refuses
+    /// command steps until [`Self::with_commands`] gives it a workspace.
     pub fn new(log: EventLog, executor: X) -> Self {
-        Self { log, executor }
+        Self {
+            log,
+            executor,
+            commands: None,
+        }
+    }
+
+    /// Run command steps with `runner` in `workspace`, an absolute path. A run creates the
+    /// directory before its first step when it is missing.
+    #[must_use]
+    pub fn with_commands(mut self, runner: CommandRunner, workspace: PathBuf) -> Self {
+        self.commands = Some(Commands { runner, workspace });
+        self
     }
 
     async fn load(&self, run_id: &str) -> Result<Vec<Event>, EngineError> {
@@ -209,6 +312,15 @@ impl<X: StepExecutor> LocalEngine<X> {
         Ok(())
     }
 
+    /// Create the workspace, when there is one, unless it exists.
+    fn provision(&self) -> Result<(), EngineError> {
+        let Some(commands) = &self.commands else {
+            return Ok(());
+        };
+        let user = commands.runner.environment().harness_user;
+        provision_workspace(&commands.workspace, user).map_err(EngineError::Workspace)
+    }
+
     /// Tell the executor the run has completed.
     async fn clean_up(&self, run_id: &str) {
         // Best effort: the run is already complete in the log, so a clean-up failure must not
@@ -220,6 +332,7 @@ impl<X: StepExecutor> LocalEngine<X> {
 impl<X: StepExecutor> Engine for LocalEngine<X> {
     fn preflight(&self, workflow: &Workflow) -> Result<(), EngineError> {
         validate(workflow)?;
+        check_command_steps(&workflow.tasks, ROOT_LIST, self.commands.is_some())?;
         self.executor
             .validate(workflow)
             .map_err(EngineError::ExecutorRejected)
@@ -260,6 +373,7 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
             self.clean_up(run_id).await;
             return Ok(RunOutcome::Completed { output });
         }
+        self.provision()?;
 
         let mut scope = Scope {
             workflow: json!({ "id": run_id, "input": input }),
@@ -806,7 +920,11 @@ impl<X: StepExecutor> LocalEngine<X> {
         }
         let leaf = matches!(
             task.kind,
-            TaskKind::AgentSession(_) | TaskKind::Set(_) | TaskKind::Switch(_) | TaskKind::Wait(_)
+            TaskKind::AgentSession(_)
+                | TaskKind::Run(_)
+                | TaskKind::Set(_)
+                | TaskKind::Switch(_)
+                | TaskKind::Wait(_)
         );
         if leaf
             && !cx.state.completed.contains_key(path)
@@ -829,6 +947,7 @@ impl<X: StepExecutor> LocalEngine<X> {
             TaskKind::For(spec) => self.enter_loop(cx, task, path, spec).await,
             TaskKind::Wait(duration) => self.wait_step(cx, task, path, duration).await,
             TaskKind::Try(spec) => self.enter_try(cx, task, path, spec).await,
+            TaskKind::Run(run) => self.command_step(cx, task, path, run).await,
             // `validate` rejected every other kind before the run started.
             _ => Err(EngineError::NotExecutableYet {
                 path: path.to_owned(),
@@ -955,6 +1074,92 @@ impl<X: StepExecutor> LocalEngine<X> {
                 return Ok(failed);
             }
             done.output
+        };
+        Ok(flow_after(cx, task, path, &output))
+    }
+
+    /// Run (or replay) a command step. A step that started and has no result runs again, like any
+    /// other step.
+    async fn command_step<'a>(
+        &self,
+        cx: &mut RunCtx<'_>,
+        task: &'a Task,
+        path: &str,
+        run: &RunShell,
+    ) -> Result<Next<'a>, EngineError> {
+        let replayed = cx.state.completed.get(path).cloned();
+        let attempt = if replayed.is_some() {
+            0
+        } else {
+            next_attempt(cx, path)
+        };
+        let transformed = task_input(cx, task);
+
+        let output = if let Some(output) = replayed {
+            match transformed {
+                Ok(input) => cx.scope.input = input,
+                Err(message) => {
+                    let message = format!("{path}: {message}");
+                    return Ok(abort_run(path, message));
+                }
+            }
+            output
+        } else {
+            // `preflight` refused a command step without a workspace.
+            let Some(commands) = &self.commands else {
+                return Err(EngineError::NoWorkspace {
+                    path: path.to_owned(),
+                });
+            };
+            // `validate` converted this duration before the run started.
+            let timeout = run
+                .timeout
+                .as_ref()
+                .map(std::time::Duration::try_from)
+                .transpose()
+                .map_err(|source| EngineError::BadRunTimeout {
+                    path: path.to_owned(),
+                    source,
+                })?;
+            let prepared = transformed.and_then(|input| {
+                cx.scope.input = input;
+                resolve_command(run, &cx.scope)
+            });
+            // A failed preparation logs the step as written.
+            let logged_run = prepared.as_ref().unwrap_or(run);
+            self.append(step_event(
+                cx.run_id,
+                path,
+                attempt,
+                EventKind::StepStarted,
+                serde_json::to_value(logged_run)?,
+            ))
+            .await?;
+            let resolved = match prepared {
+                Ok(resolved) => resolved,
+                Err(message) => {
+                    return self
+                        .abort_step(cx, path, attempt, StepError::expression(message))
+                        .await;
+                }
+            };
+            let request = CommandRequest {
+                run_id: cx.run_id.to_owned(),
+                workspace: commands.workspace.clone(),
+                command: resolved.command,
+                arguments: resolved.arguments,
+                environment: resolved.environment,
+                timeout,
+                non_zero_exit: resolved.non_zero_exit,
+            };
+            let output = match commands.runner.run(&request).await {
+                Ok(output) => output,
+                Err(failure) => return self.abort_step(cx, path, attempt, failure).await,
+            };
+            if let Some(failed) = self.store_result(cx, path, attempt, &output).await? {
+                return Ok(failed);
+            }
+            output
         };
         Ok(flow_after(cx, task, path, &output))
     }
@@ -1511,6 +1716,7 @@ fn error_object(failure: &Failure) -> Value {
     let (kind, title) = match failure.kind {
         StepErrorKind::PermissionDenied => ("authorization", "Authorization Error"),
         StepErrorKind::Expression => ("expression", "Expression Error"),
+        StepErrorKind::TimedOut => ("timeout", "Timeout Error"),
         StepErrorKind::Failed | StepErrorKind::Cancelled | StepErrorKind::LoopCapReached => {
             ("runtime", "Runtime Error")
         }
@@ -1734,6 +1940,33 @@ fn resolve_text(field: &str, text: &str, dot: &Value, scope: &Scope) -> Result<S
     match resolve_field(field, &spec, dot, Site::TaskDefinition, scope)? {
         Value::String(s) => Ok(s),
         _ => Err(format!("expression in `{field}` must yield a string")),
+    }
+}
+
+/// A command step with every argument and environment value evaluated.
+fn resolve_command(run: &RunShell, scope: &Scope) -> Result<RunShell, String> {
+    let mut resolved = run.clone();
+    for (index, argument) in resolved.arguments.iter_mut().enumerate() {
+        let field = format!("run.shell.arguments[{index}]");
+        *argument = resolve_scalar(&field, argument, &scope.input, scope)?;
+    }
+    for (name, value) in &mut resolved.environment {
+        let field = format!("run.shell.environment.{name}");
+        *value = resolve_scalar(&field, value, &scope.input, scope)?;
+    }
+    Ok(resolved)
+}
+
+/// Resolve a value a command receives as text: a string as it is, a number or a boolean as its
+/// JSON text.
+fn resolve_scalar(field: &str, text: &str, dot: &Value, scope: &Scope) -> Result<String, String> {
+    let spec = Value::String(text.to_owned());
+    match resolve_field(field, &spec, dot, Site::TaskDefinition, scope)? {
+        Value::String(s) => Ok(s),
+        value @ (Value::Number(_) | Value::Bool(_)) => Ok(value.to_string()),
+        Value::Null | Value::Array(_) | Value::Object(_) => Err(format!(
+            "expression in `{field}` must yield a string, a number or a boolean"
+        )),
     }
 }
 
@@ -2138,10 +2371,133 @@ mod tests {
                     path: path(),
                     source: DurationError::Overflow,
                 },
+                ValidateError::BadRunTimeout {
+                    path: path(),
+                    source: DurationError::Overflow,
+                },
+                ValidateError::ZeroRunTimeout { path: path() },
             ]
         };
         for (expected, error) in errors().into_iter().zip(errors()) {
             assert_eq!(EngineError::from(error).to_string(), expected.to_string());
+        }
+    }
+
+    /// Workflows with one command step, `run`, at each kind of nesting, and the step's path.
+    fn with_command_step(run: &str) -> [(String, &'static str); 5] {
+        [
+            (format!("  - a: {{ {run} }}\n"), "/do/0/a"),
+            (
+                format!("  - g: {{ do: [ {{ a: {{ {run} }} }} ] }}\n"),
+                "/do/0/g/do/0/a",
+            ),
+            (
+                format!(
+                    "  - f: {{ for: {{ each: i, in: '${{ [1] }}' }}, do: [ {{ a: {{ {run} }} }} ] }}\n"
+                ),
+                "/do/0/f/for/0/do/0/a",
+            ),
+            (
+                format!(
+                    "  - t: {{ try: [ {{ a: {{ {run} }} }} ], catch: {{ retry: {{ limit: {{ attempt: {{ count: 1 }} }} }} }} }}\n"
+                ),
+                "/do/0/t/try/0/do/0/a",
+            ),
+            (
+                format!(
+                    "  - t: {{ try: [ {{ s: {{ set: {{ x: 1 }} }} }} ], catch: {{ do: [ {{ a: {{ {run} }} }} ] }} }}\n"
+                ),
+                "/do/0/t/catch/do/0/a",
+            ),
+        ]
+    }
+
+    /// Run `tasks` (a `do` list) and expect a refusal that writes nothing and runs nothing.
+    async fn refusal(tasks: &str, workspace: Option<PathBuf>) -> String {
+        let workflow = parse_workflow(&format!("{HEAD}{}{tasks}", agent("first"))).unwrap();
+        let log = EventLog::open_in_memory().unwrap();
+        let fake = Fake::default();
+        let mut engine = LocalEngine::new(log.clone(), &fake);
+        if let Some(workspace) = workspace {
+            let environment = crate::HarnessEnvironment {
+                sessions_root: workspace.join("sessions"),
+                sandbox: crate::SandboxConfig::None {},
+                harness_user: None,
+            };
+            let runner = CommandRunner::new(environment, std::time::Duration::from_secs(1));
+            engine = engine.with_commands(runner, workspace);
+        }
+        let err = engine.run("r", &workflow, json!({})).await.unwrap_err();
+        assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
+        assert!(fake.calls.lock().unwrap().is_empty());
+        err.to_string()
+    }
+
+    /// An engine over `fake` with `workspace` and no sandbox.
+    fn engine_in<'a>(fake: &'a Fake, workspace: &std::path::Path) -> LocalEngine<&'a Fake> {
+        let environment = crate::HarnessEnvironment {
+            sessions_root: workspace.join("sessions"),
+            sandbox: crate::SandboxConfig::None {},
+            harness_user: None,
+        };
+        let runner = CommandRunner::new(environment, std::time::Duration::from_secs(1));
+        LocalEngine::new(EventLog::open_in_memory().unwrap(), fake)
+            .with_commands(runner, workspace.to_path_buf())
+    }
+
+    #[tokio::test]
+    async fn the_workspace_is_prepared_before_an_agent_step() {
+        let dir = std::env::temp_dir().join(format!("workcell-engine-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let workspace = dir.join("work");
+        let workflow = parse_workflow(&format!("{HEAD}{}", agent("first"))).unwrap();
+        let fake = Fake::default();
+
+        let engine = engine_in(&fake, &workspace);
+        engine.run("r1", &workflow, json!({})).await.unwrap();
+        assert!(workspace.is_dir());
+
+        std::fs::remove_dir_all(&workspace).unwrap();
+        std::fs::write(&workspace, "x").unwrap();
+        let calls = fake.calls.lock().unwrap().len();
+        let err = engine.run("r2", &workflow, json!({})).await.unwrap_err();
+        assert!(matches!(err, EngineError::Workspace(_)), "{err}");
+        assert!(
+            err.to_string()
+                .starts_with("cannot prepare the workspace: "),
+            "{err}"
+        );
+        assert_eq!(fake.calls.lock().unwrap().len(), calls);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_command_step_anywhere_needs_a_workspace() {
+        for (tasks, path) in with_command_step("run: { shell: { command: 'true' } }") {
+            // The agent step before it moves every path one up.
+            let path = path.replacen("/do/0", "/do/1", 1);
+            assert_eq!(
+                refusal(&tasks, None).await,
+                format!(
+                    "{path}: a `run` task needs a `workspace` in the engine config, and none is \
+                     configured"
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_step_anywhere_cannot_set_a_reserved_variable() {
+        let run =
+            "run: { shell: { command: 'true', environment: { OK: a, GIT_CONFIG_COUNT: '9' } } }";
+        for (tasks, path) in with_command_step(run) {
+            let path = path.replacen("/do/0", "/do/1", 1);
+            assert_eq!(
+                refusal(&tasks, Some(std::env::temp_dir())).await,
+                format!(
+                    "{path}: `run.shell.environment` sets `GIT_CONFIG_COUNT`, which is reserved"
+                )
+            );
         }
     }
 

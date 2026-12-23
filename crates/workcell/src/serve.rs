@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use workcell_engine::{
     EngineConfig, EventLog, HarnessEnvironment, LocalEngine, RunRegistry, SandboxConfig, Workflow,
-    acp::AcpExecutor, parse_workflow,
+    acp::AcpExecutor, command::CommandRunner, parse_workflow,
 };
 
 use crate::api::{ApiToken, WorkflowMap, router};
@@ -364,8 +364,16 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
     let workflows = Arc::new(load_workflows(&args.workflows)?);
     let log = EventLog::open(&args.db)
         .with_context(|| format!("cannot open event log {}", args.db.display()))?;
-    let executor = AcpExecutor::from_agents(config.agent_table(), environment);
-    let engine = Arc::new(LocalEngine::new(log.clone(), executor));
+    let executor = AcpExecutor::from_agents(config.agent_table(), environment.clone());
+    let mut engine = LocalEngine::new(log.clone(), executor);
+    // Without a workspace the engine refuses workflows with command steps.
+    if let Some(workspace) = &config.workspace {
+        // The same environment as agent steps, so the API token file is hidden from commands too.
+        let commands = CommandRunner::new(environment, config.command_timeout())
+            .with_allowed_domains(config.command_allowed_domains.clone());
+        engine = engine.with_commands(commands, PathBuf::from(workspace));
+    }
+    let engine = Arc::new(engine);
     let registry = RunRegistry::new(engine, log);
 
     // The gateway is started last of the fallible set-up steps, so nothing after this point can

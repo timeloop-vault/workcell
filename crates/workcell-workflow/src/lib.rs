@@ -16,8 +16,8 @@ pub mod validate;
 pub use error::WorkflowError;
 pub use model::{
     AgentSession, Catch, Document, Duration, DurationError, DurationParts, FlowDirective, ForTask,
-    Listen, PermissionAction, PermissionKind, ResultFormat, Retry, SemVer, SwitchCase, Task,
-    TaskKind, TryTask, Workflow,
+    Listen, NonZeroExit, PermissionAction, PermissionKind, ResultFormat, Retry, RunShell, SemVer,
+    SwitchCase, Task, TaskKind, TryTask, Workflow,
 };
 pub use parse::parse_workflow;
 pub use validate::{ValidateError, validate};

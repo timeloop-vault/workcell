@@ -106,6 +106,14 @@ pub enum ConfigError {
     #[error("sessions_root must be an absolute path")]
     RelativeSessionsRoot,
 
+    /// `workspace` is not an absolute path.
+    #[error("workspace must be an absolute path")]
+    RelativeWorkspace,
+
+    /// `command_timeout_seconds` is 0.
+    #[error("command_timeout_seconds must be greater than zero")]
+    ZeroCommandTimeout,
+
     /// `harness_user.uid` or `harness_user.gid` is outside `1..=65535` (0 would be root).
     #[error("harness_user.{field} must be between 1 and 65535 (the harness is never root)")]
     InvalidHarnessUser {
@@ -128,6 +136,15 @@ pub enum ConfigError {
         /// The offending entry.
         path: String,
     },
+
+    /// A `command_allowed_domains` entry is empty.
+    #[error("command_allowed_domains has an empty entry")]
+    EmptyCommandAllowedDomain,
+
+    /// `command_allowed_domains` is not empty although `sandbox.kind` is `none`: only srt
+    /// restricts the network.
+    #[error("command_allowed_domains is not allowed with sandbox kind none")]
+    CommandAllowedDomainsWithoutSandbox,
 
     /// A `sandbox.allowed_domains` entry is empty.
     #[error("sandbox.allowed_domains has an empty entry")]

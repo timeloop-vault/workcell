@@ -9,8 +9,9 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -19,10 +20,14 @@ use crate::acp::{
     AgentDefinition, AgentTable, ClaudeCode, LaunchSpec, OPENCODE_CONFIG_ENV, Opencode,
     PLACEHOLDER_CREDENTIAL, is_credential_name, is_engine_owned_name, is_proxy_name,
 };
+use crate::command::COMMAND_SESSION_NAME;
 use crate::model::{PermissionAction, PermissionKind};
 
 /// The only engine config version this engine reads.
 pub const ENGINE_CONFIG_VERSION: u32 = 1;
+
+/// The time limit of a command step that names none, when `command_timeout_seconds` is not set.
+pub const DEFAULT_COMMAND_TIMEOUT_SECONDS: u64 = 600;
 
 /// The harness an agent runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +205,17 @@ pub struct EngineConfig {
     /// How serve starts agentgateway. Optional; the key is absent when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway: Option<GatewayConfig>,
+    /// Absolute path of the directory the run works in. Optional; the key is absent when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// The time limit of a command step that names none, in seconds, above zero. Optional; the
+    /// key is absent when not set, and the limit is then [`DEFAULT_COMMAND_TIMEOUT_SECONDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_timeout_seconds: Option<u64>,
+    /// Hosts command steps may reach under srt. Optional; the key is absent when empty, and
+    /// command steps then have no network. Agent steps use `sandbox.allowed_domains`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_allowed_domains: Vec<String>,
     /// Agent name to its config.
     pub agents: BTreeMap<String, AgentConfig>,
 }
@@ -231,6 +247,26 @@ pub enum EngineConfigError {
     /// `sessions_root` is not an absolute path.
     #[error("sessions_root must be an absolute path")]
     RelativeSessionsRoot,
+
+    /// `workspace` is not an absolute path.
+    #[error("workspace must be an absolute path")]
+    RelativeWorkspace,
+
+    /// `workspace` is `sessions_root`, inside it or around it, so steps could write session
+    /// files.
+    #[error("workspace and sessions_root must be separate: neither may be or contain the other")]
+    WorkspaceOverlapsSessionsRoot,
+
+    /// `command_timeout_seconds` is 0.
+    #[error("command_timeout_seconds must be greater than zero")]
+    ZeroCommandTimeout,
+
+    /// An agent has the name of the command steps' session directory.
+    #[error("the agent name `{agent}` is reserved for command steps")]
+    ReservedAgentName {
+        /// The agent name.
+        agent: String,
+    },
 
     /// `harness_user.uid` or `harness_user.gid` is outside `1..=65535` (0 would be root).
     #[error("harness_user.{field} must be between 1 and 65535 (the harness is never root)")]
@@ -319,6 +355,28 @@ fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || std::path::Path::new(path).is_absolute()
 }
 
+/// Whether one absolute path is the other or lies inside it. Compared as text: `.` and `..` are
+/// resolved, the file system is not looked at, so symlinks are not followed.
+fn overlap(a: &str, b: &str) -> bool {
+    let (a, b) = (normalised(a), normalised(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+fn normalised(path: &str) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in std::path::Path::new(path).components() {
+        match component {
+            Component::CurDir => {}
+            // At the root there is nothing to remove, as in the file system.
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 impl EngineConfig {
     /// Parse and validate an engine config.
     ///
@@ -354,7 +412,24 @@ impl EngineConfig {
         if let Some(gateway) = &config.gateway {
             gateway.validate()?;
         }
+        if let Some(workspace) = config.workspace.as_deref() {
+            if !is_absolute(workspace) {
+                return Err(EngineConfigError::RelativeWorkspace);
+            }
+            if overlap(workspace, &config.sessions_root) {
+                return Err(EngineConfigError::WorkspaceOverlapsSessionsRoot);
+            }
+        }
+        if config.command_timeout_seconds == Some(0) {
+            return Err(EngineConfigError::ZeroCommandTimeout);
+        }
         for (name, agent) in &config.agents {
+            // Ignoring case: on some file systems the two names are one directory.
+            if name.eq_ignore_ascii_case(COMMAND_SESSION_NAME) {
+                return Err(EngineConfigError::ReservedAgentName {
+                    agent: name.clone(),
+                });
+            }
             check_env(name, agent)?;
             let has_ask_config = agent.env_fixed.get(OPENCODE_CONFIG_ENV).is_some_and(|v| {
                 matches!(
@@ -395,6 +470,15 @@ impl EngineConfig {
     #[must_use]
     pub fn gateway(&self) -> Option<&GatewayConfig> {
         self.gateway.as_ref()
+    }
+
+    /// The time limit of a command step that names none.
+    #[must_use]
+    pub fn command_timeout(&self) -> Duration {
+        Duration::from_secs(
+            self.command_timeout_seconds
+                .unwrap_or(DEFAULT_COMMAND_TIMEOUT_SECONDS),
+        )
     }
 
     /// Pretty JSON with one trailing newline. The output is deterministic.
@@ -727,6 +811,117 @@ mod tests {
         ));
         v["gateway"].as_object_mut().unwrap().remove("user");
         assert!(load(&v).unwrap().validate_for_host().is_ok());
+    }
+
+    #[test]
+    fn workspace_and_command_timeout_are_optional_and_round_trip() {
+        let config = EngineConfig::from_json(SAMPLE).unwrap();
+        assert_eq!(config.workspace, None);
+        assert_eq!(config.command_timeout(), Duration::from_secs(600));
+        let text = config.to_json().unwrap();
+        assert!(!text.contains("workspace") && !text.contains("command_timeout"));
+        let mut v = sample_value();
+        v["workspace"] = "/work".into();
+        v["command_timeout_seconds"] = 90.into();
+        let config = load(&v).unwrap();
+        assert_eq!(config.workspace.as_deref(), Some("/work"));
+        assert_eq!(config.command_timeout(), Duration::from_secs(90));
+        let text = config.to_json().unwrap();
+        assert_eq!(EngineConfig::from_json(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn command_allowed_domains_are_optional_and_round_trip() {
+        let config = EngineConfig::from_json(SAMPLE).unwrap();
+        assert_eq!(config.command_allowed_domains, Vec::<String>::new());
+        assert!(
+            !config
+                .to_json()
+                .unwrap()
+                .contains("command_allowed_domains")
+        );
+        let mut v = sample_value();
+        v["command_allowed_domains"] = serde_json::json!(["git.example.com"]);
+        let config = load(&v).unwrap();
+        assert_eq!(config.command_allowed_domains, ["git.example.com"]);
+        // The agents' list is another one.
+        assert_eq!(
+            config.sandbox,
+            EngineConfig::from_json(SAMPLE).unwrap().sandbox
+        );
+        let text = config.to_json().unwrap();
+        assert_eq!(EngineConfig::from_json(&text).unwrap(), config);
+        for bad in [serde_json::json!("git.example.com"), serde_json::json!([1])] {
+            v["command_allowed_domains"] = bad;
+            assert!(matches!(load(&v), Err(EngineConfigError::Json(_))));
+        }
+    }
+
+    #[test]
+    fn a_workspace_that_overlaps_the_sessions_root_is_rejected() {
+        let config = |workspace: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+            v["sessions_root"] = "/srv/sessions".into();
+            v["workspace"] = workspace.into();
+            EngineConfig::from_json(&v.to_string())
+        };
+        for workspace in [
+            // Equal.
+            "/srv/sessions",
+            "/srv/./sessions/",
+            "/srv/work/../sessions",
+            // Inside.
+            "/srv/sessions/work",
+            // Containing.
+            "/srv",
+            "/",
+        ] {
+            let err = config(workspace).unwrap_err();
+            assert!(
+                matches!(err, EngineConfigError::WorkspaceOverlapsSessionsRoot),
+                "{workspace}: {err}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("workspace") && message.contains("sessions_root"));
+        }
+        for workspace in ["/work", "/srv/sessions-work", "/srv/sessions/../work"] {
+            assert!(config(workspace).is_ok(), "{workspace}");
+        }
+    }
+
+    #[test]
+    fn a_relative_workspace_and_a_bad_command_timeout_are_rejected() {
+        for bad in ["", "work", "./work"] {
+            let mut v = sample_value();
+            v["workspace"] = bad.into();
+            assert!(
+                matches!(load(&v), Err(EngineConfigError::RelativeWorkspace)),
+                "{bad}"
+            );
+        }
+        let mut v = sample_value();
+        v["command_timeout_seconds"] = 0.into();
+        assert!(matches!(
+            load(&v),
+            Err(EngineConfigError::ZeroCommandTimeout)
+        ));
+        for bad in [serde_json::json!(-1), serde_json::json!("60")] {
+            v["command_timeout_seconds"] = bad;
+            assert!(matches!(load(&v), Err(EngineConfigError::Json(_))));
+        }
+    }
+
+    #[test]
+    fn an_agent_named_like_the_command_session_is_rejected() {
+        for name in ["_command", "_Command"] {
+            let mut v = sample_value();
+            let agent = v["agents"]["coder"].clone();
+            v["agents"][name] = agent;
+            assert!(matches!(
+                load(&v),
+                Err(EngineConfigError::ReservedAgentName { agent }) if agent == name
+            ));
+        }
     }
 
     #[test]

@@ -1390,6 +1390,65 @@ fn under_srt_the_token_file_is_denied_to_the_harness() {
     );
 }
 
+// The command is a `sh` script.
+#[cfg(unix)]
+#[test]
+fn under_srt_the_token_file_is_denied_to_a_command_step() {
+    let world = World::new("tokendenycmd", &hello());
+    let workspace = world.dir.path("work");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
+    config["workspace"] = json!(workspace.to_string_lossy());
+    config["sandbox"] = json!({
+        "kind": "srt",
+        "command": engine_fake("fake-srt").to_string_lossy(),
+        "weaker_nested": false,
+        "allowed_domains": [],
+        "deny_read": []
+    });
+    std::fs::write(world.config(), config.to_string()).unwrap();
+    // As above, the wait keeps the run, and so the command session directory, while it is read.
+    let workflow = format!(
+        "document:\n  dsl: 1.0.0\n  namespace: example\n  name: {WORKFLOW_NAME}\n  \
+         version: 0.1.0\ndo:\n  - build:\n      run: {{ shell: {{ command: \"true\" }} }}\n  \
+         - hold:\n      wait: PT600S\n"
+    );
+    std::fs::write(world.workflows().join("demo.yaml"), workflow).unwrap();
+
+    let server = world.serve();
+    let started = server.post_run(&json!({"workflow": WORKFLOW_NAME, "run_id": "r"}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let run = server.get("/v1/runs/r").json();
+        if run["steps"][0]["state"] == "completed" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline && run["state"] != "failed",
+            "the command step did not complete: {run}; stderr {:?}",
+            server.stderr_lines()
+        );
+        // The API has no event to wait on; poll.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let absolute = std::path::absolute(world.token_file()).unwrap();
+    let canonical = std::fs::canonicalize(world.token_file()).unwrap();
+    let mut expected = vec![absolute.to_str().unwrap().to_owned()];
+    if canonical != absolute {
+        expected.push(canonical.to_str().unwrap().to_owned());
+    }
+    let record = find_file(&world.dir.path("sessions"), "fake-srt-record.json")
+        .expect("the command was run through srt");
+    let record: Value = serde_json::from_str(&std::fs::read_to_string(record).unwrap()).unwrap();
+    assert_eq!(
+        record["settings"]["filesystem"]["denyRead"],
+        json!(expected)
+    );
+}
+
 /// The first file called `name` anywhere under `dir`.
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     std::fs::read_dir(dir)

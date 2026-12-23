@@ -12,8 +12,8 @@ use crate::error::WorkflowError;
 use crate::expr::{self, Classified, Site};
 use crate::model::{
     AgentSession, Catch, Document, Duration, DurationParts, FlowDirective, ForTask, Listen,
-    PermissionAction, PermissionKind, ResultFormat, Retry, SemVer, SwitchCase, Task, TaskKind,
-    TryTask, Workflow,
+    NonZeroExit, PermissionAction, PermissionKind, ResultFormat, Retry, RunShell, SemVer,
+    SwitchCase, Task, TaskKind, TryTask, Workflow,
 };
 
 type Obj = Map<String, Value>;
@@ -25,13 +25,13 @@ const BUILTIN_VARS: &[&str] = &["context", "input", "output", "task", "workflow"
 const ERROR_VAR: &str = "$error";
 /// Fields every task may carry.
 const COMMON_TASK_KEYS: &[&str] = &["then", "if", "input", "output", "export"];
-/// Serverless Workflow task fields that Workcell leaves out.
+/// Serverless Workflow task fields that Workcell leaves out, except on a `run` task.
 const EXCLUDED_TASK_KEYS: &[&str] = &["timeout", "metadata"];
 /// Serverless Workflow task kinds that Workcell leaves out.
-const EXCLUDED_TASK_KINDS: &[&str] = &["emit", "raise", "run"];
+const EXCLUDED_TASK_KINDS: &[&str] = &["emit", "raise"];
 /// Keys that define the kind of an accepted task.
 const TASK_KIND_KEYS: &[&str] = &[
-    "call", "do", "fork", "for", "switch", "set", "listen", "wait", "try",
+    "call", "do", "fork", "for", "switch", "set", "listen", "wait", "try", "run",
 ];
 
 /// Parse and validate a workflow document.
@@ -456,7 +456,8 @@ fn build_task(name: &str, value: &Value, path: &str, extra: &[String]) -> Res<Ta
             check_keys(obj, path, COMMON_TASK_KEYS, EXCLUDED_TASK_KEYS)?;
             return Err(invalid(
                 path,
-                "task has no kind; use one of call, do, fork, for, switch, set, listen, wait or try",
+                "task has no kind; use one of call, do, fork, for, switch, set, listen, wait, try \
+                 or run",
             ));
         }
         [one] => *one,
@@ -487,6 +488,7 @@ fn build_task(name: &str, value: &Value, path: &str, extra: &[String]) -> Res<Ta
             TaskKind::Wait(build_duration(&obj["wait"], &join(path, "wait"))?)
         }
         "try" => build_try(obj, path, extra)?,
+        "run" => TaskKind::Run(build_run(name, obj, path, extra)?),
         other => return Err(invalid(path, format!("unsupported task kind `{other}`"))),
     };
     let then = obj
@@ -577,6 +579,139 @@ fn build_call(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<AgentS
         permissions,
         result,
     })
+}
+
+/// `run: shell`. Only a `run` task may carry `timeout` and `metadata`.
+fn build_run(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<RunShell> {
+    check_task_keys(obj, path, &["run", "timeout", "metadata"], &[])?;
+    let run_path = join(path, "run");
+    let run = as_object(&obj["run"], &run_path)?;
+    check_keys(
+        run,
+        &run_path,
+        &["shell"],
+        &["container", "script", "workflow", "await", "return"],
+    )?;
+    let shell_path = join(&run_path, "shell");
+    let shell = as_object(required(run, &run_path, "shell")?, &shell_path)?;
+    check_keys(
+        shell,
+        &shell_path,
+        &["command", "arguments", "environment"],
+        &[],
+    )?;
+    let command = build_command(shell, &shell_path)?;
+    let arguments = match shell.get("arguments") {
+        Some(v) => build_arguments(v, &join(&shell_path, "arguments"), name, extra)?,
+        None => Vec::new(),
+    };
+    let environment = match shell.get("environment") {
+        Some(v) => build_environment(v, &join(&shell_path, "environment"), name, extra)?,
+        None => BTreeMap::new(),
+    };
+    let timeout = obj
+        .get("timeout")
+        .map(|v| build_timeout(v, &join(path, "timeout")))
+        .transpose()?;
+    let non_zero_exit = match obj.get("metadata") {
+        Some(v) => build_run_metadata(v, &join(path, "metadata"))?,
+        None => NonZeroExit::default(),
+    };
+    Ok(RunShell {
+        command,
+        arguments,
+        environment,
+        timeout,
+        non_zero_exit,
+    })
+}
+
+/// The script is never evaluated. Shell `${VAR}` inside a longer script is plain text, but a
+/// script that is one whole `${ ... }` expression is refused: it would read as if run values
+/// could become script text.
+fn build_command(shell: &Obj, path: &str) -> Res<String> {
+    let command = required_string(shell, path, "command")?;
+    if matches!(expr::classify(&command), Ok(Classified::Expression(_))) {
+        return Err(invalid(
+            &join(path, "command"),
+            "must be a literal script, not a `${ ... }` expression, because run values must never \
+             become script text; pass them in `environment` or `arguments`",
+        ));
+    }
+    Ok(command)
+}
+
+/// A string that may be empty, and is a literal or a whole-string expression of a task
+/// definition.
+fn shell_value(
+    value: &Value,
+    path: &str,
+    owner: &str,
+    field: &str,
+    extra: &[String],
+) -> Res<String> {
+    let Value::String(text) = value else {
+        return Err(wrong_type(path, "a string", value));
+    };
+    check_text(text, path, owner, field, Site::TaskDefinition, extra)?;
+    Ok(text.clone())
+}
+
+fn build_arguments(value: &Value, path: &str, owner: &str, extra: &[String]) -> Res<Vec<String>> {
+    as_array(value, path)?
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let item_path = join(path, &index.to_string());
+            shell_value(item, &item_path, owner, "run.shell.arguments", extra)
+        })
+        .collect()
+}
+
+fn build_environment(
+    value: &Value,
+    path: &str,
+    owner: &str,
+    extra: &[String],
+) -> Res<BTreeMap<String, String>> {
+    as_object(value, path)?
+        .iter()
+        .map(|(name, item)| {
+            let item_path = join(path, name);
+            if !is_identifier(name) {
+                return Err(invalid(
+                    &item_path,
+                    format!(
+                        "`{name}` is not an environment variable name (a letter or underscore, \
+                         then letters, digits or underscores)"
+                    ),
+                ));
+            }
+            let value = shell_value(item, &item_path, owner, "run.shell.environment", extra)?;
+            Ok((name.clone(), value))
+        })
+        .collect()
+}
+
+/// `timeout: { after: <duration> }`, with the duration forms of `wait`.
+fn build_timeout(value: &Value, path: &str) -> Res<Duration> {
+    let timeout = as_object(value, path)?;
+    check_keys(timeout, path, &["after"], &[])?;
+    build_duration(required(timeout, path, "after")?, &join(path, "after"))
+}
+
+/// The closed set of Workcell keys under `metadata` of a `run` task.
+fn build_run_metadata(value: &Value, path: &str) -> Res<NonZeroExit> {
+    let metadata = as_object(value, path)?;
+    check_keys(metadata, path, &["nonZeroExit"], &[])?;
+    match optional_string(metadata, path, "nonZeroExit")?.as_deref() {
+        None | Some("fail") => Ok(NonZeroExit::Fail),
+        Some("result") => Ok(NonZeroExit::Result),
+        Some(other) => Err(invalid(
+            &join(path, "nonZeroExit"),
+            format!("unknown `nonZeroExit` value `{other}`; use fail or result"),
+        )),
+    }
 }
 
 fn build_result(value: &Value, path: &str) -> Res<ResultFormat> {
@@ -708,6 +843,15 @@ fn build_for(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKin
     Ok(TaskKind::For(for_task))
 }
 
+/// A letter or underscore, then letters, digits or underscores (ASCII).
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Refuse a loop variable that hides a built-in variable, or two loop variables with one name.
 fn check_loop_names(for_task: &ForTask, task: &str, for_path: &str) -> Res<()> {
     let refuse = |field: &str, name: &str, reason: &str| WorkflowError::LoopVariable {
@@ -717,12 +861,7 @@ fn check_loop_names(for_task: &ForTask, task: &str, for_path: &str) -> Res<()> {
         reason: reason.to_owned(),
     };
     for (field, name) in [("each", for_task.each.as_str()), ("at", for_task.at_name())] {
-        let mut chars = name.chars();
-        let plain = chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !plain {
+        if !is_identifier(name) {
             return Err(refuse(
                 field,
                 name,

@@ -54,6 +54,13 @@ fn outside_at(yaml: &str, want_path: &str) {
     }
 }
 
+fn wrong_type_at(yaml: &str, want_path: &str) {
+    match err(yaml) {
+        WorkflowError::WrongType { path, .. } => assert_eq!(path, want_path),
+        other => panic!("expected WrongType at {want_path}, got {other:?}"),
+    }
+}
+
 fn unknown_at(yaml: &str, want_path: &str) {
     match err(yaml) {
         WorkflowError::UnknownField { path, .. } => assert_eq!(path, want_path),
@@ -277,7 +284,7 @@ fn top_level_excluded_constructs() {
 
 #[test]
 fn excluded_task_kinds() {
-    for kind in ["emit", "raise", "run"] {
+    for kind in ["emit", "raise"] {
         let yaml = doc(&format!("  - a:\n      {kind}: {{}}\n"));
         outside_at(&yaml, &format!("/do/0/a/{kind}"));
     }
@@ -1151,5 +1158,267 @@ fn an_empty_loop_name_is_refused() {
         "{ each: x, in: '${ .y }', at: '' }",
     ] {
         assert!(parse_workflow(&for_doc(spec, "", STEP)).is_err(), "{spec}");
+    }
+}
+
+// ---- run: shell ----
+
+/// A document with one task `a`; `body` lines are its keys.
+fn run_doc(body: &str) -> String {
+    let mut yaml = String::from("  - a:\n");
+    for line in body.lines() {
+        yaml.push_str("      ");
+        yaml.push_str(line);
+        yaml.push('\n');
+    }
+    doc(&yaml)
+}
+
+/// A document with one `run: shell` task whose `shell` mapping is `shell`.
+fn shell_doc(shell: &str) -> String {
+    run_doc(&format!("run: {{ shell: {shell} }}"))
+}
+
+fn run_of(yaml: &str) -> RunShell {
+    let wf = parse_workflow(yaml).unwrap();
+    let TaskKind::Run(run) = &wf.tasks[0].kind else {
+        panic!("expected a run task, got {:?}", wf.tasks[0].kind);
+    };
+    run.clone()
+}
+
+#[test]
+fn a_minimal_run_task_takes_the_defaults() {
+    assert_eq!(
+        run_of(&shell_doc("{ command: 'cargo test && echo done' }")),
+        RunShell {
+            command: "cargo test && echo done".into(),
+            arguments: vec![],
+            environment: BTreeMap::new(),
+            timeout: None,
+            non_zero_exit: NonZeroExit::Fail,
+        }
+    );
+    let empty = run_doc("run: { shell: { command: x } }\nmetadata: {}");
+    assert_eq!(run_of(&empty).non_zero_exit, NonZeroExit::Fail);
+}
+
+#[test]
+fn a_full_run_task_parses_to_the_model() {
+    let yaml = run_doc(
+        "run:
+  shell:
+    command: 'cargo test'
+    arguments: ['${ .branch }', 'literal', '']
+    environment:
+      BRANCH: '${ $workflow.input.branch }'
+      _mode2: fast
+timeout:
+  after: PT10M
+metadata:
+  nonZeroExit: result",
+    );
+    assert_eq!(
+        run_of(&yaml),
+        RunShell {
+            command: "cargo test".into(),
+            arguments: vec!["${ .branch }".into(), "literal".into(), String::new()],
+            environment: BTreeMap::from([
+                ("BRANCH".into(), "${ $workflow.input.branch }".into()),
+                ("_mode2".into(), "fast".into()),
+            ]),
+            timeout: Some(Duration::Iso8601("PT10M".into())),
+            non_zero_exit: NonZeroExit::Result,
+        }
+    );
+    let explicit = run_doc(
+        "run: { shell: { command: x } }
+timeout: { after: { minutes: 2 } }
+metadata: { nonZeroExit: fail }",
+    );
+    let run = run_of(&explicit);
+    assert_eq!(run.non_zero_exit, NonZeroExit::Fail);
+    assert_eq!(
+        run.timeout,
+        Some(Duration::Parts(DurationParts {
+            minutes: Some(2),
+            ..DurationParts::default()
+        }))
+    );
+}
+
+#[test]
+fn a_run_task_takes_the_common_task_fields() {
+    let yaml = run_doc(
+        "run: { shell: { command: x } }\nif: '${ true }'\nthen: end\nexport: { as: '${ . }' }",
+    );
+    let wf = parse_workflow(&yaml).unwrap();
+    assert_eq!(wf.tasks[0].then, Some(FlowDirective::End));
+    assert!(wf.tasks[0].condition.is_some());
+    assert!(wf.tasks[0].export_as.is_some());
+}
+
+#[test]
+fn a_command_that_is_an_expression_is_refused() {
+    for command in ["'${ .script }'", "'  ${ \"a\" }  '"] {
+        let yaml = shell_doc(&format!("{{ command: {command} }}"));
+        match err(&yaml) {
+            WorkflowError::InvalidValue { path, reason } => {
+                assert_eq!(path, "/do/0/a/run/shell/command");
+                assert!(reason.contains("script text"), "{reason}");
+            }
+            other => panic!("expected InvalidValue, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn shell_variables_inside_a_command_are_plain_text() {
+    for command in ["echo ${HOME}", "echo ${HOME} && ls", "${CARGO:-cargo} test"] {
+        let run = run_of(&shell_doc(&format!("{{ command: '{command}' }}")));
+        assert_eq!(run.command, command);
+    }
+}
+
+#[test]
+fn the_command_is_required_and_a_non_empty_string() {
+    assert_eq!(
+        err(&shell_doc("{}")),
+        WorkflowError::MissingField {
+            path: "/do/0/a/run/shell".into(),
+            field: "command".into()
+        }
+    );
+    invalid_at(&shell_doc("{ command: '' }"), "/do/0/a/run/shell/command");
+    wrong_type_at(&shell_doc("{ command: [ls] }"), "/do/0/a/run/shell/command");
+    assert_eq!(
+        err(&run_doc("run: {}")),
+        WorkflowError::MissingField {
+            path: "/do/0/a/run".into(),
+            field: "shell".into()
+        }
+    );
+}
+
+#[test]
+fn arguments_and_environment_have_fixed_types() {
+    for (shell, path) in [
+        ("{ command: x, arguments: { -v: y } }", "arguments"),
+        ("{ command: x, arguments: a }", "arguments"),
+        ("{ command: x, arguments: [a, 1] }", "arguments/1"),
+        ("{ command: x, environment: [a] }", "environment"),
+        ("{ command: x, environment: { A: 1 } }", "environment/A"),
+    ] {
+        wrong_type_at(&shell_doc(shell), &format!("/do/0/a/run/shell/{path}"));
+    }
+}
+
+#[test]
+fn bad_environment_names_are_refused() {
+    for name in ["1A", "A-B", "A B", "A=B", "\u{e9}", ""] {
+        let yaml = shell_doc(&format!("{{ command: x, environment: {{ '{name}': v }} }}"));
+        invalid_at(&yaml, &format!("/do/0/a/run/shell/environment/{name}"));
+    }
+}
+
+#[test]
+fn embedded_and_bad_expressions_in_arguments_and_environment_are_refused() {
+    for (shell, path) in [
+        (
+            "{ command: x, environment: { A: 'b-${ .x }' } }",
+            "environment/A",
+        ),
+        ("{ command: x, arguments: ['b-${ .x }'] }", "arguments/0"),
+        ("{ command: x, arguments: ['${ $output }'] }", "arguments/0"),
+        (
+            "{ command: x, environment: { A: '${ $secrets }' } }",
+            "environment/A",
+        ),
+    ] {
+        match err(&shell_doc(shell)) {
+            WorkflowError::BadExpression { path: at, .. } => {
+                assert_eq!(at, format!("/do/0/a/run/shell/{path}"));
+            }
+            other => panic!("expected BadExpression, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn loop_variables_are_visible_to_a_run_task_in_a_for() {
+    let yaml = doc("  - f:
+      for: { each: item, in: '${ [1] }' }
+      do:
+        - a:
+            run: { shell: { command: x, arguments: ['${ $item }'] } }
+");
+    parse_workflow(&yaml).unwrap();
+}
+
+#[test]
+fn other_run_kinds_are_outside_the_subset() {
+    for key in ["container", "script", "workflow", "await", "return"] {
+        let yaml = run_doc(&format!("run: {{ {key}: {{}} }}"));
+        outside_at(&yaml, &format!("/do/0/a/run/{key}"));
+    }
+}
+
+#[test]
+fn unknown_keys_of_a_run_task_name_their_path() {
+    let shell = "shell: { command: x }";
+    for (body, path) in [
+        (format!("run: {{ {shell}, bogus: 1 }}"), "run/bogus"),
+        (
+            "run: { shell: { command: x, stdin: y } }".to_owned(),
+            "run/shell/stdin",
+        ),
+        (
+            format!("run: {{ {shell} }}\nmetadata: {{ nonzeroExit: fail }}"),
+            "metadata/nonzeroExit",
+        ),
+        (
+            format!("run: {{ {shell} }}\ntimeout: {{ before: PT1S }}"),
+            "timeout/before",
+        ),
+        (format!("run: {{ {shell} }}\nbogus: 1"), "bogus"),
+    ] {
+        unknown_at(&run_doc(&body), &format!("/do/0/a/{path}"));
+    }
+}
+
+#[test]
+fn bad_run_metadata_values_are_refused() {
+    let run = "run: { shell: { command: x } }";
+    for metadata in ["{ nonZeroExit: ignore }", "{ nonZeroExit: Fail }"] {
+        let yaml = run_doc(&format!("{run}\nmetadata: {metadata}"));
+        invalid_at(&yaml, "/do/0/a/metadata/nonZeroExit");
+    }
+    let yaml = run_doc(&format!("{run}\nmetadata: {{ nonZeroExit: true }}"));
+    wrong_type_at(&yaml, "/do/0/a/metadata/nonZeroExit");
+}
+
+#[test]
+fn bad_run_timeouts_are_refused() {
+    let run = "run: { shell: { command: x } }";
+    let yaml = run_doc(&format!("{run}\ntimeout: {{ after: 10m }}"));
+    invalid_at(&yaml, "/do/0/a/timeout/after");
+    let yaml = run_doc(&format!("{run}\ntimeout: PT1S"));
+    wrong_type_at(&yaml, "/do/0/a/timeout");
+    assert_eq!(
+        err(&run_doc(&format!("{run}\ntimeout: {{}}"))),
+        WorkflowError::MissingField {
+            path: "/do/0/a/timeout".into(),
+            field: "after".into()
+        }
+    );
+}
+
+#[test]
+fn timeout_and_metadata_are_still_outside_the_subset_on_other_tasks() {
+    for field in ["timeout", "metadata"] {
+        let yaml = run_doc(&format!(
+            "call: agent-session:1.0.0@default\nwith: {{ agent: a, prompt: p, cwd: /work }}\n{field}: {{}}"
+        ));
+        outside_at(&yaml, &format!("/do/0/a/{field}"));
     }
 }

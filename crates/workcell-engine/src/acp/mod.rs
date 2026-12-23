@@ -8,8 +8,8 @@ mod env_rules;
 mod error;
 mod executor;
 mod harness;
-mod process;
-mod session;
+pub(crate) mod process;
+pub(crate) mod session;
 mod turn;
 
 pub use crate::config::HarnessEnvironment;

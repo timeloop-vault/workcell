@@ -133,12 +133,27 @@ pub(crate) fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || std::path::Path::new(path).is_absolute()
 }
 
-/// The `sessions_root`, `harness_user`, `sandbox` and `model_proxy` sections.
+/// Whether a list of allowed hosts holds an empty entry.
+fn has_empty_domain(domains: &[String]) -> bool {
+    domains.iter().any(String::is_empty)
+}
+
+/// The `sessions_root`, `workspace`, `command_timeout_seconds`, `command_allowed_domains`,
+/// `harness_user`, `sandbox` and `model_proxy` sections.
 fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
     if let Some(root) = &config.sessions_root
         && !is_absolute(root)
     {
         return Err(ConfigError::RelativeSessionsRoot);
+    }
+    if config.workspace.as_deref().is_some_and(|w| !is_absolute(w)) {
+        return Err(ConfigError::RelativeWorkspace);
+    }
+    if config.command_timeout_seconds == Some(0) {
+        return Err(ConfigError::ZeroCommandTimeout);
+    }
+    if has_empty_domain(&config.command_allowed_domains) {
+        return Err(ConfigError::EmptyCommandAllowedDomain);
     }
     if let Some(user) = &config.harness_user {
         // One range check, the engine's, so the two cannot drift.
@@ -161,6 +176,9 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
                 if let Some((key, _)) = keys.into_iter().find(|(_, present)| *present) {
                     return Err(ConfigError::SandboxNoneWithOption { key });
                 }
+                if !config.command_allowed_domains.is_empty() {
+                    return Err(ConfigError::CommandAllowedDomainsWithoutSandbox);
+                }
             }
             SandboxKind::Srt => {
                 if sandbox.command.as_deref() == Some("") {
@@ -171,9 +189,8 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
                 }
                 if sandbox
                     .allowed_domains
-                    .iter()
-                    .flatten()
-                    .any(String::is_empty)
+                    .as_deref()
+                    .is_some_and(has_empty_domain)
                 {
                     return Err(ConfigError::EmptyAllowedDomain);
                 }
@@ -640,6 +657,66 @@ mod tests {
             err(&with_tail("sessions_root: sessions\n")),
             ConfigError::RelativeSessionsRoot
         ));
+    }
+
+    #[test]
+    fn workspace_and_command_timeout_load_and_are_validated() {
+        let config = load(SAMPLE).unwrap();
+        assert!(config.workspace.is_none() && config.command_timeout_seconds.is_none());
+        let config = load(&with_tail(
+            "workspace: /work\ncommand_timeout_seconds: 90\n",
+        ))
+        .unwrap();
+        assert_eq!(config.workspace.as_deref(), Some("/work"));
+        assert_eq!(config.command_timeout_seconds, Some(90));
+        assert!(matches!(
+            err(&with_tail("workspace: work\n")),
+            ConfigError::RelativeWorkspace
+        ));
+        assert!(matches!(
+            err(&with_tail("command_timeout_seconds: 0\n")),
+            ConfigError::ZeroCommandTimeout
+        ));
+        assert!(load(&with_tail("command_timeout_seconds: -1\n")).is_err());
+    }
+
+    #[test]
+    fn command_allowed_domains_load_and_refuse_an_empty_entry() {
+        assert_eq!(
+            load(SAMPLE).unwrap().command_allowed_domains,
+            Vec::<String>::new()
+        );
+        let config = load(&with_tail(
+            "command_allowed_domains: [git.example.com, '*.example.org']\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            config.command_allowed_domains,
+            ["git.example.com", "*.example.org"]
+        );
+        assert!(matches!(
+            err(&with_tail(
+                "command_allowed_domains: [git.example.com, \"\"]\n"
+            )),
+            ConfigError::EmptyCommandAllowedDomain
+        ));
+        assert!(load(&with_tail("command_allowed_domains: git.example.com\n")).is_err());
+    }
+
+    #[test]
+    fn command_allowed_domains_need_a_sandbox_that_enforces_them() {
+        let yaml = |kind: &str, list: &str| {
+            with_tail(&format!(
+                "sandbox:\n  kind: {kind}\ncommand_allowed_domains: {list}\n"
+            ))
+        };
+        assert!(matches!(
+            err(&yaml("none", "[git.example.com]")),
+            ConfigError::CommandAllowedDomainsWithoutSandbox
+        ));
+        assert!(load(&yaml("none", "[]")).is_ok());
+        let config = load(&yaml("srt", "[git.example.com]")).unwrap();
+        assert_eq!(config.command_allowed_domains, ["git.example.com"]);
     }
 
     #[test]

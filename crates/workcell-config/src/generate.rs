@@ -92,6 +92,9 @@ pub fn generate_for(
             .clone()
             .unwrap_or_else(|| DEFAULT_SESSIONS_ROOT.to_string()),
         harness_user: config.harness_user,
+        workspace: config.workspace.clone(),
+        command_timeout_seconds: config.command_timeout_seconds,
+        command_allowed_domains: config.command_allowed_domains.clone(),
         gateway: gateway_config(gateway.as_ref(), proxy_host.as_deref()),
         sandbox: sandbox_config(
             config,
@@ -435,6 +438,36 @@ mod tests {
             json["harness_user"],
             serde_json::json!({"uid": 1000, "gid": 1001})
         );
+    }
+
+    #[test]
+    fn command_allowed_domains_are_emitted_only_when_set() {
+        let out = files_for(&minimal("claude-code"), CLAUDE);
+        let text = &find(&out, ENGINE_JSON_PATH).contents;
+        assert!(!text.contains("command_allowed_domains"));
+        let yaml = format!(
+            "{}command_allowed_domains: [git.example.com, a.example.org]\n",
+            minimal("claude-code")
+        );
+        let engine = engine(&files_for(&yaml, CLAUDE));
+        assert_eq!(
+            engine.command_allowed_domains,
+            ["git.example.com", "a.example.org"]
+        );
+    }
+
+    #[test]
+    fn workspace_and_command_timeout_are_emitted_only_when_set() {
+        let out = files_for(&minimal("claude-code"), CLAUDE);
+        let text = &find(&out, ENGINE_JSON_PATH).contents;
+        assert!(!text.contains("workspace") && !text.contains("command_timeout"));
+        let yaml = format!(
+            "{}workspace: /work\ncommand_timeout_seconds: 90\n",
+            minimal("claude-code")
+        );
+        let engine = engine(&files_for(&yaml, CLAUDE));
+        assert_eq!(engine.workspace.as_deref(), Some("/work"));
+        assert_eq!(engine.command_timeout_seconds, Some(90));
     }
 
     /// Generation never depends on the host: a config with a harness user generates, and what it

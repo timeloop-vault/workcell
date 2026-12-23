@@ -3,7 +3,7 @@
 
 use thiserror::Error;
 
-use crate::model::{DurationError, FlowDirective, Task, TaskKind, Workflow};
+use crate::model::{Duration, DurationError, FlowDirective, Task, TaskKind, Workflow};
 use crate::path::{
     ROOT_LIST, catch_list_path, for_pass_path, nested_list_path, task_path, try_attempt_path,
 };
@@ -41,6 +41,22 @@ pub enum ValidateError {
         source: DurationError,
     },
 
+    /// A `timeout.after` that cannot be turned into a time span the engine can wait for.
+    #[error("{path}: `timeout.after` duration: {source}")]
+    BadRunTimeout {
+        /// Path of the `run` task.
+        path: String,
+        /// Why the duration cannot be used.
+        source: DurationError,
+    },
+
+    /// A `timeout.after` of zero, which no command could meet.
+    #[error("{path}: `timeout.after` must be greater than zero")]
+    ZeroRunTimeout {
+        /// Path of the `run` task.
+        path: String,
+    },
+
     /// A `catch.retry.delay` that cannot be turned into a time span the engine can sleep for.
     #[error("{path}: `catch.retry.delay`: {source}")]
     BadRetryDelay {
@@ -61,7 +77,8 @@ pub fn validate(workflow: &Workflow) -> Result<(), ValidateError> {
 }
 
 /// Reject, anywhere in the tree, what this slice cannot execute: unsupported constructs, data flow
-/// on switches, a `wait` duration that cannot be slept, and a `then` that does not jump forward.
+/// on switches, a `wait` duration that cannot be slept, a `run` timeout that cannot be used, and a
+/// `then` that does not jump forward.
 fn validate_list(tasks: &[Task], list_path: &str) -> Result<(), ValidateError> {
     for (index, task) in tasks.iter().enumerate() {
         let path = task_path(list_path, index, task);
@@ -121,10 +138,31 @@ fn validate_list(tasks: &[Task], list_path: &str) -> Result<(), ValidateError> {
                 }
                 continue;
             }
+            TaskKind::Run(spec) => {
+                if let Some(after) = &spec.timeout {
+                    check_timeout(after, &path)?;
+                }
+                continue;
+            }
             TaskKind::Fork(_) => "fork",
             TaskKind::Listen(_) => "listen",
         };
         return Err(unsupported(format!("`{construct}`")));
+    }
+    Ok(())
+}
+
+/// A command step's time limit must convert, and must leave the command some time.
+fn check_timeout(after: &Duration, path: &str) -> Result<(), ValidateError> {
+    let limit =
+        std::time::Duration::try_from(after).map_err(|source| ValidateError::BadRunTimeout {
+            path: path.to_owned(),
+            source,
+        })?;
+    if limit.is_zero() {
+        return Err(ValidateError::ZeroRunTimeout {
+            path: path.to_owned(),
+        });
     }
     Ok(())
 }
@@ -185,6 +223,48 @@ mod tests {
 ",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_run_task_is_executable_with_and_without_a_timeout() {
+        check(
+            "
+  - a: { run: { shell: { command: 'true' } } }
+  - b: { run: { shell: { command: 'true' } }, timeout: { after: PT0.001S } }
+",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_zero_run_timeout_is_refused() {
+        for after in ["PT0S", "{ seconds: 0 }"] {
+            let err = check(&format!(
+                "  - a: {{ run: {{ shell: {{ command: x }} }}, timeout: {{ after: {after} }} }}\n"
+            ))
+            .unwrap_err();
+            assert!(
+                matches!(&err, ValidateError::ZeroRunTimeout { path } if path == "/do/0/a"),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_timeout_that_overflows_is_named_with_its_path() {
+        let text = message(
+            "
+  - group:
+      do:
+        - t:
+            run: { shell: { command: x } }
+            timeout: { after: { days: 18446744073709551615 } }
+",
+        );
+        assert!(
+            text.starts_with("/do/0/group/do/0/t: `timeout.after` duration: "),
+            "{text}"
+        );
     }
 
     #[test]

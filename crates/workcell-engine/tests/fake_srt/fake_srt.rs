@@ -1,16 +1,21 @@
 //! A stand-in for `srt` in the integration tests.
 //!
 //! It accepts exactly `--settings <file> -- <command...>`. It writes `fake-srt-record.json` next
-//! to the settings file (its argv, the parsed settings, the sorted names of its environment and
-//! the name-to-value map of it; values are test paths and fixed test strings),
+//! to the settings file (its argv, its working directory, the parsed settings, the sorted names of
+//! its environment and the name-to-value map of it; values are test paths and fixed test strings),
 //! then runs the wrapped command with inherited stdio and exits with its exit code. A leading
 //! `env NAME=VALUE ...` in the wrapped command is interpreted here, because `env` does not exist
 //! on Windows.
+//!
+//! When the first writable path holds a file named [`REMOVE_MARKER`], that directory is deleted
+//! before the command runs: a workspace that goes away between the engine's check and its use.
 
 use std::path::Path;
 use std::process::{Command, exit};
 
 use serde_json::{Value, json};
+
+const REMOVE_MARKER: &str = "fake-srt-remove-this-directory";
 
 fn die(message: &str) -> ! {
     eprintln!("fake-srt: {message}");
@@ -44,6 +49,7 @@ fn main() {
         .collect();
     let record = json!({
         "argv": std::env::args().collect::<Vec<_>>(),
+        "cwd": std::env::current_dir().ok(),
         "settings": parsed,
         "env_names": names,
         "env": values,
@@ -51,6 +57,13 @@ fn main() {
     let record_path = settings_path.with_file_name("fake-srt-record.json");
     if let Err(e) = std::fs::write(&record_path, record.to_string()) {
         die(&format!("cannot write the record: {e}"));
+    }
+
+    if let Some(first) = parsed["filesystem"]["allowWrite"][0].as_str()
+        && Path::new(first).join(REMOVE_MARKER).is_file()
+        && let Err(e) = std::fs::remove_dir_all(first)
+    {
+        die(&format!("cannot remove {first}: {e}"));
     }
 
     let mut rest = wrapped;

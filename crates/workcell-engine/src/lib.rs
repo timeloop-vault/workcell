@@ -4,11 +4,13 @@
 //! ([`expr`]) and the static checks live in the `workcell-workflow` crate
 //! (docs/adr/0030-workcell-workflow-crate.md) and are re-exported here. This crate holds the
 //! append-only SQLite [`EventLog`], the thin [`Engine`] trait with its in-process [`LocalEngine`],
-//! and the [`StepExecutor`] trait that runs one agent step. The engine runs `do` lists of agent
-//! steps and resumes a run from the log; some constructs parse but are not executable yet
-//! (docs/adr/0014-workflow-engine-skeleton.md).
+//! the [`StepExecutor`] trait that runs one agent step, and the [`command::CommandRunner`] that
+//! runs one command step (`run: shell`) in its own sandbox, in the configured workspace. The
+//! engine runs `do` lists of agent and command steps and resumes a run from the log; some
+//! constructs parse but are not executable yet (docs/adr/0014-workflow-engine-skeleton.md).
 
 pub mod acp;
+pub mod command;
 pub mod config;
 pub mod engine;
 pub mod event_log;

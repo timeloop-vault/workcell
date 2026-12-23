@@ -33,6 +33,16 @@ pub struct WorkcellConfig {
     /// The uid and gid the harness runs as. Optional; both fields are required when present.
     #[serde(default)]
     pub harness_user: Option<HarnessUser>,
+    /// The directory the run works in. Optional; an absolute path.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// The time limit of a command step that names none, in seconds. Optional; above zero.
+    #[serde(default)]
+    pub command_timeout_seconds: Option<u64>,
+    /// Hosts command steps may reach under the srt sandbox. Optional; empty (no network) when
+    /// absent. Agent steps use `sandbox.allowed_domains`.
+    #[serde(default)]
+    pub command_allowed_domains: Vec<String>,
     /// How harnesses are sandboxed. Optional; the default is strict srt.
     #[serde(default)]
     pub sandbox: Option<SandboxSettings>,

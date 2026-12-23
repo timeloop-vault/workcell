@@ -94,7 +94,8 @@ pub enum Site {
     WorkflowInput,
     /// A task's `input.from`.
     TaskInput,
-    /// A task definition: `with.prompt`, `with.cwd`.
+    /// A task definition: `with.prompt`, `with.cwd`, `run.shell.arguments`,
+    /// `run.shell.environment`.
     TaskDefinition,
     /// A task's `output.as`.
     TaskOutput,

@@ -21,7 +21,7 @@ agent-client-protocol = { workspace = true, features = ["stdio"] }
 # tokio's `process` feature plus `tokio-util`. `futures-lite` reads stderr from those pipes.
 async-process.workspace = true
 futures-lite.workspace = true
-tokio = { workspace = true, features = ["rt", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
 
 # Kills the harness's process group on Unix without `unsafe` (a safe wrapper over kill(2)).
 [target.'cfg(unix)'.dependencies]
