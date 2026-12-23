@@ -23,7 +23,7 @@ the design is in [`architecture.md`](architecture.md).
   [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (roadmap N4). Implemented in
   the engine.
 - The command step (`run: shell`, roadmap N1) and the creation of the workspace (part of N10),
-  recorded in [ADR-0034](adr/0034-command-step.md) (Proposed). See
+  recorded in [ADR-0034](adr/0034-command-step.md) (Accepted). See
   [Figure 14](architecture.md#figure-14-a-command-step-next-to-an-agent-step).
 - Seven spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:

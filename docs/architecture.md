@@ -45,7 +45,7 @@ Serverless Workflow ([ADR-0008](adr/0008-workflow-format-serverless-workflow-sub
 step is the custom call `agent-session:<version>@default`; a session lives inside one task, and a
 later step can continue it. A command step is `run: shell`: one shell script in its own sandbox,
 with no harness, no secrets and by default no network, in the configured workspace (Figure 14;
-[ADR-0034](adr/0034-command-step.md), Proposed). The engine is the single decision point for
+[ADR-0034](adr/0034-command-step.md), Accepted). The engine is the single decision point for
 harness permission requests
 and answers each one from the step's policy ([ADR-0013](adr/0013-harness-permission-policy.md),
 Accepted). Crate: [`crates/workcell-engine`](../crates/workcell-engine). The typed model, the
@@ -1614,7 +1614,7 @@ not built (roadmap N10). Also not built: network profiles per step. So clone and
 forge git route wait for them (N5). The HTTP step (N2) is not built either.
 
 Renders: `crates/workcell-engine/src/command.rs`, `engine.rs` and `config.rs`, and the "Workflow
-engine" component above ([ADR-0034](adr/0034-command-step.md), Proposed). Non-normative: the text
+engine" component above ([ADR-0034](adr/0034-command-step.md), Accepted). Non-normative: the text
 is authoritative.
 
 ## Platforms and hardware

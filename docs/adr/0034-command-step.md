@@ -1,6 +1,6 @@
 # 0034. The command step: `run: shell`
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context
