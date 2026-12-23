@@ -365,8 +365,9 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
   since each run. It needs `up` to have built the image and loaded the profile.
 - `container.sh check`: as `run.sh check`. Check 5 is always NOT RUN and does not change the code.
 - `container.sh down`: stop the processes, remove the container, the token copy and the stage dir,
-  release the AppArmor profile. If docker cannot say whether the container is there, nothing is
-  changed, the exit code is 1, and `purge` stops there too.
+  release the AppArmor profile. If docker cannot say whether the container is there, only the
+  token copy is removed; the container, the stage dir and the profile stay, the exit code is 1,
+  and `purge` stops there too.
 - `container.sh purge`: `down`, then remove the image, the buildx builder
   `workcell-e2e-container` and the work dir.
 - `container.sh all`: `up`, `probe`, `check`, `down`. The probe only reports.
@@ -1334,6 +1335,7 @@ The same two beds, with check 8 (command steps) in the run.
 - arm64 and SELinux hosts.
 - A reproduction of CVE-2026-87766.
 - A deliberate break of check 7 item G.
+- `shellcheck` on the changed scripts.
 
 ## Result of the Rust checks in container mode on 2026-12-23
 

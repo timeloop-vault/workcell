@@ -485,15 +485,25 @@ want 0 m-check-same oc check
 reset; tokfile
 want 0 u-up env WORKCELL_E2E_TOKEN_FILE="$T/key" bash "$C" up
 : > "$S/daemon.fail"
-want 1 u-down bash "$C" down
-has "$T/out" "cannot tell" u-down-msg
-[ -f "$CW/secret/wce2e/token" ] && [ -d "$CW/stage" ] && [ -f "$CW/completed" ] && [ -f "$S/ctr" ] && ok || bad u-down-changed
+# down, purge and all remove the token copy and nothing else
+copy() { [ -e "$CW/secret/wce2e/token" ] || { mkdir -p "$CW/secret/wce2e"; echo sk-test-not-a-real-key > "$CW/secret/wce2e/token"; }; }
+for cmd in down purge all; do
+  copy
+  want 1 u-$cmd bash "$C" $cmd
+  has "$T/out" "cannot tell" u-$cmd-msg
+  has "$T/out" "removed: the token copy" u-$cmd-removed-msg
+  has "$T/out" "left: container" u-$cmd-left-msg
+  [ ! -e "$CW/secret" ] && ok || bad u-$cmd-token-left
+  [ -d "$CW/stage" ] && [ -f "$S/ctr" ] && [ -e "$S/img.workcell-e2e-container_dev" ] && ok || bad u-$cmd-changed
+  # `all` starts with an `up`, which drops the marker itself
+  [ $cmd = all ] || { [ -f "$CW/completed" ] && ok || bad u-$cmd-marker-gone; }
+  [ $cmd != purge ] || has "$T/out" "nothing more was removed" u-purge-stops
+done
 has "$S/profiles" workcell-srt u-profile-kept
 hasnt "$S/log" "unload" u-no-unload
-want 1 u-purge bash "$C" purge
-[ -f "$CW/secret/wce2e/token" ] && ok || bad u-purge-changed
-has "$T/out" "nothing was removed" u-purge-msg
 want 1 u-check bash "$C" check
+# a failed up that never got to the token step leaves an existing copy alone
+copy
 want 1 u-reup bash "$C" up
 [ -f "$CW/secret/wce2e/token" ] && ok || bad u-reup-removed-token
 rm "$S/daemon.fail"; want 0 u-down-again bash "$C" down

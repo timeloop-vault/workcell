@@ -137,7 +137,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   profile, recovery of an interrupted import. It is shell today, against the shell rule of
   [AGENTS.md](../AGENTS.md). The shell then only builds the image, copies the program out and
   starts it. The stub tests in `scripts/live-e2e/test-drivers.sh` become unit tests.
-- Then, on the build VM: run the ported live checks in pod mode, in claude
+- Then, on a Linux Docker host with k3s: run the ported live checks in pod mode, in claude
   mode and in opencode mode, with check 5 (opencode mode) and check 8. Until then the proof that
   no check got weaker is open in pod mode, and no drivers of this version have run on k3s. Record
   the results in the [live-e2e README](../scripts/live-e2e/README.md).

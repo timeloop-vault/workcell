@@ -22,7 +22,8 @@
 #   down   stop the processes, remove the container, the token copy and the stage dir, unload the
 #          AppArmor profile if the bed loaded it and pod mode does not use it. A failing step
 #          warns, the rest still runs, the exit code is 1. If docker cannot say whether the
-#          container is there, nothing is changed (`purge` then stops too).
+#          container is there, only the token copy is removed; the container, the stage dir and
+#          the profile stay, the exit code is 1 (`purge` then stops too).
 #   purge  down, then remove the image, the buildx builder `workcell-e2e-container` (with its base
 #          images and build cache) and the work dir. No machine-wide prune. A failed `down` does not
 #          stop purge; the exit code is then non-zero. If `up` loaded a profile under another
@@ -289,8 +290,12 @@ cmd_down() {
   UNSURE=
   stage "down: stop processes and remove the container"
   if ! owner=$(ctr_owner); then
-    echo "WARNING: cannot tell whether container $CTR is there; nothing was changed" >&2
     UNSURE=1
+    echo "WARNING: cannot tell whether container $CTR is there" >&2
+    # The token does not wait for docker: a container that may still run needs no token copy to be
+    # stopped safely later.
+    if remove_token_copy; then echo "removed: the token copy $SECDIR and $WORK/token-state, if present"; fi
+    echo "left: container $CTR (if it exists), stage dir $STAGE, AppArmor profile $AA_NAME"
     return 1
   fi
   setup_clear || rc=1
@@ -305,7 +310,8 @@ cmd_down() {
     absent) echo "no container $CTR" ;;
   esac
   stage "down: remove the token copy and the stage dir"
-  # The token copy goes whenever it exists under the work dir, marker or not.
+  # The token copy goes whenever it exists under the work dir, marker or not. The path above for
+  # a docker that gives no answer removes it too.
   if remove_token_copy; then echo "no token copy left"; else rc=1; fi
   remove_stage
   stage "down: release the AppArmor profile $AA_NAME"
@@ -323,7 +329,7 @@ cmd_purge() {
   guard_paths
   local rc=0 down_rc=0 keep=
   cmd_down || down_rc=$?
-  [ -z "$UNSURE" ] || { echo "WARNING: purge stops here; nothing was removed" >&2; return 1; }
+  [ -z "$UNSURE" ] || { echo "WARNING: purge stops here; nothing more was removed" >&2; return 1; }
   [ "$down_rc" = 0 ] || { echo "WARNING: down failed (exit $down_rc); purge goes on and exits non-zero" >&2; rc=1; }
   stage "purge: image, builder, work dir"
   purge_docker
