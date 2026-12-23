@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Step sandbox profiles and .git protection</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfaf7;
+    --fg: #1f2328;
+    --muted: #57606a;
+    --accent: #0b5fc4;
+    --accent-2: #b35900;
+    --surface: #ffffff;
+    --border: #c9ced6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c;
+      --fg: #e6e8eb;
+      --muted: #a3acb8;
+      --accent: #6cb0ff;
+      --accent-2: #ffb454;
+      --surface: #1d2229;
+      --border: #3a424d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 2rem 1rem 4rem;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 1.125rem;
+    line-height: 1.6;
+    text-align: left;
+  }
+  main { max-width: 76rem; margin: 0 auto; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; }
+  h2 { font-size: 1.4rem; margin: 2.5rem 0 1rem; }
+  a { color: var(--accent); }
+  code { overflow-wrap: anywhere; }
+  .lede { color: var(--muted); margin: 0 0 1rem; }
+  .scene {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+    align-items: start;
+  }
+  @media (min-width: 60rem) {
+    .scene { grid-template-columns: 3fr 2fr; }
+    .scene.wide { grid-template-columns: 1fr; }
+  }
+  figure {
+    margin: 0;
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+  }
+  figure svg { width: 100%; height: auto; display: block; color: var(--fg); }
+  figcaption { margin-top: .75rem; font-weight: 600; }
+  .source { margin: .5rem 0 0; font-size: .9rem; color: var(--muted); }
+  ol.steps { margin: 0; padding-left: 1.5rem; }
+  ol.steps li { margin-bottom: .9rem; padding-left: .25rem; }
+  ol.steps li::marker { color: var(--accent); font-weight: 700; }
+  .list li { margin-bottom: .6rem; }
+
+  /* Box, badge and arrow styling: variables and currentColor only. */
+  .box { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
+  .deny { fill: var(--surface); stroke: var(--accent-2); stroke-width: 2.5; }
+  .later { fill: var(--surface); stroke: var(--muted); stroke-width: 2; stroke-dasharray: 8 6; }
+  .zone { fill: none; stroke: var(--muted); stroke-width: 2; stroke-dasharray: 8 6; }
+  .guard { fill: var(--accent); }
+  .badge { fill: var(--accent); }
+  .badge-n { fill: var(--bg); font: 700 16px system-ui, sans-serif; text-anchor: middle; }
+  .label { fill: currentColor; font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+  .small { fill: currentColor; font: 400 13px system-ui, sans-serif; text-anchor: middle; }
+  .left { text-anchor: start; }
+  .tag { fill: var(--muted); font: 600 14px system-ui, sans-serif; text-anchor: start; }
+  .arrow { stroke: var(--accent); stroke-width: 3; fill: none; }
+  .future { stroke: var(--muted); stroke-width: 2.5; stroke-dasharray: 7 6; fill: none; }
+  .stub { stroke: var(--accent-2); stroke-width: 3; stroke-dasharray: 5 4; fill: none; }
+  .cross { stroke: var(--accent-2); stroke-width: 4; fill: none; }
+  .head { fill: var(--accent); }
+  .head-future { fill: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Step sandbox profiles and <code>.git</code> protection</h1>
+  <p class="lede">What each step can reach, what an agent can write in <code>.git</code>, and what
+  bounds a push. This explains ADR-0037, which is Proposed. The code and its tests exist. A clone
+  and a push ran through the built route with the generated config on 2026-12-23, with real srt and
+  two users, in container mode (ADR-0037, "Live results"). The permanent checks passed on the
+  final code in container mode. Not in pod mode.</p>
+
+  <h2>1. Who can reach what</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 660 620" role="img" aria-label="Each sandbox profile reaches at most its own loopback listener: the agent reaches the model listener, the forge-git step reaches the git route, the workspace step reaches no loopback port, and nothing outside the container reaches any listener.">
+          <defs>
+            <marker id="h1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="h1f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path class="head-future" d="M0 0 L10 5 L0 10 z"/></marker>
+          </defs>
+
+          <rect class="zone" x="6" y="8" width="496" height="500" rx="16"/>
+          <text class="tag" x="42" y="32">One container</text>
+          <rect class="zone" x="292" y="42" width="200" height="452" rx="14"/>
+          <text class="label" x="392" y="66">agentgateway</text>
+          <text class="small" x="392" y="84">listens on 127.0.0.1 only</text>
+
+          <!-- agent step -->
+          <rect class="box" x="24" y="96" width="200" height="66" rx="12"/>
+          <text class="label" x="124" y="122">Agent step</text>
+          <text class="small" x="124" y="144">sandbox, agent profile</text>
+          <line class="stub" x1="44" y1="162" x2="44" y2="180"/>
+          <path class="cross" d="M37 181 L51 195 M51 181 L37 195"/>
+          <text class="small left" x="60" y="186">refused: git route,</text>
+          <text class="small left" x="60" y="202">API route</text>
+
+          <!-- workspace step -->
+          <rect class="box" x="24" y="222" width="200" height="66" rx="12"/>
+          <text class="label" x="124" y="248">Workspace step</text>
+          <text class="small" x="124" y="270">the default for a run step</text>
+          <line class="stub" x1="44" y1="288" x2="44" y2="304"/>
+          <path class="cross" d="M37 305 L51 319 M51 305 L37 319"/>
+          <text class="small left" x="60" y="317">refused: any loopback port</text>
+
+          <!-- forge-git step -->
+          <rect class="box" x="24" y="340" width="200" height="66" rx="12"/>
+          <text class="label" x="124" y="366">Forge-git step</text>
+          <text class="small" x="124" y="388">run step, profile: forge-git</text>
+          <line class="stub" x1="44" y1="406" x2="44" y2="422"/>
+          <path class="cross" d="M37 423 L51 437 M51 423 L37 437"/>
+          <text class="small left" x="60" y="435">refused: model listener</text>
+
+          <!-- engine -->
+          <rect class="box" x="24" y="448" width="200" height="46" rx="12"/>
+          <text class="label" x="124" y="468">Engine</text>
+          <text class="small" x="124" y="485">no sandbox</text>
+
+          <!-- listeners -->
+          <rect class="box" x="304" y="96" width="176" height="66" rx="12"/>
+          <text class="label" x="392" y="134">Model listener</text>
+          <rect class="box" x="304" y="340" width="176" height="66" rx="12"/>
+          <text class="label" x="392" y="366">Git route</text>
+          <text class="small" x="392" y="388">one repository</text>
+          <rect class="later" x="304" y="426" width="176" height="60" rx="12"/>
+          <text class="label" x="392" y="444">API route</text>
+          <text class="small" x="392" y="461">engine only; not built</text>
+          <text class="small" x="392" y="477">in this change</text>
+
+          <!-- outside -->
+          <rect class="box" x="520" y="96" width="132" height="66" rx="12"/>
+          <text class="label" x="586" y="124">Model</text>
+          <text class="label" x="586" y="144">provider</text>
+          <rect class="box" x="520" y="340" width="132" height="66" rx="12"/>
+          <text class="label" x="586" y="379">Forge</text>
+          <text class="small" x="580" y="430">token added here</text>
+          <text class="small" x="580" y="446">(git route to forge)</text>
+
+          <!-- allowed arrows -->
+          <line class="arrow" x1="226" y1="129" x2="300" y2="129" marker-end="url(#h1)"/>
+          <line class="arrow" x1="482" y1="129" x2="516" y2="129" marker-end="url(#h1)"/>
+          <line class="arrow" x1="226" y1="373" x2="300" y2="373" marker-end="url(#h1)"/>
+          <line class="arrow" x1="482" y1="373" x2="516" y2="373" marker-end="url(#h1)"/>
+          <line class="future" x1="226" y1="470" x2="300" y2="458" marker-end="url(#h1f)"/>
+
+          <!-- outside the container -->
+          <rect class="box" x="292" y="554" width="200" height="54" rx="12"/>
+          <text class="label" x="392" y="586">Outside the container</text>
+          <line class="stub" x1="340" y1="552" x2="340" y2="532"/>
+          <path class="cross" d="M333 517 L347 531 M347 517 L333 531"/>
+          <text class="small left" x="358" y="529">refused: any listener</text>
+
+          <circle class="badge" cx="24" cy="96" r="15"/><text class="badge-n" x="24" y="102">1</text>
+          <circle class="badge" cx="24" cy="340" r="15"/><text class="badge-n" x="24" y="346">2</text>
+          <circle class="badge" cx="262" cy="349" r="15"/><text class="badge-n" x="262" y="355">3</text>
+          <circle class="badge" cx="292" cy="42" r="15"/><text class="badge-n" x="292" y="48">4</text>
+          <circle class="badge" cx="224" cy="448" r="15"/><text class="badge-n" x="224" y="454">5</text>
+        </svg>
+        <figcaption>Figure 1: each sandbox reaches at most its own loopback listener. A solid arrow
+        is allowed,
+        a stub with a cross is refused, a dashed arrow is future work.</figcaption>
+      </figure>
+      <p class="source">Renders ADR-0037 sections D1, D2 and D3; the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li><strong>The step kind picks the profile.</strong> Every agent step gets the agent
+      profile: the model listener, plus the configured <code>allowed_domains</code>. A
+      <code>run</code> step gets the workspace profile: <code>command_allowed_domains</code>,
+      empty by default, and no loopback. An agent with no model proxy entry today, such as
+      opencode, gets none here either. So agent and workspace steps also reach the hosts
+      configured for them, which the figure does not show.</li>
+      <li><strong>The one workflow choice.</strong> A <code>run</code> step can set
+      <code>metadata: { profile: forge-git }</code>. An agent step cannot. The engine uses the
+      workflow it read at run start, so an agent cannot widen a profile by editing files. Without
+      a git route or without a sandbox, a workflow with such a step is refused before the run is
+      recorded.</li>
+      <li><strong>Two allow-list entries open one port.</strong> Forge-git lists
+      <code>git-route.workcell.internal:&lt;port&gt;</code> and
+      <code>127.0.0.1:&lt;port&gt;</code>, and nothing else. An agent step gets the model name
+      without a port and <code>127.0.0.1:&lt;model port&gt;</code>. Both entries are needed, and
+      every other loopback port is refused. The engine adds the literals from the config fields
+      <code>model_loopback_port</code> and <code>git_route</code>. A loopback address written by
+      hand in a domain list is a config error. <code>serve</code> refuses to start when the git
+      route name does not resolve to 127.0.0.1 only.</li>
+      <li><strong>The listeners bind 127.0.0.1 only.</strong> Nothing outside the container can
+      reach them. A process inside the container but outside a sandbox still can. The API route is
+      on no sandbox's allow-list.</li>
+      <li><strong><code>serve</code> guards its own files.</strong> It refuses to start when the
+      workflows directory, engine config, gateway config or a program it starts lies inside the
+      workspace or session directories, or contains them. The programs are the gateway command,
+      the srt command, each agent's command, and <code>workcell</code> itself (skipped if its path
+      cannot be determined). A bare name is looked up in <code>PATH</code> (the agent's fixed one,
+      else <code>serve</code>'s) and skipped if not found. A replaced program would run outside
+      the sandbox at the next start. srt and <code>setpriv</code> are started from directories
+      that sandboxed code can write, so a command is a bare name or an absolute path (the config
+      loader checks it), and <code>serve</code> refuses an empty or relative entry in its own
+      <code>PATH</code> or an agent's fixed one (at start-up, not at each launch). Not covered: script paths in an agent's arguments,
+      <code>setpriv</code>, a <code>PATH</code> directory in the workspace that does not yet hold
+      the program, the database, token and secret files, a single workflow file that is a symbolic
+      link, a dangling link into a guarded directory, and bind mounts under another path.</li>
+    </ol>
+  </section>
+
+  <h2>2. What an agent step can and cannot write in <code>.git</code></h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 640 774" role="img" aria-label="In an agent step the parts of .git that record work are writable, while the listed config and hook files are denied, and a hard link or symbolic link can fail the step before srt starts.">
+          <defs>
+            <marker id="h2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
+          </defs>
+
+          <rect class="box" x="20" y="14" width="600" height="76" rx="12"/>
+          <text class="label" x="320" y="38">Guard finds the repositories (.git directories)</text>
+          <text class="small" x="320" y="58">up to the workspace root; three levels below root and working directory</text>
+          <text class="small" x="320" y="78">run by the engine, or by a helper as the harness user</text>
+          <line class="arrow" x1="170" y1="92" x2="170" y2="110" marker-end="url(#h2)"/>
+
+          <g transform="translate(0 20)">
+
+          <rect class="box" x="20" y="94" width="300" height="80" rx="12"/>
+          <text class="label" x="170" y="122">Gate: all checks first</text>
+          <text class="small" x="170" y="144">hard links, symbolic links,</text>
+          <text class="small" x="170" y="162">glob characters, unreadable</text>
+          <line class="stub" x1="322" y1="134" x2="352" y2="134"/>
+          <path class="cross" d="M355 127 L369 141 M369 127 L355 141"/>
+          <text class="label left" x="384" y="120">a failed check:</text>
+          <text class="label left" x="384" y="140">the step fails,</text>
+          <text class="label left" x="384" y="160">nothing is created</text>
+          <line class="arrow" x1="170" y1="176" x2="170" y2="194" marker-end="url(#h2)"/>
+
+          <rect class="box" x="20" y="198" width="600" height="56" rx="12"/>
+          <text class="label" x="320" y="222">Guard creates what is missing</text>
+          <text class="small" x="320" y="242">hooks directory, commondir, config.worktree</text>
+          <line class="arrow" x1="320" y1="256" x2="320" y2="274" marker-end="url(#h2)"/>
+
+          <rect class="box" x="20" y="278" width="600" height="56" rx="12"/>
+          <text class="label" x="320" y="302">srt starts in a scratch directory outside the repository</text>
+          <text class="small" x="320" y="322">the harness still starts in the step's working directory</text>
+          <line class="arrow" x1="320" y1="336" x2="320" y2="378" marker-end="url(#h2)"/>
+
+          <rect class="zone" x="8" y="382" width="624" height="362" rx="14"/>
+          <text class="tag" x="24" y="406">.git directory during the step</text>
+
+          <rect class="box" x="24" y="420" width="286" height="232" rx="12"/>
+          <text class="label" x="167" y="446">Writable</text>
+          <text class="small" x="95" y="480">objects/</text>
+          <text class="small" x="95" y="506">refs/</text>
+          <text class="small" x="95" y="532">HEAD</text>
+          <text class="small" x="95" y="558">index</text>
+          <text class="small" x="95" y="584">logs/</text>
+          <text class="small" x="232" y="480">packed-refs</text>
+          <text class="small" x="232" y="506">info/</text>
+          <text class="small" x="232" y="532">COMMIT_EDITMSG</text>
+          <text class="small" x="232" y="558">ORIG_HEAD</text>
+          <text class="small" x="232" y="584">worktrees/</text>
+          <text class="label" x="167" y="620">commit, branch,</text>
+          <text class="label" x="167" y="640">stash, merge, gc work</text>
+
+          <rect class="deny" x="330" y="420" width="286" height="232" rx="12"/>
+          <path class="cross" d="M418 434 L432 448 M432 434 L418 448"/>
+          <text class="label" x="480" y="446">Denied</text>
+          <text class="small" x="473" y="480">config</text>
+          <text class="small" x="473" y="506">hooks</text>
+          <text class="small" x="473" y="532">commondir</text>
+          <text class="small" x="473" y="558">config.worktree</text>
+          <text class="small" x="473" y="584">modules/&lt;name&gt;/config</text>
+          <text class="small" x="473" y="610">modules/&lt;name&gt;/hooks</text>
+          <text class="small" x="473" y="638">(submodules present at start)</text>
+
+          <rect class="box" x="24" y="668" width="286" height="62" rx="12"/>
+          <text class="label" x="167" y="694">Identity comes from</text>
+          <text class="small" x="167" y="716">the agent's environment</text>
+          <rect class="deny" x="330" y="668" width="286" height="62" rx="12"/>
+          <text class="label" x="473" y="694">Config writes fail</text>
+          <text class="small" x="473" y="716">git config, remote add, submodules</text>
+
+          <circle class="badge" cx="20" cy="94" r="13"/><text class="badge-n" x="20" y="100">2</text>
+          <circle class="badge" cx="20" cy="198" r="13"/><text class="badge-n" x="20" y="204">3</text>
+          <circle class="badge" cx="20" cy="278" r="13"/><text class="badge-n" x="20" y="284">4</text>
+          <circle class="badge" cx="24" cy="668" r="13"/><text class="badge-n" x="24" y="674">5</text>
+          <circle class="badge" cx="330" cy="668" r="13"/><text class="badge-n" x="330" y="674">6</text>
+          </g>
+          <circle class="badge" cx="20" cy="14" r="13"/><text class="badge-n" x="20" y="20">1</text>
+        </svg>
+        <figcaption>Figure 2: an agent can record work in <code>.git</code>, but cannot write the
+        listed files that run code or redirect git.</figcaption>
+      </figure>
+      <p class="source">Renders ADR-0037 section D4 and D5; the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li><strong>Which repositories.</strong> The step's working directory and each ancestor up
+      to the workspace root, plus every directory down to three levels below the workspace root
+      and below the working directory. A <code>.</code> or <code>..</code> component in the
+      working directory fails the step; the engine normalises the configured workspace itself.
+      Below <code>.git/modules</code>, every directory is visited, never through a link, and one
+      with a <code>config</code> that is not a directory counts as a submodule git directory. Its
+      <code>hooks</code> is not searched further. Deeper than 16 levels fails the step. The costs:
+      a symbolic link or unreadable directory anywhere there fails the step (not inside a
+      submodule's <code>hooks</code>, which is denied as a whole and only checked for links and
+      hard links among its direct entries); a submodule branch
+      named <code>config</code> becomes write-protected (next to one named <code>hooks</code>, the
+      step fails); a very long branch path in a nested submodule can reach the limit.
+      If the working directory is outside the workspace, or there is no workspace: the working
+      directory and three levels below it, no ancestors. The two paths are compared as text: if
+      the configured workspace is a symbolic link and the working directory is given in its
+      physical form (or the reverse), only the working directory and three levels below it are
+      scanned. Every <code>.git</code> directory
+      counts, with or without <code>HEAD</code>; one without <code>config</code> fails the step.
+      No repository means no rule, so <code>git init</code> works.
+      Agent steps only: command steps have no <code>.git</code> rule. One guard does the search,
+      the checks and the creation. The engine runs it itself, or with a harness user starts
+      <code>workcell git-guard</code> as that user, outside srt.</li>
+      <li><strong>The gate.</strong> Hard links: srt cannot see one made before it starts, so the
+      guard checks each denied file and every file directly in each denied <code>hooks</code>
+      directory. Symbolic links: one at <code>.git</code>, at a denied path, on the way to one, or
+      inside a denied <code>hooks</code> directory fails the step. The guard never follows them.
+      A path with a glob character fails the step, and so does an unreadable directory of the
+      guard's own user (below <code>.git/modules</code>, of any user).</li>
+      <li><strong>What the guard creates.</strong> The <code>hooks</code> directory, a
+      <code>commondir</code> containing <code>.</code> and an empty
+      <code>config.worktree</code>. It creates them only after every check passed, outside srt.
+      This is the engine writing into a repository.</li>
+      <li><strong>Where srt starts.</strong> In a scratch directory outside the repository; the
+      harness then changes into the working directory. So <code>git add -A</code> works. srt's
+      dot-file masks no longer apply in the workspace. Everything in <code>.git</code> outside the
+      deny list stays writable. The writable paths in the figure follow from that and from the
+      measured commands; they were not checked one by one.</li>
+      <li><strong>Identity.</strong> An agent that commits needs <code>GIT_AUTHOR_NAME</code>,
+      <code>GIT_AUTHOR_EMAIL</code>, <code>GIT_COMMITTER_NAME</code> and
+      <code>GIT_COMMITTER_EMAIL</code> in its environment.</li>
+      <li><strong>What does not work.</strong> Anything that writes the config:
+      <code>git config</code>, <code>remote add</code>, <code>submodule add</code> and
+      <code>submodule update</code>. <code>push -u</code> succeeds, but tracking is not
+      recorded.</li>
+    </ol>
+  </section>
+
+  <h2>3. Why push is bounded by reach, not by a clean <code>.git</code></h2>
+  <section class="scene wide">
+    <figure>
+      <svg viewBox="0 0 960 350" role="img" aria-label="Agent-written code may control .git by the time of the push, so the limit is what the push sandbox can reach: one route to one repository, guarded by the token scope and branch protection on the forge.">
+        <defs>
+          <marker id="h3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
+        </defs>
+
+        <rect class="box" x="10" y="80" width="140" height="100" rx="12"/>
+        <text class="label" x="80" y="112">Agent step</text>
+        <text class="small" x="80" y="138">edits files,</text>
+        <text class="small" x="80" y="156">commits</text>
+
+        <rect class="box" x="180" y="80" width="160" height="100" rx="12"/>
+        <text class="label" x="260" y="112">Test command step</text>
+        <text class="small" x="260" y="138">runs agent code,</text>
+        <text class="small" x="260" y="156">no .git rule</text>
+
+        <rect class="zone" x="370" y="30" width="210" height="220" rx="14"/>
+        <text class="tag" x="386" y="56">Forge-git sandbox</text>
+        <rect class="box" x="390" y="80" width="170" height="100" rx="12"/>
+        <text class="label" x="475" y="112">Push step</text>
+        <text class="small" x="475" y="138">.git may be</text>
+        <text class="small" x="475" y="156">agent-controlled</text>
+        <text class="small" x="475" y="202">holds no secret</text>
+        <text class="small" x="475" y="220">reaches one route,</text>
+        <text class="small" x="475" y="238">so one repository</text>
+
+        <rect class="box" x="610" y="80" width="120" height="100" rx="12"/>
+        <text class="label" x="670" y="122">Git route</text>
+        <text class="small" x="670" y="146">adds token</text>
+
+        <rect class="zone" x="760" y="30" width="190" height="220" rx="14"/>
+        <text class="tag" x="776" y="56">Forge</text>
+        <rect class="guard" x="774" y="72" width="10" height="160" rx="4"/>
+        <rect class="box" x="796" y="80" width="140" height="100" rx="12"/>
+        <text class="label" x="866" y="126">One</text>
+        <text class="label" x="866" y="146">repository</text>
+        <text class="small" x="866" y="208">bar at left:</text>
+        <text class="small" x="866" y="226">branch protection</text>
+
+        <line class="arrow" x1="152" y1="130" x2="176" y2="130" marker-end="url(#h3)"/>
+        <line class="arrow" x1="342" y1="130" x2="386" y2="130" marker-end="url(#h3)"/>
+        <line class="arrow" x1="562" y1="130" x2="606" y2="130" marker-end="url(#h3)"/>
+        <line class="arrow" x1="732" y1="130" x2="792" y2="130" marker-end="url(#h3)"/>
+
+        <line class="stub" x1="410" y1="252" x2="410" y2="278"/>
+        <path class="cross" d="M403 280 L417 294 M417 280 L403 294"/>
+        <text class="label left" x="430" y="292">refused: another host, another repository,</text>
+        <text class="label left" x="430" y="314">model listener, API route, the token</text>
+
+        <circle class="badge" cx="180" cy="80" r="15"/><text class="badge-n" x="180" y="86">1</text>
+        <circle class="badge" cx="370" cy="264" r="15"/><text class="badge-n" x="370" y="270">2</text>
+        <circle class="badge" cx="760" cy="30" r="15"/><text class="badge-n" x="760" y="36">3</text>
+      </svg>
+      <figcaption>Figure 3: a push step may be running the agent's code, so the limit is where that
+      code can go and what the forge accepts.</figcaption>
+      <p class="source">Renders ADR-0037 sections D3, D4 and D6 and the residual risks; the text is authoritative.</p>
+    </figure>
+    <ol class="steps">
+      <li><strong>What an agent can still influence.</strong> The content, and which refs. It can
+      create, move or delete any ref the token may write. A command step that runs its code can
+      change all of <code>.git</code>. So no later step may rely on <code>.git</code> being
+      clean.</li>
+      <li><strong>What it cannot reach.</strong> Another host, another repository, the model
+      listener, the API route or the token. The route serves three endpoints of one repository. A
+      generator option leaves out push for a cell that must not push.</li>
+      <li><strong>The bound.</strong> The token's scope plus branch protection on the forge. This
+      design adds no new git flag to command steps.</li>
+    </ol>
+  </section>
+
+  <h2>Risks that stay</h2>
+  <ol class="list">
+    <li>A command step that runs agent code can write all of <code>.git</code> and plant a hard
+    link. Later command steps then run that code, each inside its own sandbox. In a forge-git
+    step that means free choice of refs within the token's scope.</li>
+    <li>Agent steps can still get code run, or a push redirected, in a later git run: a bare
+    repository built at the root, a nested repository added as a gitlink, a repointed worktree or
+    submodule <code>.git</code> file, a rewritten worktree <code>commondir</code>, or a submodule
+    added during the step. A redirected push cannot leave the one repository. A repository deeper
+    than the scan gets no rule either. Nor does one above the working directory or elsewhere in
+    the workspace when the workspace and the working directory differ as text, one a symbolic
+    link and the other its physical form. srt also skips a writable path given through a symbolic
+    link, so that directory is read-only in the sandbox (it fails closed). Configure the workspace
+    by its real path.</li>
+    <li>The rule write-protects. It does not clean. Config, hooks or links planted before a step
+    stay and are only frozen. A command step can plant them, and so can an agent in a repository
+    it created, or one deeper than the scan. The link checks fail the step, but planted config or hook content is not
+    detected.</li>
+    <li>Files that change git's behaviour without running code stay writable: refs and
+    <code>HEAD</code> (by design), <code>info/attributes</code>, <code>info/exclude</code>,
+    <code>objects/info/alternates</code>, <code>shallow</code>, <code>.gitmodules</code>,
+    <code>.gitattributes</code>.</li>
+    <li>The forge routes have no authentication. Any process in the container outside srt can use
+    them.</li>
+    <li>srt's dot-file masks no longer apply in an agent step's workspace. A later agent's harness
+    may read such files, still inside the agent sandbox.</li>
+    <li>srt's proxy cut a request body that took longer than about 300 seconds. A slower push may
+    fail.</li>
+    <li>The guard writes into <code>.git</code>: up to three paths per repository, and a missing
+    <code>hooks</code> in a submodule git directory. With a harness user they are created as that
+    user.</li>
+    <li>The guard takes no lock. Another run's agent step on the same workspace can change
+    <code>.git</code> between the checks and the sandbox start. The guarantees hold fully only
+    when one run uses a workspace at a time. This design adds no one-run-per-workspace rule.</li>
+    <li>The start directory is reused by later steps of the run, and the harness can write
+    it.</li>
+    <li>A submodule's <code>commondir</code> and <code>config.worktree</code> are not denied. It is
+    not closed because the <code>commondir</code> file that the guard would have to create makes
+    git ignore the submodule's <code>core.worktree</code>.</li>
+    <li>The <code>serve</code> start-up check has limits. It refuses a relative command and an
+    empty or relative <code>PATH</code> entry, because srt and <code>setpriv</code> are started
+    from directories that sandboxed code can write. It does not cover script paths passed in
+    an agent's arguments, <code>setpriv</code>, a <code>PATH</code> directory inside the workspace
+    that does not yet hold the program, the database path, the token file or the secret files, a
+    single workflow file that is a symbolic link, a dangling link whose target lies inside a
+    guarded directory, or a bind mount of the same directory under another path. A path below a
+    directory that <code>serve</code> cannot enter is compared through its deepest reachable
+    ancestor, so a symbolic link below that point is not followed.</li>
+    <li>A cancelled step does not stop a guard helper that runs as the harness user, and the
+    helper has no time limit.</li>
+  </ol>
+
+  <h2>Decided by the owner</h2>
+  <p>The project owner settled these points on 2026-12-23.</p>
+  <ol class="list">
+    <li><strong>Push bound.</strong><br>
+    Decided: confinement, as in figure 3.<br>
+    Not chosen: also measuring and documenting a push from a fresh clone.</li>
+    <li><strong>Where agent steps start srt.</strong><br>
+    Decided: outside the repository, with a deny list and three pre-created paths.<br>
+    Not chosen: staying in the repository and adding four entries.</li>
+    <li><strong>A link on a protected file.</strong><br>
+    Decided: a hard link or symbolic link at a protected path fails the step.<br>
+    Not chosen: the engine repairs it.</li>
+    <li><strong>Forge-git profiles.</strong><br>
+    Decided: one profile, with a generator option for push.<br>
+    Not chosen: separate fetch and push profiles on two listeners.</li>
+    <li><strong>Git flags on command steps.</strong><br>
+    Decided: no new flags.<br>
+    Not chosen: adding <code>safe.bareRepository=explicit</code>.</li>
+    <li><strong>How the profile is chosen.</strong><br>
+    Decided: <code>metadata.profile</code> on a <code>run</code> step.<br>
+    Not chosen: the engine config.</li>
+    <li><strong>Path normalisation.</strong><br>
+    Decided: <code>frontendPolicies.http.normalize</code> gateway-wide, in every gateway
+    file.<br>
+    Not chosen: leaving it out, or deferring it.</li>
+    <li><strong>Git identity.</strong><br>
+    Decided: a per-agent <code>git_identity</code> generator key.<br>
+    Not chosen: documentation only.</li>
+    <li><strong>Several runs on one workspace.</strong><br>
+    Decided: accepted and documented.<br>
+    Not chosen: an engine rule for agent steps.</li>
+    <li><strong>A run resumed without its git route.</strong><br>
+    Decided: it stays failed.<br>
+    Not chosen: leaving it resumable.</li>
+    <li><strong>The guard helper.</strong><br>
+    Decided: its missing stop and time limit are documented.<br>
+    Not chosen: a kill path, or deferring to the cancel API.</li>
+    <li><strong>The git route name.</strong><br>
+    Decided: <code>serve</code> checks at start that it resolves to loopback.<br>
+    Not chosen: no check.</li>
+    <li><strong>Engine config version.</strong><br>
+    Decided: it stays 1.<br>
+    Not chosen: version 2.</li>
+    <li><strong>Pod mode.</strong><br>
+    Decided: reported and landed with container mode proven and pod mode NOT tested.<br>
+    Not chosen: waiting for a pod run.</li>
+    <li><strong>Submodules.</strong><br>
+    Decided: only <code>config</code> and <code>hooks</code> are protected;
+    <code>commondir</code> and <code>config.worktree</code> stay a residual risk. The first
+    choice was to protect them too. It changed because the <code>commondir</code> file the guard
+    would have to create makes git 2.50.1 ignore the submodule's <code>core.worktree</code>, so
+    commands run from the superproject against the submodule's git directory take the wrong work
+    tree.<br>
+    Not chosen: protecting them.</li>
+  </ol>
+
+  <p><a href="../adr/0037-per-step-sandbox-profiles-and-git-protection.md">Read ADR-0037</a></p>
+</main>
+</body>
+</html>
