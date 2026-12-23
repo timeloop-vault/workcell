@@ -35,6 +35,7 @@ crates/workcell-engine/   lib: workflow engine, SQLite event log, run registry a
 crates/workcell-workflow/ lib: workflow model, strict YAML parser, expressions, static checks,
                           step paths; no async, storage or process dependencies, builds for wasm32
 crates/workcell-config/   lib: generic config loader, validation and generator
+crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
 crates/workcell-editor/   bin+lib: visual editor canvas prototype on GPUI; excluded from the
                           workspace, own Cargo.lock; checked with `just editor-check`
 docs/architecture.md      components, data flows, Mermaid diagram, open questions, spikes
@@ -64,6 +65,12 @@ workspace. The CI job `editor` does. A change to it must also pass `just editor-
 When you change `workcell-workflow`, also run `just wasm`, which builds it for
 `wasm32-unknown-unknown`. It is not part of `just check`. Run
 `rustup target add wasm32-unknown-unknown` once first.
+
+`just stress` runs every test binary of the workspace many at a time (default 32 processes, 10
+rounds; `just stress 16 5` for less). It loads the machine fully while it runs. It is not part of
+`just check` and CI does not run it. To stress only some test binaries, run
+`cargo run -p workcell-stress -- --filter <part of the name>`; a name is
+`<package>.<kind>.<target>`, such as `workcell.test.serve`. Logs go under `target/stress/`.
 
 `just leaks` runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git history. It is
 not part of `just check`, and gitleaks must be installed separately. Run `just leaks` before you
@@ -106,7 +113,7 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
   a reason, not a `clippy.toml` threshold.
 - `unsafe` is forbidden by workspace lint (`unsafe_code = "forbid"`). Lifting it needs an ADR.
 - Libraries return typed errors (`thiserror` once the first real error type is added). Use
-  `anyhow` only in the binary crate.
+  `anyhow` only in binary crates.
 - No `unwrap` or `expect` outside tests, unless a comment says why it cannot fail.
 - No new dependency without a stated reason in the commit message or the ADR. Prefer the crates
   named in [ADR-0006](docs/adr/0006-implementation-language-rust.md).
@@ -117,6 +124,25 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 - Integration tests go in each crate's `tests/` directory.
 - New behaviour comes with tests.
 - Fixtures never contain real secrets.
+
+### No flaky tests
+
+- No flaky tests. A test's result must not depend on the wall clock, CPU speed, scheduling order,
+  or a resource it shares with another test or process.
+- Tests carry no time limits of their own: no timeout, deadline or elapsed-time upper bound that
+  can decide a result. Only the CI job timeout stops a hang. `cargo test` names a test that runs
+  over 60 seconds.
+- Wait on an explicit signal: a channel, a line of output, a process exit, a file. Never sleep to
+  let something happen. A sleep inside an unbounded poll loop is fine, because it cannot change
+  the result. Every wait also ends on the failure signal (the child exited, the stream closed).
+- A test of a product timeout sets it so that it fires for certain (the other side never answers)
+  or cannot fire (hours, through a test-only setter). It may assert a lower bound on elapsed time,
+  never an upper bound.
+- Tests that need a real process stay in the normal suite and follow the same rules.
+- Each test takes resources of its own: a unique temp directory, a claimed port, no environment
+  variables set, no executable written at run time (commit it as a fixture).
+- `just stress` runs every test binary many at a time. Run it when you add or change a test that
+  starts a process, waits, or uses a port, and before you land such a change.
 
 ## Commits
 
@@ -147,6 +173,8 @@ workflow is `.github/workflows/ci.yml`. Actions are pinned by commit SHA and the
 read-only permissions. Keep it that way. Pin a new action by its full SHA, with the tag in a
 comment. A separate job, `editor`, builds, tests, format-checks and lints `workcell-editor`.
 Build, test and clippy use `--locked`; `cargo fmt` has no such flag. It opens no window.
+The `check` and `editor` jobs have a 60 minute job timeout. It is the only thing that stops a hung
+test, since tests carry no time limits.
 
 ## Decisions and ADRs
 

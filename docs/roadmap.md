@@ -194,6 +194,18 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - The `session` step field: what it means
     ([ADR-0015](adr/0015-acp-step-executor.md)).
   - A time limit for ACP `initialize` ([ADR-0017](adr/0017-harness-environment-contract.md)).
+  - On Windows, a harness child that is killed after its exit grace is not waited for (the Windows
+    stop path in `crates/workcell-engine/src/acp/process.rs`). A real harness whose working
+    directory is inside the session directory could then block the clean-up of that directory.
+    Found by reading during the flaky-test audit; no test fails.
+  - A run start whose log read fails can be shown once as `running` to a status or list read made
+    at the same instant. The run registry treats an id that was active when the read began as
+    running.
+  - A clock dependence left in the tests: the gateway-ready limit of `serve` is fixed at 30 s. A
+    test that runs the real `workcell serve` with a fake gateway can fail, but never falsely pass,
+    if the machine stalls for longer while the gateway starts. Closing it needs a setting for the
+    limit. The same holds for the 1 s "something already listens" check in the serve integration
+    test of that case (the unit test sets it; a test that runs the real binary cannot).
   - Clean-up of failed sessions' directories
     ([ADR-0017](adr/0017-harness-environment-contract.md)). The uid split adds a case: a run
     killed by stopping `serve` leaves its directory behind, and nothing was checked on restart.

@@ -43,5 +43,9 @@ editor:
 hooks:
     git config core.hooksPath .githooks
 
+# Run every test binary many at a time to catch timing-dependent tests (heavy; not part of check).
+stress procs="32" rounds="10":
+    cargo run -p workcell-stress -- --procs {{procs}} --rounds {{rounds}}
+
 # Run all four verification commands in order.
 check: build test fmt-check clippy

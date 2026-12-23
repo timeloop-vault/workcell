@@ -1946,6 +1946,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "workcell-stress"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+]
+
+[[package]]
 name = "workcell-workflow"
 version = "0.0.0"
 dependencies = [

@@ -29,6 +29,8 @@ and rebased on `main`. One logical change per commit.
   clippy. Pre-push runs a full-history gitleaks scan.
 - `just editor-check` builds, tests, format-checks and lints `workcell-editor`. A change to
   `crates/workcell-editor` must also pass it.
+- `just stress` runs every test binary many at a time. Tests follow the "Testing" rules in
+  [AGENTS.md](AGENTS.md): no flaky tests, no time limits in tests. CI does not run `just stress`.
 
 CI runs the same checks on every PR. It runs `just editor-check`'s steps as the separate `editor`
 job.

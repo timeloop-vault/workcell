@@ -19,6 +19,8 @@ jobs:
   # Mirrors `just check` and `just wasm`.
   check:
     runs-on: ubuntu-latest
+    # Tests carry no time limits of their own, so this stops a hang.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +46,7 @@ jobs:
   # is separate for that reason. Mirrors `just editor-check`.
   editor:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
