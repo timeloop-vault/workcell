@@ -299,26 +299,44 @@ What is verified, and how:
 - Unit and integration tests run against a fake srt and without a sandbox.
 - Measured with real srt 0.0.83 in a plain Linux environment, without the pod's seccomp and
   AppArmor profiles: an empty allow list gives no network, loopback included.
-- Measured live on 2026-12-23 with real srt 0.0.83 in the colima/k3s pod bed, with AppArmor
-  `workcell-srt` and seccomp enforcing, three uids and bubblewrap 0.8.0. The code was the one from
-  before the `.git` guard was removed and before srt's start directory moved.
-  - A command step ran as the harness uid.
-  - Run values with spaces, quotes, `$(...)`, backticks, `;`, a newline and a leading `-` arrived
-    byte-identical, as arguments and as a variable.
-  - No engine variable leaked beyond `PATH`.
-  - The engine created the workspace (owner engine uid, group harness gid, mode 2770).
-  - `git init` and commits worked.
-  - No network: an outside host, the engine's port, the gateway ports and the model port were all
-    refused.
-  - A 5 s timeout ended the step in about 5.2 s with no process left. The script received no TERM,
-    only KILL.
-  - After `kill -9` the code was 137.
-  - 3,000,000 bytes of output gave a truncated flag and a result under the limit.
-  - A step interrupted by stopping `serve` ran again on resume.
-- Not yet verified: a live run of the final code, after the start directory moved and
-  `command_allowed_domains` was added.
-- Not yet verified: anything with bubblewrap 0.12.0. A freshly built bed image gets it, and srt
-  did not start under the current AppArmor profile there. That fix is separate work.
+- Measured live on 2026-12-23 on the final code, with live check 8, "command step (run: shell)"
+  (`scripts/live-e2e/in-pod/c8_command.js`), in the project's colima/k3s pod bed: real srt 0.0.83,
+  AppArmor `workcell-srt` and seccomp enforcing, three uids.
+- On an image with bubblewrap 0.8.0 (the existing bed image plus git) all nine assertions passed:
+  - The step ran as the harness uid.
+  - Hostile argument and variable values arrived unchanged.
+  - No engine environment name leaked.
+  - The engine created the workspace. `git init`, `git add -A`, a commit and a clean
+    `git status --porcelain` worked in a `repo` subdirectory, with nothing else in the workspace.
+  - An outside host and the engine's and the gateway's loopback ports were refused.
+  - The REST token file and the header file were unreadable in the step.
+  - A 5 s timeout failed the step and left no process.
+  - `nonZeroExit` behaved as specified.
+  - 3,000,000 bytes of output were truncated to the cap, with the flag set.
+- Also observed by hand in the same bed session, not by check 8: srt and bubblewrap printed
+  nothing before the command started, and the stored stderr carried no start marker. A step
+  interrupted by stopping `serve` ran again on resume. After such a stop, srt's empty mask files
+  remained in the session's `start` directory, not in the workspace.
+- From an earlier run of the first version in the same bed, and not repeated by check 8: after
+  `kill -9` the code was 137, and at the time limit the script received no TERM, only KILL.
+- On a freshly built image, which gets bubblewrap 0.12.0, srt does not start under the current
+  AppArmor profile (`bwrap: mounting proc: Permission denied`). So no command step and no agent
+  step runs there. The engine reported every command step as "did not start". This is the known
+  mismatch between bubblewrap and the profile. It is tracked as separate work and is not a property
+  of the command step.
+
+One more consequence, with bubblewrap 0.12.0:
+
+- Every parent directory of a path that srt binds must be readable by the sandboxed uid, not only
+  searchable. Upstream fixed this in bubblewrap 0.13.1. It applies to the parents of the configured
+  `workspace` path as well as to those of the session directories. The engine creates missing
+  workspace parents with default permissions.
+
+Known limits:
+
+- Four tests added with this change still depend on timing. To meet the project's testing rule they
+  need small production seams: a time limit that a test can trigger and a settable drain wait. This
+  is follow-up work.
 
 ## Non-goals
 

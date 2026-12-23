@@ -44,7 +44,7 @@ docs/adr/template.md
 docs/adr/NNNN-title.md
 spikes/<name>/            throwaway; each ends with a proposed ADR (seven done, see Spikes)
 scripts/live-e2e/         live end-to-end bed: a colima/k3s pod (run.sh) or a plain Docker
-                          container (container.sh), six live checks, README
+                          container (container.sh), eight live checks, README
 ```
 
 ## Build, test, lint

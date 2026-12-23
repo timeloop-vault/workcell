@@ -1380,113 +1380,6 @@ Renders: "Workflow engine" in this document and
 [ADR-0025](adr/0025-run-input-step-results-and-expressions.md). Non-normative: the text is
 authoritative.
 
-## Figure 14: a command step next to an agent step
-
-A command step runs a shell script without a harness. It shares the workspace with the agent
-steps, and it has its own sandbox.
-
-```yaml
-- test:
-    run:
-      shell:
-        command: cd repo && eval "$TEST_COMMAND"   # a literal script, run by /bin/sh -c
-        environment:
-          TEST_COMMAND: '${ $workflow.input.test_command }'
-    timeout: { after: PT30M }               # optional
-    metadata: { nonZeroExit: result }       # optional; fail (default) or result
-```
-
-**The step.** `command` is a literal script and never an expression, so run values cannot become
-script text. `arguments` (a list) and `environment` (a map) take literals or whole-string
-expressions. They reach the script as `$1`, `$2` and so on, and as variables. `timeout` and
-`metadata` are accepted on `run` tasks only. `nonZeroExit` is the only `metadata` key.
-
-**The sandbox.** The script runs under srt as the harness uid, with no harness and no secrets. A
-command is the workflow author's own action, so the sandbox is as open as srt allows. srt is kept
-for the network: the gateway's routes are unauthenticated loopback listeners that add real
-credentials, a test command runs code an agent wrote, and a separate uid does not block loopback.
-srt does. It may reach only the hosts in `command_allowed_domains`, and none by default. srt is
-started in a scratch directory, `start`, inside the command session directory, and the command
-changes into the workspace. So srt's mask files, such as `.bashrc` and `.mcp.json`, do not land in
-the workspace. The script may write the workspace and its session `home/`, `tmp/` and `start/`,
-which all command steps of the run share, and it may read everywhere outside `deny_read`. That is
-the list agent steps get, so under `serve` it holds the API token file (Figure 13). The
-environment is cleared. It holds `PATH`, `LANG`, an engine-owned `HOME` and `TMPDIR`, git
-hardening variables (no system or global config, `core.hooksPath=/dev/null`,
-`core.fsmonitor=false`, no prompts, local files only, or files and HTTPS when hosts are listed),
-git's `safe.directory` for the workspace and the step's own
-variables. A step may not set an engine-owned name, a hardening variable or a `GIT_CONFIG*` name.
-Under srt, a script, arguments and variables of more than 100,000 bytes together fail the step
-before it starts. All command steps of a run share one session directory,
-`<sessions_root>/<run_id>/_command/`, so no agent may be named `_command`. With sandbox kind
-`none` there is no sandbox and no network limit.
-
-**Did not start.** The fixed wrapper that changes into the workspace prints a start marker to
-stderr right before it runs the script. The engine takes the marker out of the stored stderr. When
-it is missing, the sandbox, `setpriv` or the change of directory failed, and the step fails as "did
-not start", whatever `nonZeroExit` says.
-
-**The result.** It is `{ code, stdout, stderr, stdoutTruncated, stderrTruncated }`. Each stream
-keeps its tail, at most 256 KiB as JSON text, so the result fits the 1 MiB limit. A non-zero exit
-fails the step, unless `nonZeroExit: result` makes it part of the result. Without a sandbox, a
-command ended by a signal always fails. Under srt such a death arrives as an ordinary exit code of
-128 plus the signal number, and is treated as one. The time limit is the step's `timeout`, else
-`command_timeout_seconds` (default 600). On expiry the process group gets TERM, then KILL. A
-command that started and has no recorded result runs again when the run is run again, so it should
-be safe to repeat.
-
-**The workspace.** `workspace` in `workcell.yaml` is one absolute path. The engine creates it, if
-missing, before the first step of a run and never deletes it. It may not equal, contain or lie
-inside `sessions_root`. Without it, a workflow with a command step is refused before the run
-starts. Put the repository in a subdirectory that a command step creates, for example with
-`git clone <url> repo` or `git init repo`. The engine uid owns the workspace itself. A
-subdirectory made by a command step is owned by the harness uid, so git accepts it in agent steps
-too.
-
-```mermaid
-flowchart LR
-    ENG["Workflow engine"]
-    MODP["Model route through agentgateway"]
-    HOSTS["Listed hosts, none by default"]
-    WS[("Shared workspace")]
-    subgraph AS["srt sandbox: agent step"]
-        HARN["Harness"]
-    end
-    subgraph CS["srt sandbox: command step, started in its scratch directory"]
-        SH["sh, in the workspace, no harness"]
-    end
-    ENG -->|"1. create if missing"| WS
-    ENG -->|"2. agent step over ACP"| HARN
-    HARN -->|"3. model calls"| MODP
-    HARN <-->|"4. read and write"| WS
-    ENG -->|"5. command step"| SH
-    SH <-->|"6. read and write"| WS
-    SH -.->|"7. allowed hosts only"| HOSTS
-```
-
-*Figure 14: a command step runs next to an agent step: same workspace, own sandbox, no harness,
-no network by default (dashed: only when hosts are listed).*
-
-1. The engine creates the workspace directory if it is missing, before the first step of the run.
-2. For an agent step the engine drives a harness inside srt over ACP (Figures 5 and 6).
-3. The harness calls its model through the model route (Figure 7).
-4. The harness reads and writes the workspace, when the step's `cwd` is in it and its permissions
-   allow it.
-5. For a command step the engine runs `/bin/sh -c` in its own srt sandbox.
-6. The script reads and writes the same workspace.
-7. The script may reach the hosts in `command_allowed_domains`. The list is empty by default, and
-   then nothing is reachable, loopback included. A loopback entry is not refused, so never list
-   one: it would open a gateway route to the command.
-
-Agent steps are unchanged by the command step. An agent may run any git command on a repository in
-the workspace. Keeping `.git/config` and `.git/hooks` out of their reach, as ADR-0024 requires, is
-not built (roadmap N10). Also not built: network profiles per step. So clone and push through the
-forge git route wait for them (N5). The HTTP step (N2) is not built either.
-
-Renders: `crates/workcell-engine/src/command.rs`, `engine.rs` and `config.rs`, and the "Workflow
-engine" component above ([ADR-0034](adr/0034-command-step.md), Proposed). Non-normative: the text
-is authoritative.
-
 ## Security model in brief
 
 - "Sandbox" means one srt (sandbox-runtime) instance and everything inside it: the harness, the
@@ -1615,6 +1508,113 @@ it is routed. A sandboxed harness does not reach the port at all, and cannot rea
 Renders: "Security model in brief" in this document, `crates/workcell/src/api/auth.rs` and, for the
 read deny-list, `crates/workcell/src/serve.rs` (`deny_token_file`)
 ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Non-normative: the text
+is authoritative.
+
+## Figure 14: a command step next to an agent step
+
+A command step runs a shell script without a harness. It shares the workspace with the agent
+steps, and it has its own sandbox.
+
+```yaml
+- test:
+    run:
+      shell:
+        command: cd repo && eval "$TEST_COMMAND"   # a literal script, run by /bin/sh -c
+        environment:
+          TEST_COMMAND: '${ $workflow.input.test_command }'
+    timeout: { after: PT30M }               # optional
+    metadata: { nonZeroExit: result }       # optional; fail (default) or result
+```
+
+**The step.** `command` is a literal script and never an expression, so run values cannot become
+script text. `arguments` (a list) and `environment` (a map) take literals or whole-string
+expressions. They reach the script as `$1`, `$2` and so on, and as variables. `timeout` and
+`metadata` are accepted on `run` tasks only. `nonZeroExit` is the only `metadata` key.
+
+**The sandbox.** The script runs under srt as the harness uid, with no harness and no secrets. A
+command is the workflow author's own action, so the sandbox is as open as srt allows. srt is kept
+for the network: the gateway's routes are unauthenticated loopback listeners that add real
+credentials, a test command runs code an agent wrote, and a separate uid does not block loopback.
+srt does. It may reach only the hosts in `command_allowed_domains`, and none by default. srt is
+started in a scratch directory, `start`, inside the command session directory, and the command
+changes into the workspace. So srt's mask files, such as `.bashrc` and `.mcp.json`, do not land in
+the workspace. The script may write the workspace and its session `home/`, `tmp/` and `start/`,
+which all command steps of the run share, and it may read everywhere outside `deny_read`. That is
+the list agent steps get, so under `serve` it holds the API token file (Figure 13). The
+environment is cleared. It holds `PATH`, `LANG`, an engine-owned `HOME` and `TMPDIR`, git
+hardening variables (no system or global config, `core.hooksPath=/dev/null`,
+`core.fsmonitor=false`, no prompts, local files only, or files and HTTPS when hosts are listed),
+git's `safe.directory` for the workspace and the step's own
+variables. A step may not set an engine-owned name, a hardening variable or a `GIT_CONFIG*` name.
+Under srt, a script, arguments and variables of more than 100,000 bytes together fail the step
+before it starts. All command steps of a run share one session directory,
+`<sessions_root>/<run_id>/_command/`, so no agent may be named `_command`. With sandbox kind
+`none` there is no sandbox and no network limit.
+
+**Did not start.** The fixed wrapper that changes into the workspace prints a start marker to
+stderr right before it runs the script. The engine takes the marker out of the stored stderr. When
+it is missing, the sandbox, `setpriv` or the change of directory failed, and the step fails as "did
+not start", whatever `nonZeroExit` says.
+
+**The result.** It is `{ code, stdout, stderr, stdoutTruncated, stderrTruncated }`. Each stream
+keeps its tail, at most 256 KiB as JSON text, so the result fits the 1 MiB limit. A non-zero exit
+fails the step, unless `nonZeroExit: result` makes it part of the result. Without a sandbox, a
+command ended by a signal always fails. Under srt such a death arrives as an ordinary exit code of
+128 plus the signal number, and is treated as one. The time limit is the step's `timeout`, else
+`command_timeout_seconds` (default 600). On expiry the process group gets TERM, then KILL. A
+command that started and has no recorded result runs again when the run is run again, so it should
+be safe to repeat.
+
+**The workspace.** `workspace` in `workcell.yaml` is one absolute path. The engine creates it, if
+missing, before the first step of a run and never deletes it. It may not equal, contain or lie
+inside `sessions_root`. Without it, a workflow with a command step is refused before the run
+starts. Put the repository in a subdirectory that a command step creates, for example with
+`git clone <url> repo` or `git init repo`. The engine uid owns the workspace itself. A
+subdirectory made by a command step is owned by the harness uid, so git accepts it in agent steps
+too.
+
+```mermaid
+flowchart LR
+    ENG["Workflow engine"]
+    MODP["Model route through agentgateway"]
+    HOSTS["Listed hosts, none by default"]
+    WS[("Shared workspace")]
+    subgraph AS["srt sandbox: agent step"]
+        HARN["Harness"]
+    end
+    subgraph CS["srt sandbox: command step, started in its scratch directory"]
+        SH["sh, in the workspace, no harness"]
+    end
+    ENG -->|"1. create if missing"| WS
+    ENG -->|"2. agent step over ACP"| HARN
+    HARN -->|"3. model calls"| MODP
+    HARN <-->|"4. read and write"| WS
+    ENG -->|"5. command step"| SH
+    SH <-->|"6. read and write"| WS
+    SH -.->|"7. allowed hosts only"| HOSTS
+```
+
+*Figure 14: a command step runs next to an agent step: same workspace, own sandbox, no harness,
+no network by default (dashed: only when hosts are listed).*
+
+1. The engine creates the workspace directory if it is missing, before the first step of the run.
+2. For an agent step the engine drives a harness inside srt over ACP (Figures 5 and 6).
+3. The harness calls its model through the model route (Figure 7).
+4. The harness reads and writes the workspace, when the step's `cwd` is in it and its permissions
+   allow it.
+5. For a command step the engine runs `/bin/sh -c` in its own srt sandbox.
+6. The script reads and writes the same workspace.
+7. The script may reach the hosts in `command_allowed_domains`. The list is empty by default, and
+   then nothing is reachable, loopback included. A loopback entry is not refused, so never list
+   one: it would open a gateway route to the command.
+
+Agent steps are unchanged by the command step. An agent may run any git command on a repository in
+the workspace. Keeping `.git/config` and `.git/hooks` out of their reach, as ADR-0024 requires, is
+not built (roadmap N10). Also not built: network profiles per step. So clone and push through the
+forge git route wait for them (N5). The HTTP step (N2) is not built either.
+
+Renders: `crates/workcell-engine/src/command.rs`, `engine.rs` and `config.rs`, and the "Workflow
+engine" component above ([ADR-0034](adr/0034-command-step.md), Proposed). Non-normative: the text
 is authoritative.
 
 ## Platforms and hardware
