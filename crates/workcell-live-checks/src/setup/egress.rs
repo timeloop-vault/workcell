@@ -16,9 +16,9 @@ use crate::secrets::{Secrets, SecretsError, upstream_host};
 use crate::settings::Mode;
 
 const CLAUDE_HOST: &str = "api.anthropic.com";
-/// The pause between two tries, as in `run.sh`.
+/// The pause between two tries.
 const PAUSE: Duration = Duration::from_secs(3);
-/// One try to a host that may be silent, as `curl -m 5` of `run.sh`.
+/// One try to a host that may be silent: the most seconds `curl` gives it.
 const TRY_SECONDS: &str = "5";
 
 /// What is asked and what it is called in the output.

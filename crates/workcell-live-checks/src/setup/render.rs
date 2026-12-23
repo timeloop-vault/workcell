@@ -22,8 +22,8 @@ pub enum RenderError {
     Marker(&'static str),
 }
 
-/// The characters `plain_value` of `run.sh` allows in a model id, without `@`, which marks the
-/// places in the template.
+/// Whether a model id is not empty and holds only the characters allowed in one. `@` is not
+/// among them: it marks the places in the template.
 #[must_use]
 pub fn plain_model(model: &str) -> bool {
     !model.is_empty()

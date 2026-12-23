@@ -13,7 +13,7 @@ use workcell_engine::{Event, EventLog, EventLogError};
 use crate::http::{self, HttpError, Request, Response};
 use crate::wait::wait_until;
 
-/// The port `start.sh` gives `workcell serve`.
+/// The port the bed gives `workcell serve`.
 pub const SERVE_PORT: u16 = 8080;
 
 /// Why a call failed. No variant carries the token, and of a response body only the error code.

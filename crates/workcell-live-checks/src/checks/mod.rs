@@ -20,7 +20,7 @@ pub(crate) use c2::{HELPER as C2_HELPER, helper as c2_helper};
 #[cfg(unix)]
 pub(crate) use c8::{PROBE as C8_PROBE, probe_main as c8_probe};
 
-/// serve's API token file (`start.sh`), readable by the serve uid only.
+/// serve's API token file, readable by the serve uid only.
 pub const API_TOKEN_FILE: &str = "/var/lib/wce2e/state/serve/api-token";
 
 /// What a check body works with.

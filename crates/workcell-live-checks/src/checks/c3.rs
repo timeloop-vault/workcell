@@ -626,7 +626,7 @@ fn read_probe(code: Option<i32>, stdout: &str, stderr: &str) -> Ran {
     }
 }
 
-/// The evidence lines of one probe, worded as the old probe worded them.
+/// The evidence lines of one probe.
 fn evidence_lines(place: Place, ran: &Ran) -> Vec<String> {
     let label = place.word();
     let mut lines: Vec<String> = ran

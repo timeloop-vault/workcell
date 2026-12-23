@@ -14,6 +14,11 @@ pub(crate) type Left = (PathBuf, io::Error);
 /// Removes `path` and everything below it, depth first, never following a symlink. An error does
 /// not stop the walk. Returns what could not be removed; a directory that is not empty only
 /// because of such an entry is not listed again. What is already gone is not an error.
+///
+/// The walk goes by path: a process that can write in the tree could swap a directory for a
+/// symlink while it runs and lead it outside. So a caller that may remove more than such a process
+/// could calls this only when it is shown that no process of the run that owns the tree is left.
+/// When that is not shown, the tree stays and the evidence says so.
 pub(crate) fn remove_tree(path: &Path) -> Vec<Left> {
     let mut left = Vec::new();
     walk(path, &mut left);

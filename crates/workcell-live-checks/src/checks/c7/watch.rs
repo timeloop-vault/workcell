@@ -1205,7 +1205,7 @@ mod tests {
 
     #[test]
     fn the_map_rule() {
-        // The vectors of the old script's self-test: two accepted, the rest rejected.
+        // Two maps are accepted, the rest rejected.
         for accepted in [[1000, 1000, 1], [0, 1000, 1]] {
             let [a, b, c] = accepted;
             assert!(map_is_harness_only(&[map(a, b, c)]));

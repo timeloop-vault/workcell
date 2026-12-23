@@ -1,4 +1,4 @@
-//! What `/proc` says about processes, and the gateway lookup of `gwpid.sh`.
+//! What `/proc` says about processes, and the lookup of serve and its gateway.
 //!
 //! Every read answers `Ok(None)` for something that is not there (a process that ended) and an
 //! error for something that is there and cannot be read or understood.
@@ -286,7 +286,7 @@ impl Procs {
             .is_some_and(|stat| stat.start == process.start && stat.is_running()))
     }
 
-    /// The serve process of `start.sh`: the pid in `<state>/workcell.pid`, if that process is
+    /// The serve process: the pid in `<state>/workcell.pid`, if that process is
     /// `workcell`.
     ///
     /// # Errors
@@ -330,7 +330,7 @@ impl Procs {
         if stat.ppid != serve || self.comm(pid)?.as_deref() != Some("agentgateway") {
             return Ok(None);
         }
-        // The effective uid is what owns `/proc/<pid>`, which `gwpid.sh` looks at.
+        // The effective uid is what owns `/proc/<pid>`.
         let ours = self
             .status(pid)?
             .is_some_and(|status| status.uid[1] == GATEWAY_UID);

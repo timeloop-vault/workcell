@@ -12,6 +12,7 @@
 
 use super::CheckContext;
 use crate::items::Items;
+use crate::procs::Procs;
 use crate::verdict::Verdict;
 
 pub(crate) mod fixed;
@@ -31,6 +32,8 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
     };
     let mut items = Items::new();
     let controls = fixed::record_outside(context, &mut items, &bed);
+    // Who of the harness uid was there before the watched run.
+    let baseline = tree::harness_processes(&tree::Snapshot::take(&Procs::default()));
     let watched = watch::watch(context, &mut items);
     fixed::record_inside(
         context,
@@ -39,6 +42,7 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
         controls,
         &watched.run_id,
         watched.settings_copy.is_some(),
+        &baseline,
     );
     stop::record(context, &mut items, &bed.exe);
     items.verdict(PASS_SENTENCE)

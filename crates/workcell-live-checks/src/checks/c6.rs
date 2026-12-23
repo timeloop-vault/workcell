@@ -57,7 +57,7 @@ const SERVE_PORT: u16 = 8080;
 /// A port that stays silent is "no answer", never "refused".
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// serve's identity exactly as `start.sh` gives it. `/proc/<pid>/environ` opens only for a reader
+/// serve's identity exactly as the bed's start gives it. `/proc/<pid>/environ` opens only for a reader
 /// that has every capability of the target.
 const SERVE_WITH_CAPS: [&str; 10] = [
     "--reuid",

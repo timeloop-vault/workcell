@@ -43,8 +43,7 @@ pub enum SecretsError {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Secrets {
     pub upstream: Option<String>,
-    /// The API key as one regex that matches the key but not its own text (`key_pattern` in
-    /// `run.sh`).
+    /// The API key as one regex that matches the key but not its own text.
     pub key_pattern: Option<String>,
     /// The `https` URL check 8 must not reach from a command step, when it is not the default.
     pub control_url: Option<String>,
@@ -163,7 +162,7 @@ impl Secrets {
     }
 }
 
-/// The host of an upstream URL, with the rules of `mode_setup` in `run.sh`.
+/// The host of an upstream URL: `http` or `https`, ending in `/v1`, of plain characters only.
 ///
 /// # Errors
 ///
@@ -196,7 +195,7 @@ pub fn upstream_host(url: &str) -> Result<&str, SecretsError> {
 }
 
 /// The API key as one regex that matches the key but not its own text: every character in a
-/// bracket of its own, and `^`, `\` and `]` escaped (`key_pattern` of `run.sh`).
+/// bracket of its own, and `^`, `\` and `]` escaped.
 fn bracketed(key: &str) -> Result<String, SecretsError> {
     if key.trim().is_empty() {
         return Err(SecretsError::EmptyKey);

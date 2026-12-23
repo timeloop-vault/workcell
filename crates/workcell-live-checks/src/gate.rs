@@ -1,4 +1,4 @@
-//! The bubblewrap version gate (ADR-0035), with the rules of `check_bwrap` in `run.sh`.
+//! The bubblewrap version gate (ADR-0035).
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum GateError {

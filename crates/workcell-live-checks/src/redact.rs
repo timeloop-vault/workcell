@@ -1,8 +1,8 @@
 //! Redaction of every line that leaves `run`.
 //!
-//! The shapes are those of `redact` in `run.sh`: `sk-ant-[A-Za-z0-9_-]*` and `[0-9A-Fa-f]{64}`
+//! The shapes `sk-ant-[A-Za-z0-9_-]*` and `[0-9A-Fa-f]{64}`
 //! become `[REDACTED]`; in opencode mode the API key does too and the upstream host becomes
-//! `<upstream>`. The key is replaced first (the scripts replace it after the shapes), so a shape
+//! `<upstream>`. The key is replaced first, so a shape
 //! inside a key cannot leave the rest of the key behind.
 
 use crate::secrets::{Secrets, SecretsError, decode_key_pattern, upstream_host};

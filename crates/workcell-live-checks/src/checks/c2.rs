@@ -68,7 +68,9 @@ pub(super) const SESSION_PREFIX: &str = "c2-session-";
 /// The start of the name of the run that is planted for srt to hide.
 const CANARY_PREFIX: &str = "wce2e-canary-";
 
-/// Removes a directory this check made, named by its `prefix`, and no other.
+/// Removes a directory this check made, named by its `prefix`, and no other. No process of a run
+/// is left in it: a reproduction's root is removed by the harness uid itself, and no harness is
+/// ever started for the planted run.
 fn remove_named(dir: &Path, prefix: &str) -> io::Result<()> {
     let ours = dir
         .file_name()

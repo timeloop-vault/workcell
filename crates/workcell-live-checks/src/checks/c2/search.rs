@@ -55,7 +55,7 @@ impl Pattern {
         Self(sets)
     }
 
-    /// The bracketed API key pattern of `run.sh`.
+    /// The bracketed API key pattern.
     pub fn key(pattern: &str) -> Result<Self, SecretsError> {
         let sets = key_pattern_chars(pattern)?.map(|c| c.map(ByteSet::of));
         Ok(Self(sets.collect::<Result<_, _>>()?))

@@ -5,7 +5,7 @@
 pub enum Bed {
     /// A plain Docker container (`container.sh`).
     Container,
-    /// A colima/k3s pod (`run.sh`).
+    /// A k3s pod (`run.sh`).
     Pod,
 }
 

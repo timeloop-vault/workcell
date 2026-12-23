@@ -115,7 +115,7 @@ impl<'a> Flags<'a> {
     }
 }
 
-/// The workflow name of check 7, with the rule of `c7_uids.sh`.
+/// The workflow name of check 7: not empty, and only `a-z`, `0-9`, `_` and `-`.
 fn g_workflow(flags: &Flags<'_>) -> Result<String, Failure> {
     let name = flags.get("--c7-g-workflow").unwrap_or(DEFAULT_G_WORKFLOW);
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-';

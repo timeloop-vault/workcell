@@ -240,7 +240,7 @@ pub enum Source {
 }
 
 impl Source {
-    /// The order of `sandbox.sh`. Without a run id neither file exists.
+    /// The captured file comes before the live one. Without a run id neither file exists.
     #[must_use]
     pub fn choose(captured_present: bool, live_present: bool) -> Self {
         if captured_present {

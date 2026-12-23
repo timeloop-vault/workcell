@@ -23,7 +23,7 @@ mod imp {
         Some(rustix::process::geteuid().as_raw())
     }
 
-    /// `umask 022`, as `start.sh` sets it.
+    /// `umask 022`.
     pub(crate) fn set_umask() {
         rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     }

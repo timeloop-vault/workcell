@@ -91,6 +91,22 @@ impl Proc {
     }
 }
 
+/// The processes of the harness uid, by pid and start time.
+pub(super) fn harness_processes(snapshot: &Snapshot) -> BTreeSet<(u32, u64)> {
+    let harness = snapshot
+        .procs
+        .iter()
+        .filter(|p| p.status.uid[0] == HARNESS_UID);
+    harness.map(|p| (p.id.pid, p.id.start)).collect()
+}
+
+/// A process of the harness uid that runs and was not there before the run.
+pub(super) fn is_new(process: &Proc, baseline: &BTreeSet<(u32, u64)>) -> bool {
+    process.status.uid[0] == HARNESS_UID
+        && process.is_running()
+        && !baseline.contains(&(process.id.pid, process.id.start))
+}
+
 /// Every process of one look, and what could not be read. A process that ended meanwhile is in
 /// neither.
 #[derive(Default)]
@@ -152,6 +168,37 @@ impl Snapshot {
             .iter()
             .filter(|p| keep.contains(&p.id.pid) && !mine.contains(&p.id.pid) && p.is_running())
             .collect()
+    }
+
+    /// Why this look does not show that no process of run `run_id` is left, or `None` when it
+    /// does: all of `/proc` was read, [`Snapshot::run_tree`] is empty, and no process of the
+    /// harness uid runs that is not in `baseline`, taken before the run.
+    pub fn not_shown_gone(
+        &self,
+        run_id: &str,
+        own: u32,
+        known: &BTreeSet<(u32, u64)>,
+        baseline: &BTreeSet<(u32, u64)>,
+    ) -> Option<String> {
+        if !self.unread.is_empty() {
+            let few: Vec<&str> = self.unread.iter().take(5).map(String::as_str).collect();
+            return Some(format!(
+                "/proc could not be read fully ({})",
+                few.join(", ")
+            ));
+        }
+        let mine = self.descendants(own);
+        let tree = self.run_tree(run_id, own, known);
+        let left: Vec<String> = self
+            .procs
+            .iter()
+            .filter(|p| {
+                tree.iter().any(|t| t.id == p.id)
+                    || (!mine.contains(&p.id.pid) && is_new(p, baseline))
+            })
+            .map(|p| format!("pid {} {}", p.id.pid, p.status.name))
+            .collect();
+        (!left.is_empty()).then(|| format!("still running: {}", left.join(", ")))
     }
 }
 

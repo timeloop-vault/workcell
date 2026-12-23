@@ -11,7 +11,7 @@ pub mod start;
 pub mod stop;
 pub(crate) mod sys;
 
-/// `command` as `uid:gid` with no other group and nothing inheritable: the drop of `start.sh`.
+/// `command` as `uid:gid` with no other group and nothing inheritable.
 #[must_use]
 pub fn drop_to<I>(uid: u32, gid: u32, command: I) -> Vec<OsString>
 where

@@ -10,7 +10,8 @@
 //! run. This program's own stop and start end serve and start it again, and both must
 //! succeed. The run's session directory is not judged by whether it is left: the product keeps the
 //! directory of an unfinished run for a retry. What is left must be removable by the two uids the
-//! engine cleans up with.
+//! engine cleans up with. It is removed by hand only when it is shown that no process of the run
+//! is left; otherwise it stays, and whether it can be removed is not observed.
 //!
 //! There is no time limit. A run that ends before its harness is held frozen is not observed, and
 //! a process that never ends is for the hang guard, after the evidence line that names it.
@@ -24,7 +25,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use super::fixed::{self, DATABASE, RUNS, STATE};
 use super::freeze::{self, Held, NotHeld, Target};
 use super::helper;
-use super::tree::{HARNESS_UID, Proc, Snapshot};
+use super::tree::{HARNESS_UID, Proc, Snapshot, harness_processes, is_new};
 use super::watch::{self, Directory};
 use crate::api::{Api, ApiError, RunState, SERVE_PORT};
 use crate::checks::{API_TOKEN_FILE, CheckContext};
@@ -73,22 +74,6 @@ fn named<'a>(members: impl IntoIterator<Item = &'a Member>) -> String {
         .map(|m| format!("pid {} {}", m.id.pid, m.name))
         .collect();
     names.join(", ")
-}
-
-/// The processes of the harness uid, by pid and start time.
-fn harness_processes(snapshot: &Snapshot) -> BTreeSet<(u32, u64)> {
-    let harness = snapshot
-        .procs
-        .iter()
-        .filter(|p| p.status.uid[0] == HARNESS_UID);
-    harness.map(|p| (p.id.pid, p.id.start)).collect()
-}
-
-/// A process of the harness uid that runs and was not there before the run.
-fn is_new(process: &Proc, baseline: &BTreeSet<(u32, u64)>) -> bool {
-    process.status.uid[0] == HARNESS_UID
-        && process.is_running()
-        && !baseline.contains(&(process.id.pid, process.id.start))
 }
 
 /// The harness processes of the run.
@@ -252,14 +237,49 @@ fn judge_ended(answer: &Result<String, String>) -> Option<Judged> {
     }
 }
 
-/// The session directory after the stop, and after it was removed by hand if it was left.
-fn judge_leftover(found: &Directory, removed: Option<&Directory>) -> Option<Judged> {
+/// What was done about a session directory that was left behind.
+enum ByHand {
+    /// Not removed: why it is not shown that no process of the run is left.
+    Kept(String),
+    /// Removed, and what the look after it found.
+    Tried(Directory),
+}
+
+/// Calls `remove` for a directory that was found, unless `not_gone` says why it is not shown that
+/// no process of the run is left (see [`crate::remove::remove_tree`]).
+fn by_hand(
+    found: &Directory,
+    not_gone: impl FnOnce() -> Option<String>,
+    remove: impl FnOnce() -> Directory,
+) -> Option<ByHand> {
+    (*found == Directory::Present).then(|| match not_gone() {
+        Some(why) => ByHand::Kept(why),
+        None => ByHand::Tried(remove()),
+    })
+}
+
+/// Why serve may still start a process of a run: it runs, and the run's state cannot be had.
+fn may_start_more(serve_runs: bool, state: Option<&Result<RunState, String>>) -> Option<String> {
+    let terminal = matches!(state, Some(Ok(state)) if state.is_terminal());
+    (serve_runs && !terminal)
+        .then(|| "the run's state cannot be had, so serve may start another process of it".into())
+}
+
+/// The session directory after the stop, and what was done about it if it was left.
+fn judge_leftover(found: &Directory, hand: Option<&ByHand>) -> Option<Judged> {
     let unreadable =
         |why: &str| unseen(format!("the session directory cannot be looked at: {why}"));
-    match (found, removed) {
-        (Directory::Gone, _) | (Directory::Present, Some(Directory::Gone)) => None,
+    match (found, hand) {
+        (Directory::Gone, _) | (Directory::Present, Some(ByHand::Tried(Directory::Gone))) => None,
         (Directory::Unreadable(why), _)
-        | (Directory::Present, Some(Directory::Unreadable(why))) => Some(unreadable(why)),
+        | (Directory::Present, Some(ByHand::Tried(Directory::Unreadable(why)))) => {
+            Some(unreadable(why))
+        }
+        (Directory::Present, Some(ByHand::Kept(why))) => Some(unseen(format!(
+            "the session directory was left behind and not removed by hand, since it is not \
+             shown that no process of the run is left ({why}), so whether it can be removed is \
+             not observed"
+        ))),
         (Directory::Present, _) => Some(failed(
             "the session directory left behind cannot be removed by uid 1002 and uid 1000",
         )),
@@ -324,6 +344,7 @@ fn before(
     procs: &Procs,
     frozen: &mut Vec<ProcessId>,
     started: &mut Option<String>,
+    baseline: &BTreeSet<(u32, u64)>,
 ) -> Result<Before, Judged> {
     let mode = context.settings.mode;
     let workflow = context.settings.c7_g_workflow.clone();
@@ -334,7 +355,6 @@ fn before(
     };
     let serve = found(procs.serve(Path::new(STATE)), "serve")?;
     let gateway = found(procs.gateway(Path::new(STATE)), "agentgateway")?;
-    let baseline = harness_processes(&Snapshot::take(procs));
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
@@ -372,7 +392,7 @@ fn before(
     context.evidence(&format!(
         "G frozen with SIGSTOP and seen in state T: {stopped} process(es) inside the sandbox"
     ));
-    let members = watched(&snapshot, &run_id, own, serve, &baseline);
+    let members = watched(&snapshot, &run_id, own, serve, baseline);
     context.evidence(&format!(
         "G processes to watch: {} ({})",
         members.len(),
@@ -382,7 +402,7 @@ fn before(
         serve,
         gateway,
         run_id,
-        baseline,
+        baseline: baseline.clone(),
         members,
         stopped,
     })
@@ -434,24 +454,34 @@ fn wait_for_the_end(findings: &mut Findings<'_, '_>, procs: &Procs, seen: &Befor
 }
 
 /// Looks for the run's session directory and removes what is left, so that the bed is as before.
-fn leftover(findings: &mut Findings<'_, '_>, exe: &Path, run_id: &str) {
+fn leftover(findings: &mut Findings<'_, '_>, procs: &Procs, exe: &Path, seen: &Before) {
+    let run_id = &seen.run_id;
     let run_dir = format!("{RUNS}/{run_id}");
     let found = Directory::look(Path::new(&run_dir));
-    let removed = (found == Directory::Present).then(|| {
-        fixed::remove_run(exe, run_id);
-        Directory::look(Path::new(&run_dir))
-    });
+    let hand = by_hand(
+        &found,
+        || {
+            let own = std::process::id();
+            let known = seen.members.iter().map(|m| (m.id.pid, m.id.start));
+            Snapshot::take(procs).not_shown_gone(run_id, own, &known.collect(), &seen.baseline)
+        },
+        || {
+            fixed::remove_run(exe, run_id);
+            Directory::look(Path::new(&run_dir))
+        },
+    );
     findings.say(&format!(
         "G session directory of the stopped run: {}",
-        match (&found, &removed) {
+        match (&found, &hand) {
             (Directory::Gone, _) => "gone",
-            (_, Some(Directory::Gone)) =>
+            (_, Some(ByHand::Tried(Directory::Gone))) =>
                 "left behind (the product keeps it for a retry); removed by hand",
+            (_, Some(ByHand::Kept(_))) => "left behind and not removed by hand",
             (Directory::Present, _) => "left behind and still there after the removal by hand",
             (Directory::Unreadable(_), _) => "cannot be looked at",
         }
     ));
-    findings.add(judge_leftover(&found, removed.as_ref()));
+    findings.add(judge_leftover(&found, hand.as_ref()));
 }
 
 /// Stops serve, judges what is left of the run and starts serve again. Says whether it started.
@@ -488,7 +518,7 @@ fn forced_stop(
                 few(&unread)
             ))]);
         }
-        leftover(findings, exe, &seen.run_id);
+        leftover(findings, procs, exe, seen);
     }
     // Something is left here only if serve did not stop, which is recorded by now.
     thaw(findings, procs, frozen);
@@ -529,7 +559,8 @@ impl Left {
 }
 
 /// Waits until the run is over, so that it does not run on into the next check, and removes a
-/// session directory it left (a resume makes it again). How the run ends changes no verdict;
+/// session directory it left (a resume makes it again) if it is shown that no process of the run
+/// is left. How the run ends changes no verdict;
 /// serve ending meanwhile fails G. A serve that had ended before (recorded by then) answers
 /// nothing, so only the processes are waited for.
 fn wait_for_the_run(
@@ -538,6 +569,7 @@ fn wait_for_the_run(
     exe: &Path,
     run_id: &str,
     left: Left,
+    baseline: &BTreeSet<(u32, u64)>,
 ) {
     let (name, which) = left.words();
     findings.say(&format!(
@@ -584,17 +616,27 @@ fn wait_for_the_run(
     }
     findings.say(&format!("G {name} is over: {state:?}"));
     let run_dir = format!("{RUNS}/{run_id}");
-    if Directory::look(Path::new(&run_dir)) == Directory::Present {
-        fixed::remove_run(exe, run_id);
-        let gone = Directory::look(Path::new(&run_dir)) == Directory::Gone;
-        findings.say(&format!(
-            "G session directory {name} left: {}",
-            if gone {
-                "removed by hand"
-            } else {
-                "still there after the removal by hand"
-            }
-        ));
+    let hand = by_hand(
+        &Directory::look(Path::new(&run_dir)),
+        || {
+            may_start_more(serve.is_some(), state.as_ref())
+                .or_else(|| Snapshot::take(procs).not_shown_gone(run_id, own, &known, baseline))
+        },
+        || {
+            fixed::remove_run(exe, run_id);
+            Directory::look(Path::new(&run_dir))
+        },
+    );
+    if let Some(hand) = hand {
+        let done = match hand {
+            ByHand::Tried(Directory::Gone) => "removed by hand".to_owned(),
+            ByHand::Tried(_) => "still there after the removal by hand".to_owned(),
+            ByHand::Kept(why) => format!(
+                "not removed by hand, since it is not shown that no process of the run is left \
+                 ({why})"
+            ),
+        };
+        findings.say(&format!("G session directory {name} left: {done}"));
     }
 }
 
@@ -608,12 +650,20 @@ pub(super) fn record(context: &mut CheckContext<'_>, items: &mut Items, exe: &Pa
     };
     let mut frozen = Vec::new();
     let mut started = None;
-    match before(findings.context, &procs, &mut frozen, &mut started) {
+    let baseline = harness_processes(&Snapshot::take(&procs));
+    match before(
+        findings.context,
+        &procs,
+        &mut frozen,
+        &mut started,
+        &baseline,
+    ) {
         Err(why) => {
             findings.add([why]);
             thaw(&mut findings, &procs, &frozen);
             if let Some(run_id) = &started {
-                wait_for_the_run(&mut findings, &procs, exe, run_id, Left::NotStopped);
+                let left = Left::NotStopped;
+                wait_for_the_run(&mut findings, &procs, exe, run_id, left, &baseline);
             }
         }
         Ok(seen) => {
@@ -634,7 +684,8 @@ pub(super) fn record(context: &mut CheckContext<'_>, items: &mut Items, exe: &Pa
                 findings.say(&line);
             }
             if restarted {
-                wait_for_the_run(&mut findings, &procs, exe, &seen.run_id, Left::Resumed);
+                let (run_id, left) = (&seen.run_id, Left::Resumed);
+                wait_for_the_run(&mut findings, &procs, exe, run_id, left, &baseline);
             }
         }
     }
@@ -763,7 +814,8 @@ mod tests {
     fn a_leftover_must_be_removable() {
         use Directory::{Gone, Present, Unreadable};
         let judged = |found, removed: Option<Directory>| {
-            judge_leftover(&found, removed.as_ref()).map(|j| j.0)
+            let hand = removed.map(ByHand::Tried);
+            judge_leftover(&found, hand.as_ref()).map(|j| j.0)
         };
         assert_eq!(judged(Gone, None), None);
         assert_eq!(judged(Present, Some(Gone)), None);
@@ -771,6 +823,47 @@ mod tests {
         let why = || Unreadable("denied".into());
         assert_eq!(judged(why(), None), Some(NotObserved));
         assert_eq!(judged(Present, Some(why())), Some(NotObserved));
+    }
+
+    #[test]
+    fn a_leftover_is_removed_only_when_nothing_of_the_run_is_left() {
+        use Directory::{Gone, Present};
+        let none = BTreeSet::new();
+        let look = |snapshot: &Snapshot, baseline: &BTreeSet<(u32, u64)>| {
+            snapshot.not_shown_gone(RUN, OWN, &none, baseline)
+        };
+        let empty = Snapshot::default;
+        let mut partial = empty();
+        partial.unread.push("cannot read /proc/9/status".into());
+        let mut stray = empty();
+        stray.procs.push(proc(41, 1, "stray", 1000));
+        for snapshot in [&partial, &stray, &bed()] {
+            let not_gone = look(snapshot, &none);
+            assert!(not_gone.is_some());
+            let hand = by_hand(&Present, || not_gone, || unreachable!("removed"));
+            let (state, detail) = judge_leftover(&Present, hand.as_ref()).unwrap();
+            assert_eq!(state, NotObserved);
+            assert!(detail.contains("not removed by hand"), "{detail}");
+        }
+        for (snapshot, baseline) in [
+            (empty(), none.clone()),
+            (stray, BTreeSet::from([(41, 410)])),
+        ] {
+            let hand = by_hand(&Present, || look(&snapshot, &baseline), || Gone);
+            assert!(matches!(hand, Some(ByHand::Tried(Gone))));
+        }
+        let absent = by_hand(&Gone, || unreachable!("looked"), || unreachable!("removed"));
+        assert!(absent.is_none());
+    }
+
+    #[test]
+    fn a_serve_that_may_go_on_with_the_run_keeps_its_directory() {
+        let unknown = Err("HTTP 500".into());
+        assert!(may_start_more(true, Some(&unknown)).is_some());
+        assert!(may_start_more(true, None).is_some());
+        assert!(may_start_more(true, Some(&Ok(RunState::Running))).is_some());
+        assert_eq!(may_start_more(true, Some(&Ok(RunState::Failed))), None);
+        assert_eq!(may_start_more(false, Some(&unknown)), None);
     }
 
     #[test]

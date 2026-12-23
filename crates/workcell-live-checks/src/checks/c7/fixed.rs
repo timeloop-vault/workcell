@@ -5,6 +5,7 @@
 //! the uid it tests ([`PROBE`]), and answers with the error each operation ended in, so that a
 //! denial is told from a path that is not there. Nothing a probe reads is printed.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read as _};
@@ -13,6 +14,7 @@ use std::process::{Command, Stdio};
 
 use workcell_engine::HarnessUser;
 
+use super::tree::Snapshot;
 use crate::checks::{API_TOKEN_FILE, CheckContext};
 use crate::http::{self, HttpError, Request};
 use crate::identity::Identity;
@@ -43,7 +45,7 @@ const API_URL: &str = "http://127.0.0.1:8080/v1/runs";
 const DATABASE_DIR: &str = "/var/lib/wce2e/db/serve";
 pub(super) const DATABASE: &str = "/var/lib/wce2e/db/serve/workcell.db";
 pub(super) const RUNS: &str = "/var/lib/wce2e/sessions/runs";
-/// Owner, group and mode of the sessions root (`start.sh`).
+/// Owner, group and mode of the sessions root.
 const RUNS_STAT: &str = "1002:1000 751";
 const PROBE_DIR: &str = "/var/lib/wce2e/probe";
 /// The run id of the session that is reproduced under [`PROBE_DIR`].
@@ -814,13 +816,28 @@ pub(super) fn remove_run(exe: &Path, run_id: &str) {
     }
 }
 
-/// Removes what item D and the watched run left. It decides no verdict.
-fn clean_up(exe: &Path, run_id: &str) {
+/// Removes what item D and the watched run left. The run directory stays unless it is shown that
+/// no process of the run is left, `baseline` being the harness uid's processes from before it. It
+/// decides no verdict.
+fn clean_up(
+    context: &mut CheckContext<'_>,
+    exe: &Path,
+    run_id: &str,
+    baseline: &BTreeSet<(u32, u64)>,
+) {
     use Identity::{Harness, Serve};
     if load_config(Path::new(ENGINE_CONFIG))
         .is_ok_and(|config| session(&config, Some(run_id)).is_ok())
     {
-        remove_run(exe, run_id);
+        let none = BTreeSet::new();
+        let look = Snapshot::take(&Procs::default());
+        match look.not_shown_gone(run_id, std::process::id(), &none, baseline) {
+            None => remove_run(exe, run_id),
+            Some(why) => context.evidence(&format!(
+                "  {RUNS}/{run_id} is left in place: it is not shown that no process of the run \
+                 is left ({why})"
+            )),
+        }
     }
     let _ = fs::remove_file(CAPTURED_SETTINGS);
     let remove = format!("remove:{CAPTURED_SETTINGS}");
@@ -889,10 +906,11 @@ pub(super) fn record_inside(
     controls: bool,
     run_id: &str,
     copied: bool,
+    baseline: &BTreeSet<(u32, u64)>,
 ) {
     let captured = copied.then_some(run_id);
     item_d(context, items, &bed.exe, captured, controls);
-    clean_up(&bed.exe, run_id);
+    clean_up(context, &bed.exe, run_id, baseline);
 }
 
 // The probe itself.
