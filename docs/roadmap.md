@@ -96,8 +96,9 @@ the design is in [`architecture.md`](architecture.md).
   safety logic, which breaks the shell rule (see "Next"). Pod mode runs on a Docker host with
   k3s, and the control host of check 8 is configurable. The weak spots listed for the old checks
   are closed. [CHECKS.md](../scripts/live-e2e/CHECKS.md) maps every old assertion and lists where
-  the port is looser. Covered by unit tests and run live in container mode on 2026-12-23; pod mode
-  has not run (see "Next"). The weak spots that remain are in the
+  the port is looser. Covered by unit tests. The ported checks and drivers are proven live in
+  container mode with Claude Code (2026-12-23). No version of these drivers has run on k3s (see
+  "Next"). The weak spots that remain are in the
   [live-e2e README](../scripts/live-e2e/README.md).
 
 ## Now: proxy slice (in progress)
@@ -136,10 +137,12 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   host program: ownership checks before a delete, the completed-`up` marker, the shared AppArmor
   profile, recovery of an interrupted import. It is shell today, against the shell rule of
   [AGENTS.md](../AGENTS.md). The shell then only builds the image, copies the program out and
-  starts it. The stub tests in `scripts/live-e2e/test-drivers.sh` become unit tests.
+  starts it. The stub tests in `scripts/live-e2e/test-drivers.sh` become unit tests. Also: `purge`
+  leaves a copy of the AppArmor profile text in `/run/workcell-e2e/apparmor/<name>/profile` until
+  the next reboot, and does not print that.
 - Then, on a Linux Docker host with k3s: run the ported live checks in pod mode, in claude
   mode and in opencode mode, with check 5 (opencode mode) and check 8. Until then the proof that
-  no check got weaker is open in pod mode, and no drivers of this version have run on k3s. Record
+  no check got weaker is open in pod mode, and no version of these drivers has run on k3s. Record
   the results in the [live-e2e README](../scripts/live-e2e/README.md).
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - REST authentication follow-ups

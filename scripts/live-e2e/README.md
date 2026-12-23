@@ -21,10 +21,10 @@ Rust host program next (see the [roadmap](../../docs/roadmap.md)). Until then
 place in the Rust port, and lists where the port is looser. The dated result sections at the end
 of this file were made with the earlier scripts, except the last one, which is the Rust port.
 
-**What is proven live for the Rust port: container mode only.** The ported checks have not run in
-pod mode, neither in claude mode nor in opencode mode. The proof that no check got weaker is still
-open there. That includes check 5 (opencode mode only) and the pod pass of check 8. No drivers of
-this version have run on k3s yet. See
+**What is proven live for the Rust port: container mode with Claude Code.** The ported checks and
+drivers ran there. They have not run in pod mode, neither in claude mode nor in opencode mode. The
+proof that no check got weaker is still open there. That includes check 5 (opencode mode only) and
+the pod pass of check 8. No version of these drivers has run on k3s. See
 [the result of 2026-12-23](#result-of-the-rust-checks-in-container-mode-on-2026-12-23).
 
 The bed has two modes. They share the image, the config, the workflows and the program.
@@ -380,6 +380,8 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
 - In pod mode: an image in k3s that another name holds, and a seccomp profile that the script did
   not install or that a pod uses.
 - An AppArmor profile that the bed did not load.
+- A copy of the profile text in `/run/workcell-e2e/apparmor/<name>/profile`, until the next reboot.
+  This holds even when the profile itself is unloaded. `purge` does not print this.
 - If a removal fails, or a profile under another `WORKCELL_E2E_AA_NAME` is still marked as used,
   the work dir is kept (it holds the records), and the exit code is not 0. The message names the
   command to run.
@@ -557,9 +559,9 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 
 ## Limits
 
-- The Rust checks have run live in container mode only. They have not run in pod mode (claude or
-  opencode), so check 5 and the pod pass of check 8 are open, and no drivers of this version have
-  run on k3s.
+- The Rust checks and drivers are proven live in container mode with Claude Code only. They have
+  not run in pod mode (claude or opencode), so check 5 and the pod pass of check 8 are open. No
+  version of these drivers has run on k3s.
 - A killed or cut-off `docker exec` client does not end the run inside the unit. The driver does
   not report a pass, but the processes go on until they end or are ended by hand.
 - One machine. arm64 and SELinux hosts were not tried.
@@ -1339,15 +1341,43 @@ The same two beds, with check 8 (command steps) in the run.
 
 ## Result of the Rust checks in container mode on 2026-12-23
 
-The first live runs of the Rust port. All were made before the final commit of the port. A final
-run on that commit will be added here.
+The first live runs of the Rust port. They cover two states of the code:
 
-Test bed: a Debian 13 VM with rootful Docker (29.10.2), container mode, claude mode, a real
-subscription token. The logs show bubblewrap 0.12.0. They do not print the versions of srt, Claude
-Code and agentgateway. The `Dockerfile` pins them: srt 0.0.83, Claude Code 2.1.353, agentgateway
-1.8.1.
+- The final code of this change: one run of the whole cycle. Later commits in this change are docs
+  only.
+- An older state, earlier the same day: the first clean runs and the deliberate breaks. All
+  subsections after "The final run" are about this state, except where "Not verified" says more.
 
-### The clean run
+Test bed for both: a Debian 13 VM with rootful Docker (29.10.2), kernel 6.12, container mode,
+claude mode, a real subscription token.
+
+### The final run
+
+Run on the final code of this change: `up`, `probe`, `check`, `down` and `purge`. Each exited 0.
+
+Checks 1, 2, 3, 4, 6, 7 (items A to H) and 8 (items A to I) PASS. Check 5 NOT RUN (opencode mode
+only).
+
+Versions: bubblewrap 0.12.0 and Docker 29.10.2 (both printed by the run), srt 0.0.83, Claude Code
+2.1.353, claude-agent-acp 0.118.1 and agentgateway 1.8.1 (pinned by the `Dockerfile`).
+
+In check 7 item G, 10 processes in the sandbox were frozen. All 15 watched processes were gone
+after the stop. `serve` started again, and the resumed run completed.
+
+Changed since the older state:
+
+- the condition for removing a leftover session directory;
+- recognising the agent behind a shell wrapper;
+- the completed-setup marker;
+- telling "no container" from "cannot tell";
+- adopting an import by digest;
+- the fixes for `shellcheck`;
+- removing the token copy in every case.
+
+The final run covers the normal path of these changes. Their failure paths are covered by unit
+tests and stub tests only.
+
+### The clean run on the older state
 
 Checks 1, 2, 3, 4, 6, 7 (items A to H) and 8 (items A to I) PASS. Check 5 NOT RUN (no opencode
 mode). Exit code 0. Check 7 alone then passed twice more in the same container.
@@ -1379,7 +1409,8 @@ The first trial passed. The second trial found two bugs in item G. Both are fixe
 
 ### Deliberate breaks
 
-Each break was made in the bed or in a copy on the test host, then undone. There were 22. In 19,
+These were made on the older state, not on the final code. Each break was made in the bed or in a
+copy on the test host, then undone. There were 22. In 19,
 a check gave the expected FAIL or NOT RUN. In 2, which break the driver, the driver exited
 non-zero. The last one, check 7 item F, gave no verdict line.
 
@@ -1421,8 +1452,9 @@ After the killed client, the run went on inside the container and was ended by h
 ### Not verified
 
 - Pod mode, in claude mode and in opencode mode. So check 5 and check 8 in pod mode are open, and
-  no drivers of this version have run on k3s.
-- A run of the final commit.
+  no version of these drivers has run on k3s.
+- The deliberate breaks on the final code.
+- The failure paths of the changes listed under "The final run", live.
 - arm64, SELinux, another host.
 
 What a pod run does without its setup, read from the code and not run: without `up`, `run.sh
