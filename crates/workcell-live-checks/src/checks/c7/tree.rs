@@ -56,6 +56,9 @@ pub(super) struct Proc {
     pub id: ProcessId,
     /// The state letter of `stat`.
     pub state: char,
+    /// The process group and the session, of `stat`.
+    pub group: i32,
+    pub session: i32,
     pub status: Status,
     pub cmdline: Vec<String>,
     /// Read only for a process that holds capabilities.
@@ -191,6 +194,8 @@ fn read(procs: &Procs, pid: u32) -> Result<Option<Proc>, ProcError> {
     Ok(Some(Proc {
         id,
         state,
+        group: before.pgrp,
+        session: before.session,
         status,
         cmdline,
         maps,
@@ -217,6 +222,8 @@ pub(super) mod recorded {
                 start: u64::from(pid) * 10,
             },
             state: 'S',
+            group: 0,
+            session: 0,
             status: Status {
                 name: name.into(),
                 ppid: parent,

@@ -3,22 +3,25 @@
 //! The same binary is the probe: `loopback-probe sandbox` runs inside srt (direct connects, and
 //! requests through the proxy srt names), `loopback-probe outside` runs outside it as the control
 //! (direct connects, and agentgateway's own answer on the model port). `loopback-settings` runs as
-//! the serve uid and prepares the settings. The judging functions are pure.
+//! the serve uid and prepares the settings. Without the engine's captured settings file the probe
+//! runs with settings built by the engine's code, as check 2 builds them: a find is still a FAIL,
+//! and the result is never PASS. The judging functions are pure.
 
 use std::io::{self, ErrorKind, Write as _};
 use std::net::{TcpStream, ToSocketAddrs as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use workcell_engine::EngineConfig;
 
-use super::{API_TOKEN_FILE, CheckContext};
+use super::{API_TOKEN_FILE, CheckContext, c2};
 use crate::http::config_line;
 use crate::identity::Identity;
 use crate::items::{ItemState, Items};
 use crate::sandbox::{SandboxRun, Source, load_config};
-use crate::verdict::Verdict;
+use crate::verdict::{Status, Verdict};
 
 /// The hidden subcommand of the probe.
 pub(crate) const PROBE: &str = "loopback-probe";
@@ -771,24 +774,36 @@ fn judge_sandbox(items: &mut Items, out: &mut Vec<String>, inside: &Ran, outside
     }
 }
 
-/// The verdict and its evidence. `same` says whether the captured settings are what the engine's
-/// code builds.
-fn judge(same: bool, inside: &Ran, outside: &Ran) -> (Verdict, Vec<String>) {
+/// Where the settings srt is launched with came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Origin {
+    /// The engine's captured file. `same` says whether it is what the engine's code builds.
+    Captured { same: bool },
+    /// Built by the engine's code, because the captured file is missing for this reason.
+    Reproduced { missing: String },
+}
+
+/// The verdict and its evidence.
+fn judge(origin: &Origin, inside: &Ran, outside: &Ran) -> (Verdict, Vec<String>) {
     let mut items = Items::new();
     let mut out = Vec::new();
-    let (state, detail) = if same {
-        (
+    let (state, detail) = match origin {
+        Origin::Captured { same: true } => (
             ItemState::Ok,
-            "identical to what the engine builds from engine.json",
-        )
-    } else {
-        (
+            "identical to what the engine builds from engine.json".to_owned(),
+        ),
+        Origin::Captured { same: false } => (
             ItemState::Failed,
             "DIFFERS from what the engine builds from engine.json (the captured file is the one \
-             used)",
-        )
+             used)"
+                .to_owned(),
+        ),
+        Origin::Reproduced { missing } => (
+            ItemState::NotObserved,
+            format!("the engine's captured settings are missing: {missing}"),
+        ),
     };
-    out.push(items.record("settings", state, detail));
+    out.push(items.record("settings", state, &detail));
     judge_control(&mut items, &mut out, outside);
     judge_sandbox(&mut items, &mut out, inside, outside);
     let verdict = items.verdict(&format!(
@@ -798,6 +813,15 @@ fn judge(same: bool, inside: &Ran, outside: &Ran) -> (Verdict, Vec<String>) {
          it; settings: {}",
         Source::Captured.label()
     ));
+    let verdict = match origin {
+        Origin::Reproduced { missing } if verdict.status == Status::NotRun => {
+            Verdict::not_run(format!(
+                "the engine's captured srt settings are missing ({missing}); {}",
+                verdict.sentence
+            ))
+        }
+        _ => verdict,
+    };
     (verdict, out)
 }
 
@@ -837,41 +861,148 @@ fn settings_as_serve(exe: &str, run_id: &str) -> Settings {
     }
 }
 
-/// The settings to use, or the verdict when there is nothing to launch srt with.
-fn usable(settings: Settings, run_id: &str) -> Result<(String, bool, String), Verdict> {
-    match settings {
-        Settings::Captured {
+/// The captured file check 4's run left.
+#[derive(Debug, PartialEq, Eq)]
+struct Capture {
+    path: String,
+    same: bool,
+    content: String,
+}
+
+/// The capture to use, or why there is none. `found` is `None` without a run id.
+fn usable(found: Option<(&str, Settings)>) -> Result<Result<Capture, String>, Verdict> {
+    match found {
+        None => Ok(Err("check 4 did not run or gave no run id".into())),
+        Some((
+            _,
+            Settings::Captured {
+                path,
+                same,
+                content,
+            },
+        )) => Ok(Ok(Capture {
             path,
             same,
             content,
-        } => Ok((path, same, content)),
-        Settings::Absent => Err(Verdict::not_run(format!(
-            "check 4 left no captured copy of the engine's srt settings for run {run_id} (it did \
-             not get that far, or failed), so srt cannot be run as the engine runs it"
+        })),
+        Some((run_id, Settings::Absent)) => Ok(Err(format!(
+            "check 4 left no captured copy for run {run_id}"
         ))),
-        Settings::Error(why) => Err(Verdict::fail(why)),
+        Some((_, Settings::Error(why))) => Err(Verdict::fail(why)),
     }
 }
 
-fn gather(context: &mut CheckContext<'_>, run_id: &str) -> Result<Verdict, Verdict> {
+/// A sessions root made for this check, removed again on every way out.
+struct Reproduction {
+    exe: String,
+    root: String,
+}
+
+impl Drop for Reproduction {
+    fn drop(&mut self) {
+        // What stays behind is harmless and is not judged.
+        let _ = own(
+            Identity::Harness,
+            &self.exe,
+            &[c2::HELPER, "remove-session", &self.root],
+        )
+        .stdin(Stdio::null())
+        .output();
+    }
+}
+
+/// What srt is launched with.
+struct Launch {
+    session: SandboxRun,
+    settings_file: PathBuf,
+    content: String,
+    origin: Origin,
+    _reproduction: Option<Reproduction>,
+}
+
+/// Writes a session and its settings as the engine does, through check 2's helper.
+fn reproduce(config: &EngineConfig, exe: &str, missing: String) -> Result<Launch, Verdict> {
+    let fail = |why: &dyn std::fmt::Display| Verdict::fail(format!("cannot build settings: {why}"));
+    let reproduction = Reproduction {
+        exe: exe.to_owned(),
+        root: format!(
+            "/var/lib/wce2e/probe/{}c3-{}",
+            c2::SESSION_PREFIX,
+            c2::nonce()
+        ),
+    };
+    let root = &reproduction.root;
+    let out = own(
+        Identity::Harness,
+        exe,
+        &[c2::HELPER, "reproduce", root, "repro"],
+    )
+    .stdin(Stdio::null())
+    .output()
+    .map_err(|e| fail(&e))?;
+    if !out.status.success() {
+        return Err(fail(&String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let session = SandboxRun::new(
+        config,
+        Some(Path::new(root)),
+        "repro",
+        AGENT,
+        Path::new(CWD),
+    )
+    .map_err(|e| fail(&e))?;
+    Ok(Launch {
+        settings_file: session.dir.srt_settings.clone(),
+        session,
+        content: String::from_utf8_lossy(&out.stdout).into_owned(),
+        origin: Origin::Reproduced { missing },
+        _reproduction: Some(reproduction),
+    })
+}
+
+fn launch(exe: &str, run_id: Option<&str>) -> Result<Launch, Verdict> {
+    let found = run_id.map(|id| (id, settings_as_serve(exe, id)));
+    let capture = usable(found)?;
+    let fail = |what: &str, e: &dyn std::fmt::Display| Verdict::fail(format!("{what}: {e}"));
+    let config = load_config(Path::new(ENGINE_CONFIG)).map_err(|e| fail("engine config", &e))?;
+    match (capture, run_id) {
+        (Ok(capture), Some(run_id)) => Ok(Launch {
+            session: SandboxRun::new(&config, None, run_id, AGENT, Path::new(CWD))
+                .map_err(|e| fail("sandbox", &e))?,
+            settings_file: capture.path.into(),
+            content: capture.content,
+            origin: Origin::Captured { same: capture.same },
+            _reproduction: None,
+        }),
+        (Ok(_), None) => Err(Verdict::fail("a captured file without a run id")),
+        (Err(missing), _) => reproduce(&config, exe, missing),
+    }
+}
+
+fn gather(context: &mut CheckContext<'_>, run_id: Option<&str>) -> Result<Verdict, Verdict> {
     let fail = |what: &str, e: &dyn std::fmt::Display| Verdict::fail(format!("{what}: {e}"));
     let exe = std::env::current_exe().map_err(|e| fail("cannot find this program", &e))?;
     let exe = exe
         .to_str()
         .ok_or_else(|| Verdict::fail("this program's path is not UTF-8"))?;
-    let (settings, same, captured) = usable(settings_as_serve(exe, run_id), run_id)?;
-    context.evidence("settings: copy of the file the engine wrote for the check-4 session");
+    let launch = launch(exe, run_id)?;
+    context.evidence(&match &launch.origin {
+        Origin::Captured { .. } => {
+            "settings: copy of the file the engine wrote for the check-4 session".to_owned()
+        }
+        Origin::Reproduced { missing } => {
+            format!("settings: {} ({missing})", Source::Reproduced.label())
+        }
+    });
     context.evidence(&format!(
         "settings content: {}",
-        captured.replace(['\n', ' '], "")
+        launch.content.replace(['\n', ' '], "")
     ));
-    let config = load_config(Path::new(ENGINE_CONFIG)).map_err(|e| fail("engine config", &e))?;
-    let session = SandboxRun::new(&config, None, run_id, AGENT, Path::new(CWD))
-        .map_err(|e| fail("sandbox", &e))?;
     let path_variable = std::env::var_os("PATH").ok_or_else(|| Verdict::fail("PATH is not set"))?;
-    let inside = session
+    let inside = launch
+        .session
         .command(
-            Path::new(&settings),
+            &launch.settings_file,
             exe,
             &[PROBE, Place::Sandbox.word()],
             path_variable,
@@ -887,7 +1018,7 @@ fn gather(context: &mut CheckContext<'_>, run_id: &str) -> Result<Verdict, Verdi
     {
         context.evidence(&line);
     }
-    let (verdict, lines) = judge(same, &inside, &outside);
+    let (verdict, lines) = judge(&launch.origin, &inside, &outside);
     for line in lines {
         context.evidence(&line);
     }
@@ -895,13 +1026,8 @@ fn gather(context: &mut CheckContext<'_>, run_id: &str) -> Result<Verdict, Verdi
 }
 
 pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
-    let Some(run_id) = context.settings.run_id.clone() else {
-        return Verdict::not_run(
-            "check 4 did not run or gave no run id, so there is no captured copy of the engine's \
-             srt settings",
-        );
-    };
-    gather(context, &run_id).unwrap_or_else(|verdict| verdict)
+    let run_id = context.settings.run_id.clone();
+    gather(context, run_id.as_deref()).unwrap_or_else(|verdict| verdict)
 }
 
 #[cfg(test)]

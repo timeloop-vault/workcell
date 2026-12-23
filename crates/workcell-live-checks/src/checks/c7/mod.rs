@@ -15,6 +15,7 @@ use crate::items::Items;
 use crate::verdict::Verdict;
 
 pub(crate) mod fixed;
+mod freeze;
 pub(crate) mod helper;
 mod stop;
 mod tree;

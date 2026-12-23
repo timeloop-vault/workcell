@@ -18,6 +18,7 @@ use crate::http::{self, HttpError, Request};
 use crate::identity::Identity;
 use crate::items::{ItemState, Items};
 use crate::procs::Procs;
+use crate::remove::{describe, remove_tree};
 use crate::sandbox::{SandboxError, SandboxRun, load_config};
 use crate::verdict::Verdict;
 
@@ -485,7 +486,8 @@ fn judge_caps(who: &Result<Who, String>, tried: &[(String, Outcome)]) -> (ItemSt
     let (mut violations, mut unknown) = (Vec::new(), Vec::new());
     let mut sets = String::new();
     match who {
-        Err(why) => unknown.push(format!("could not read /proc/self/status: {why}")),
+        // Sets that cannot be read are not shown to be zero.
+        Err(why) => violations.push(format!("could not read /proc/self/status: {why}")),
         Ok(who) => {
             sets = who.caps_text();
             if !who.is(Identity::Harness) {
@@ -801,8 +803,14 @@ fn item_d(
 pub(super) fn remove_run(exe: &Path, run_id: &str) {
     use Identity::{Harness, Serve};
     let remove = format!("remove:{RUNS}/{run_id}");
+    let mut last = None;
+    // Each pass removes what its uid can; what is left after the last one stays.
     for identity in [Serve, Harness, Serve] {
-        probe(identity, exe, &[&remove]);
+        let outcomes = probe(identity, exe, &[&remove]).confirmed(identity);
+        last = outcomes.into_iter().next();
+    }
+    if let Some(why) = last.filter(|outcome| *outcome != Outcome::Done) {
+        println!("  removal by hand of {RUNS}/{run_id}: {}", why.words());
     }
 }
 
@@ -928,16 +936,11 @@ fn created(removed: io::Result<()>) -> Outcome {
 }
 
 fn remove(path: &Path) -> Outcome {
-    let removed = fs::symlink_metadata(path).and_then(|meta| {
-        if meta.is_dir() {
-            fs::remove_dir_all(path)
-        } else {
-            fs::remove_file(path)
-        }
-    });
-    match Outcome::of(removed) {
-        Outcome::Absent => Outcome::Done,
-        other => other,
+    let left = remove_tree(path);
+    if left.is_empty() {
+        Outcome::Done
+    } else {
+        Outcome::Error(describe(&left))
     }
 }
 
@@ -1230,7 +1233,7 @@ mod tests {
             assert_eq!(state(Ok(harness.clone()), &changed), ItemState::NotObserved);
         }
         let unread = state(Err("no status".into()), &tried);
-        assert_eq!(unread, ItemState::NotObserved);
+        assert_eq!(unread, ItemState::Failed);
         let root = state(Ok(who(Identity::Root)), &tried);
         assert_eq!(root, ItemState::NotObserved);
         assert_eq!(state(Ok(harness), &[]), ItemState::NotObserved);

@@ -25,7 +25,7 @@ use crate::http::HttpError;
 use crate::identity::Identity;
 use crate::items::{ItemState, Items};
 use crate::procs::{IdMap, ProcessId, Procs};
-use crate::settings::Mode;
+use crate::settings::{Bed, Mode};
 
 const WORKFLOW: &str = "hello";
 const DB: &str = "/var/lib/wce2e/db";
@@ -454,7 +454,7 @@ fn missing(record: &Recorder, mode: Mode) -> Vec<String> {
 
 /// Item E: every process of the run has the harness ids and no capability that reaches further,
 /// and no stranger runs as the gateway or serve.
-fn judge_e(record: &Recorder, mode: Mode, end: &End) -> Judged {
+fn judge_e(record: &Recorder, mode: Mode, bed: Bed, end: &End) -> Judged {
     let problems = violations(record, end);
     if !problems.is_empty() {
         return (ItemState::Failed, problems.join("; "));
@@ -470,6 +470,11 @@ fn judge_e(record: &Recorder, mode: Mode, end: &End) -> Judged {
         return (ItemState::NotObserved, detail);
     }
 
+    // Only a pod has a user namespace of its own around the bed.
+    let (zero_in, beyond) = match bed {
+        Bed::Pod => ("in the pod user namespace", "over the pod"),
+        Bed::Container => ("in the container", "over the container"),
+    };
     let names: BTreeSet<&str> = record.tree.values().flatten().map(|s| &*s.name).collect();
     let holders: BTreeSet<String> = record
         .tree
@@ -490,7 +495,7 @@ fn judge_e(record: &Recorder, mode: Mode, end: &End) -> Judged {
         format!(
             "; capabilities held only by {}, each in a namespace whose uid_map and gid_map are one \
              line of length 1 from the harness id (rule: capabilities only where nothing but 1000 \
-             is mapped), no capability over the pod; {} sample(s) accepted without a map (empty, \
+             is mapped), no capability {beyond}; {} sample(s) accepted without a map (empty, \
              or lost with the process; uid/gid 1000 and NoNewPrivs 1)",
             holders.into_iter().collect::<Vec<_>>().join(", "),
             record.no_map
@@ -498,8 +503,8 @@ fn judge_e(record: &Recorder, mode: Mode, end: &End) -> Judged {
     };
     let detail = format!(
         "{} process(es) of the run ({}; a harness and a bwrap process among them) all uid/gid \
-         1000, run state completed; CapInh, CapPrm, CapEff and CapAmb zero in the pod user \
-         namespace{holders}; no other uid 1001 process than agentgateway, no 1002 process except \
+         1000, run state completed; CapInh, CapPrm, CapEff and CapAmb zero {zero_in}\
+         {holders}; no other uid 1001 process than agentgateway, no 1002 process except \
          workcell serve and its own children",
         record.tree.len(),
         names.into_iter().collect::<Vec<_>>().join(", ")
@@ -842,7 +847,12 @@ fn announce(
     let so_far = [
         (
             "E",
-            judge_e(&gathered.record, context.settings.mode, &gathered.end),
+            judge_e(
+                &gathered.record,
+                context.settings.mode,
+                context.settings.bed,
+                &gathered.end,
+            ),
         ),
         ("F", judge_f(&gathered.session, &gathered.end, &after)),
         ("H", judge_h(&gathered.fds, run_dir)),
@@ -1094,7 +1104,7 @@ pub(super) fn watch(context: &mut CheckContext<'_>, items: &mut Items) -> Watche
         let run_dir = format!("{RUNS}/{run_id}");
         report(context, &gathered, &run_dir);
         let judged = [
-            judge_e(&gathered.record, mode, &gathered.end),
+            judge_e(&gathered.record, mode, context.settings.bed, &gathered.end),
             judge_f(&gathered.session, &gathered.end, &gathered.after),
             judge_h(&gathered.fds, &run_dir),
         ];
@@ -1175,7 +1185,12 @@ mod tests {
     }
 
     fn e(snapshots: &[Snapshot], maps: &Maps) -> Judged {
-        judge_e(&record(snapshots, maps), Mode::Claude, &completed())
+        judge_e(
+            &record(snapshots, maps),
+            Mode::Claude,
+            Bed::Pod,
+            &completed(),
+        )
     }
 
     fn with(change: impl FnOnce(&mut Snapshot)) -> Snapshot {
@@ -1282,7 +1297,10 @@ mod tests {
         let mut later = holder(1);
         claude(&mut later).maps = Some([one_line(0, 0, u32::MAX), one_line(0, 1000, 1)]);
         record.pass(&later);
-        assert_eq!(judge_e(&record, Mode::Claude, &completed()).0, Failed);
+        assert_eq!(
+            judge_e(&record, Mode::Claude, Bed::Pod, &completed()).0,
+            Failed
+        );
     }
 
     #[test]
@@ -1327,7 +1345,7 @@ mod tests {
             End::ServeGone,
             End::Api("POST /v1/runs: HTTP 500, not 202".into()),
         ] {
-            assert_eq!(judge_e(&record, Mode::Claude, &end).0, Failed);
+            assert_eq!(judge_e(&record, Mode::Claude, Bed::Pod, &end).0, Failed);
         }
     }
 

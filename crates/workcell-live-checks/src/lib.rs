@@ -17,6 +17,7 @@ pub mod identity;
 pub mod items;
 pub mod procs;
 pub mod redact;
+mod remove;
 pub mod run;
 pub mod sandbox;
 pub mod secrets;

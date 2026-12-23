@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use workcell_engine::acp::{SessionDir, SessionFile, remove_run};
+use workcell_engine::acp::{SessionDir, SessionFile};
 
 use super::{API_TOKEN_FILE, CheckContext};
 use crate::identity::Identity;
+use crate::remove::{describe, remove_tree};
 use crate::sandbox::{
     AGENT, ENGINE_CONFIG, SandboxRun, Source, WORK_DIR, captured_settings_path, load_config,
 };
@@ -40,8 +41,12 @@ pub(crate) fn helper(args: &[String]) -> u8 {
         ["file", path, text] => write_file(Path::new(path), text).map_err(|e| e.to_string()),
         ["remove-file", path] => std::fs::remove_file(path).map_err(|e| e.to_string()),
         ["canary-run", name] => plant_run(name),
-        ["remove-run", root, name] => remove_run(Path::new(root), name).map_err(|e| e.to_string()),
-        ["remove-session", root] => remove_session(Path::new(root)).map_err(|e| e.to_string()),
+        ["remove-run", root, name] => {
+            remove_named(&Path::new(root).join(name), CANARY_PREFIX).map_err(|e| e.to_string())
+        }
+        ["remove-session", root] => {
+            remove_named(Path::new(root), SESSION_PREFIX).map_err(|e| e.to_string())
+        }
         ["recreate", run_id] => {
             bed_sandbox(None, run_id).and_then(|s| s.recreate_dirs().map_err(|e| e.to_string()))
         }
@@ -58,20 +63,25 @@ pub(crate) fn helper(args: &[String]) -> u8 {
 }
 
 /// The start of the name of a reproduction's own sessions root.
-const SESSION_PREFIX: &str = "c2-session-";
+pub(super) const SESSION_PREFIX: &str = "c2-session-";
 
-/// Removes a reproduction's whole sessions root, and no other directory.
-fn remove_session(root: &Path) -> io::Result<()> {
-    let ours = root
+/// The start of the name of the run that is planted for srt to hide.
+const CANARY_PREFIX: &str = "wce2e-canary-";
+
+/// Removes a directory this check made, named by its `prefix`, and no other.
+fn remove_named(dir: &Path, prefix: &str) -> io::Result<()> {
+    let ours = dir
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(SESSION_PREFIX));
+        .is_some_and(|name| name.starts_with(prefix));
     if !ours {
-        return Err(io::Error::other("not a session directory of this check"));
+        return Err(io::Error::other("not a directory of this check"));
     }
-    match std::fs::remove_dir_all(root) {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+    let left = remove_tree(dir);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(describe(&left)))
     }
 }
 
@@ -297,7 +307,7 @@ fn plant_markers(
     done
 }
 
-fn nonce() -> String {
+pub(super) fn nonce() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -318,7 +328,7 @@ fn gather(context: &mut CheckContext<'_>) -> Result<Gathered, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot name this program: {e}"))?;
     let nonce = nonce();
     let marker = format!("wce2e-c2-marker-{nonce}");
-    let canary = format!("wce2e-canary-{nonce}");
+    let canary = format!("{CANARY_PREFIX}{nonce}");
     let mut planted = Planted {
         exe: &exe,
         removals: Vec::new(),
@@ -445,9 +455,9 @@ mod tests {
         let other = base.join("other");
         std::fs::create_dir_all(root.join("repro/coder")).unwrap();
         std::fs::create_dir_all(&other).unwrap();
-        let removed = remove_session(&root);
-        let again = remove_session(&root);
-        let refused = remove_session(&other);
+        let removed = remove_named(&root, SESSION_PREFIX);
+        let again = remove_named(&root, SESSION_PREFIX);
+        let refused = remove_named(&other, SESSION_PREFIX);
         let left = (root.exists(), other.exists());
         std::fs::remove_dir_all(&base).unwrap();
         assert!(removed.is_ok() && again.is_ok() && refused.is_err());

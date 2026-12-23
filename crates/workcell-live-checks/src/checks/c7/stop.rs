@@ -1,5 +1,10 @@
 //! Item G: serve is stopped while the harness of a run works, and nothing of the run outlives it.
 //!
+//! The harness is frozen first ([`super::freeze`]), so that it cannot end by itself: what ends it
+//! after the stop is a kill. serve then resumes the run; item G waits for that run to be over, so
+//! that it is not left to the next check. When serve is not stopped, the run it started is waited
+//! for in the same way.
+//!
 //! What is judged comes from the processes seen just before the stop, each by pid and start time:
 //! the processes of the run, and every process of the harness uid that was not there before the
 //! run. This program's own stop and start end serve and start it again, and both must
@@ -7,8 +12,8 @@
 //! directory of an unfinished run for a retry. What is left must be removable by the two uids the
 //! engine cleans up with.
 //!
-//! There is no time limit. A run that ends before the stop is not observed, and a process that
-//! never ends is for the hang guard, after the evidence line that names it.
+//! There is no time limit. A run that ends before its harness is held frozen is not observed, and
+//! a process that never ends is for the hang guard, after the evidence line that names it.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead as _, BufReader};
@@ -17,11 +22,12 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::fixed::{self, DATABASE, RUNS, STATE};
+use super::freeze::{self, Held, NotHeld, Target};
 use super::helper;
 use super::tree::{HARNESS_UID, Proc, Snapshot};
 use super::watch::{self, Directory};
-use crate::api::{Api, ApiError, RunState};
-use crate::checks::CheckContext;
+use crate::api::{Api, ApiError, RunState, SERVE_PORT};
+use crate::checks::{API_TOKEN_FILE, CheckContext};
 use crate::http::HttpError;
 use crate::identity::Identity;
 use crate::items::{ItemState, Items};
@@ -125,37 +131,28 @@ fn left(members: &[Member], snapshot: &Snapshot, baseline: &BTreeSet<(u32, u64)>
         .collect()
 }
 
-/// Why serve must not be stopped, if anything: without a running run that has a harness there is
-/// nothing to outlive serve.
-fn not_ready(
-    state: &Result<RunState, String>,
-    serve_runs: bool,
-    harness: usize,
-    unread: &[String],
-    mode: Mode,
-) -> Option<Judged> {
+/// Why serve is not stopped: the run is not held still.
+fn not_held(why: NotHeld, serve_runs: bool, mode: Mode) -> Judged {
     let word = mode.word();
     if !serve_runs {
-        return Some(failed("serve ended by itself before it was stopped"));
+        return failed("serve ended by itself before it was stopped");
     }
-    let state = match state {
-        Ok(state) => *state,
-        Err(why) => return Some(failed(why.clone())),
-    };
-    if state != RunState::Running || harness == 0 {
-        return Some(unseen(format!(
-            "just before the stop the run state was {state:?} and {harness} uid-1000 {word} \
-             process(es) of the run existed, so there was nothing to outlive serve (serve was not \
-             stopped)"
-        )));
+    match why {
+        NotHeld::ServeEnded => failed("serve ended by itself before it was stopped"),
+        NotHeld::NoState(why) => failed(why),
+        NotHeld::RunOver(state, last) => {
+            let last = last.map_or_else(String::new, |last| format!(" (at the last look {last})"));
+            unseen(format!(
+                "the run state became {state:?} before a uid-1000 {word} process of it and the \
+                 step's command were held frozen{last}, so there was nothing to outlive serve \
+                 (serve was not stopped)"
+            ))
+        }
+        NotHeld::Broken(why) => unseen(format!(
+            "the harness could not be confirmed as frozen ({why}), so it might end by itself \
+             (serve was not stopped)"
+        )),
     }
-    (!unread.is_empty()).then(|| {
-        unseen(format!(
-            "/proc could not be read fully just before the stop ({}), so what must end is not \
-             known (serve was not stopped)",
-            few(unread)
-        ))
-    })
 }
 
 fn few(list: &[String]) -> String {
@@ -306,6 +303,8 @@ struct Before {
     run_id: String,
     baseline: BTreeSet<(u32, u64)>,
     members: Vec<Member>,
+    /// How many processes in the sandbox were frozen.
+    stopped: usize,
 }
 
 /// The state of the run, or why it cannot be had.
@@ -317,18 +316,15 @@ fn state_of(api: &Api, run_id: &str) -> Option<Result<RunState, String>> {
     }
 }
 
-/// The state of the run first and the processes after it: what is watched is what was there when
-/// the run was already known to be running.
-fn state_then_processes(
-    state: impl FnOnce() -> Result<RunState, String>,
-    processes: impl FnOnce() -> Snapshot,
-) -> (Result<RunState, String>, Snapshot) {
-    let state = state();
-    (state, processes())
-}
-
-/// Starts the run and waits for its harness. `Err` leaves serve as it is.
-fn before(context: &mut CheckContext<'_>, procs: &Procs) -> Result<Before, Judged> {
+/// Starts the run and holds its agent and harness frozen. `Err` leaves serve as it is. What was
+/// sent SIGSTOP and not continued is in `frozen`, and the id of a run that was started is in
+/// `started`, also after an `Err`.
+fn before(
+    context: &mut CheckContext<'_>,
+    procs: &Procs,
+    frozen: &mut Vec<ProcessId>,
+    started: &mut Option<String>,
+) -> Result<Before, Judged> {
     let mode = context.settings.mode;
     let workflow = context.settings.c7_g_workflow.clone();
     let found = |process: Result<Option<ProcessId>, ProcError>, what: &str| match process {
@@ -344,42 +340,38 @@ fn before(context: &mut CheckContext<'_>, procs: &Procs) -> Result<Before, Judge
         .map_or(0, |since| since.as_millis());
     let run_id = format!("c7-{stamp:x}-g");
     let api = watch::start(context, &workflow, &run_id).map_err(failed)?;
+    *started = Some(run_id.clone());
     context.evidence(&format!(
         "G waiting for a {} process of run {run_id}, or for the run to end",
         mode.word()
     ));
     let own = std::process::id();
     let serve_runs = || !matches!(procs.is_alive(serve), Ok(false));
-    wait_until(
-        || {
-            harnesses(&Snapshot::take(procs), &run_id, own, mode) > 0
-                || state_of(&api, &run_id).is_some_and(|s| s != Ok(RunState::Running))
-        },
-        serve_runs,
-    );
-    let (state, snapshot) = state_then_processes(
-        || {
-            let mut state = None;
-            wait_until(
-                || {
-                    state = state_of(&api, &run_id);
-                    state.is_some()
-                },
-                serve_runs,
-            );
-            state.unwrap_or_else(|| Err("serve gave no answer".into()))
-        },
+    let target = Target {
+        run_id: &run_id,
+        own,
+        mode,
+    };
+    let Held { snapshot, stopped } = freeze::hold(
+        target,
+        || state_of(&api, &run_id),
         || Snapshot::take(procs),
-    );
-    // Only living processes of the run count.
-    let harness = harnesses(&snapshot, &run_id, own, mode);
-    context.evidence(&format!(
-        "G run state just before the stop: {state:?}; uid-1000 harness process(es) of the run: \
-         {harness}"
-    ));
-    if let Some(why) = not_ready(&state, serve_runs(), harness, &snapshot.unread, mode) {
-        return Err(why);
+        serve_runs,
+        frozen,
+        freeze::signal,
+    )
+    .map_err(|why| not_held(why, serve_runs(), mode))?;
+    if !serve_runs() {
+        return Err(failed("serve ended by itself before it was stopped"));
     }
+    context.evidence(&format!(
+        "G run state just before the stop: {:?}; uid-1000 harness process(es) of the run: {}",
+        RunState::Running,
+        harnesses(&snapshot, &run_id, own, mode)
+    ));
+    context.evidence(&format!(
+        "G frozen with SIGSTOP and seen in state T: {stopped} process(es) inside the sandbox"
+    ));
     let members = watched(&snapshot, &run_id, own, serve, &baseline);
     context.evidence(&format!(
         "G processes to watch: {} ({})",
@@ -392,7 +384,30 @@ fn before(context: &mut CheckContext<'_>, procs: &Procs) -> Result<Before, Judge
         run_id,
         baseline,
         members,
+        stopped,
     })
+}
+
+/// Sends SIGCONT to what still runs of the frozen processes. Only after the findings are recorded:
+/// it can add a failure, never take one away.
+fn thaw(findings: &mut Findings<'_, '_>, procs: &Procs, frozen: &[ProcessId]) {
+    let still: Vec<ProcessId> = frozen
+        .iter()
+        .filter(|&&id| !matches!(procs.is_alive(id), Ok(false)))
+        .copied()
+        .collect();
+    if still.is_empty() {
+        return;
+    }
+    match freeze::signal("CONT", &still) {
+        Ok(()) => findings.say(&format!(
+            "G SIGCONT sent to {} frozen process(es) that still ran",
+            still.len()
+        )),
+        Err(why) => findings.add([failed(format!(
+            "frozen process(es) could not be continued: {why}"
+        ))]),
+    }
 }
 
 /// Waits until nothing of the run is left, and returns what could not be read in the last look.
@@ -439,8 +454,14 @@ fn leftover(findings: &mut Findings<'_, '_>, exe: &Path, run_id: &str) {
     findings.add(judge_leftover(&found, removed.as_ref()));
 }
 
-/// Stops serve, judges what is left of the run and starts serve again.
-fn forced_stop(findings: &mut Findings<'_, '_>, procs: &Procs, exe: &Path, seen: &Before) {
+/// Stops serve, judges what is left of the run and starts serve again. Says whether it started.
+fn forced_stop(
+    findings: &mut Findings<'_, '_>,
+    procs: &Procs,
+    exe: &Path,
+    seen: &Before,
+    frozen: &[ProcessId],
+) -> bool {
     let mode = findings.context.settings.mode;
     findings.add(wrong_ids(&seen.members));
     let began = Instant::now();
@@ -469,10 +490,112 @@ fn forced_stop(findings: &mut Findings<'_, '_>, procs: &Procs, exe: &Path, seen:
         }
         leftover(findings, exe, &seen.run_id);
     }
+    // Something is left here only if serve did not stop, which is recorded by now.
+    thaw(findings, procs, frozen);
     let restart = start::inner_args(mode, true);
     let start = bed_command(findings, exe, "start", &restart);
     findings.say(&format!("G start --restart {}", start.status));
     findings.add(judge_restart(&start));
+    start.ok
+}
+
+/// Whether nothing more happens to a run: it is terminal and no process of it is left. A state
+/// that cannot be had leaves the processes to tell.
+fn run_is_over(state: Option<&Result<RunState, String>>, processes: usize) -> bool {
+    let terminal = match state {
+        Some(Ok(state)) => state.is_terminal(),
+        Some(Err(_)) => true,
+        None => false,
+    };
+    terminal && processes == 0
+}
+
+/// Which run is waited for before item G is left.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// The one serve resumes after it was stopped under it and started again.
+    Resumed,
+    /// The one serve was not stopped under.
+    NotStopped,
+}
+
+impl Left {
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Resumed => ("the resumed run", "which serve resumes after its start"),
+            Self::NotStopped => ("the run not stopped", "which serve was not stopped under"),
+        }
+    }
+}
+
+/// Waits until the run is over, so that it does not run on into the next check, and removes a
+/// session directory it left (a resume makes it again). How the run ends changes no verdict;
+/// serve ending meanwhile fails G. A serve that had ended before (recorded by then) answers
+/// nothing, so only the processes are waited for.
+fn wait_for_the_run(
+    findings: &mut Findings<'_, '_>,
+    procs: &Procs,
+    exe: &Path,
+    run_id: &str,
+    left: Left,
+) {
+    let (name, which) = left.words();
+    findings.say(&format!(
+        "G waiting until run {run_id}, {which}, is terminal and its processes are gone"
+    ));
+    let serve = match procs.serve(Path::new(STATE)) {
+        Ok(Some(serve)) => Some(serve),
+        Ok(None) if left == Left::NotStopped => None,
+        other => {
+            findings.add([failed(format!(
+                "serve cannot be found to wait for {name}: {other:?}"
+            ))]);
+            return;
+        }
+    };
+    let alive = || serve.is_none_or(|serve| !matches!(procs.is_alive(serve), Ok(false)));
+    let api = match serve {
+        Some(_) => helper::call(Identity::Serve, helper::TOKEN, &[API_TOKEN_FILE])
+            .and_then(|token| Api::new(SERVE_PORT, &token).map_err(|e| e.to_string())),
+        None => Err("serve is not running".to_owned()),
+    };
+    let own = std::process::id();
+    let mut known = BTreeSet::new();
+    let mut state = None;
+    wait_until(
+        || {
+            // The state first: a run that is terminal starts no process any more.
+            state = match &api {
+                Ok(api) => state_of(api, run_id),
+                Err(why) => Some(Err(why.clone())),
+            };
+            let snapshot = Snapshot::take(procs);
+            let tree = snapshot.run_tree(run_id, own, &known);
+            let processes = tree.len();
+            let seen: Vec<_> = tree.iter().map(|p| (p.id.pid, p.id.start)).collect();
+            known.extend(seen);
+            run_is_over(state.as_ref(), processes)
+        },
+        alive,
+    );
+    if !alive() {
+        findings.add([failed(format!("serve ended while {name} was waited for"))]);
+        return;
+    }
+    findings.say(&format!("G {name} is over: {state:?}"));
+    let run_dir = format!("{RUNS}/{run_id}");
+    if Directory::look(Path::new(&run_dir)) == Directory::Present {
+        fixed::remove_run(exe, run_id);
+        let gone = Directory::look(Path::new(&run_dir)) == Directory::Gone;
+        findings.say(&format!(
+            "G session directory {name} left: {}",
+            if gone {
+                "removed by hand"
+            } else {
+                "still there after the removal by hand"
+            }
+        ));
+    }
 }
 
 /// Records item G, and that serve answers afterwards.
@@ -483,21 +606,35 @@ pub(super) fn record(context: &mut CheckContext<'_>, items: &mut Items, exe: &Pa
         items,
         clean: true,
     };
-    match before(findings.context, &procs) {
-        Err(why) => findings.add([why]),
+    let mut frozen = Vec::new();
+    let mut started = None;
+    match before(findings.context, &procs, &mut frozen, &mut started) {
+        Err(why) => {
+            findings.add([why]);
+            thaw(&mut findings, &procs, &frozen);
+            if let Some(run_id) = &started {
+                wait_for_the_run(&mut findings, &procs, exe, run_id, Left::NotStopped);
+            }
+        }
         Ok(seen) => {
-            forced_stop(&mut findings, &procs, exe, &seen);
+            let restarted = forced_stop(&mut findings, &procs, exe, &seen, &frozen);
             if findings.clean {
                 let names: BTreeSet<&str> = seen.members.iter().map(|m| m.name.as_str()).collect();
                 let detail = format!(
-                    "serve was stopped while the run was running with a uid-1000 harness; all {} \
-                     watched process(es) ({}) are gone, no uid-1000 process that was not there \
-                     before the run is left, agentgateway is gone and serve was started again",
+                    "serve was stopped while the run was running with a uid-1000 harness, frozen \
+                     with SIGSTOP ({} process(es) in the sandbox) so that it could not end by \
+                     itself; all {} watched process(es) ({}) are gone, no uid-1000 process that \
+                     was not there before the run is left, agentgateway is gone and serve was \
+                     started again",
+                    seen.stopped,
                     seen.members.len(),
                     names.into_iter().collect::<Vec<_>>().join(", ")
                 );
                 let line = findings.items.record("G", ItemState::Ok, &detail);
                 findings.say(&line);
+            }
+            if restarted {
+                wait_for_the_run(&mut findings, &procs, exe, &seen.run_id, Left::Resumed);
             }
         }
     }
@@ -571,46 +708,17 @@ mod tests {
     }
 
     #[test]
-    fn serve_is_stopped_only_under_a_running_harness() {
-        let judged = |state: Result<RunState, String>, runs, harness, unread: &[String]| {
-            not_ready(&state, runs, harness, unread, Mode::Claude).map(|j| j.0)
-        };
-        assert_eq!(judged(Ok(RunState::Running), true, 1, &[]), None);
+    fn serve_is_stopped_only_under_a_held_run() {
+        let judged = |why, runs| not_held(why, runs, Mode::Claude);
         for ended in [RunState::Completed, RunState::Failed] {
-            assert_eq!(judged(Ok(ended), true, 1, &[]), Some(NotObserved));
+            let (state, detail) = judged(NotHeld::RunOver(ended, Some("no harness")), true);
+            assert_eq!(state, NotObserved);
+            assert!(detail.contains("at the last look no harness"), "{detail}");
         }
-        assert_eq!(
-            judged(Ok(RunState::Running), true, 0, &[]),
-            Some(NotObserved)
-        );
-        let unread = ["x".to_owned()];
-        assert_eq!(
-            judged(Ok(RunState::Running), true, 1, &unread),
-            Some(NotObserved)
-        );
-        assert_eq!(judged(Err("HTTP 500".into()), true, 1, &[]), Some(Failed));
-        assert_eq!(judged(Ok(RunState::Running), false, 1, &[]), Some(Failed));
-    }
-
-    #[test]
-    fn the_processes_are_looked_at_after_the_state() {
-        let asked = std::cell::Cell::new(false);
-        let (state, snapshot) = state_then_processes(
-            || {
-                asked.set(true);
-                Ok(RunState::Running)
-            },
-            || {
-                assert!(asked.get());
-                let mut snapshot = bed();
-                // The harness ended while the state was asked for.
-                snapshot.procs.retain(|p| p.id.pid != 23);
-                snapshot
-            },
-        );
-        let harness = harnesses(&snapshot, RUN, OWN, Mode::Claude);
-        let why = not_ready(&state, true, harness, &[], Mode::Claude);
-        assert_eq!(why.map(|j| j.0), Some(NotObserved));
+        assert_eq!(judged(NotHeld::Broken("x".into()), true).0, NotObserved);
+        assert_eq!(judged(NotHeld::NoState("HTTP 500".into()), true).0, Failed);
+        assert_eq!(judged(NotHeld::ServeEnded, true).0, Failed);
+        assert_eq!(judged(NotHeld::Broken("x".into()), false).0, Failed);
     }
 
     #[test]
@@ -637,6 +745,18 @@ mod tests {
         for answer in [Ok("yes".into()), Ok(String::new()), Err("no log".into())] {
             assert_eq!(judge_ended(&answer).unwrap().0, NotObserved);
         }
+    }
+
+    #[test]
+    fn a_started_run_is_waited_for() {
+        let state = |state| Some(Ok(state));
+        assert!(!run_is_over(state(RunState::Running).as_ref(), 0));
+        assert!(!run_is_over(None, 0));
+        for ended in [RunState::Completed, RunState::Failed, RunState::Interrupted] {
+            assert!(run_is_over(state(ended).as_ref(), 0));
+            assert!(!run_is_over(state(ended).as_ref(), 1));
+        }
+        assert!(run_is_over(Some(&Err("HTTP 500".into())), 0));
     }
 
     #[test]

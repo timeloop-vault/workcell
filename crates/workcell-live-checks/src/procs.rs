@@ -43,6 +43,8 @@ pub struct Stat {
     pub ppid: u32,
     /// The process group; 0 for one outside this pid namespace.
     pub pgrp: i32,
+    /// The session; 0 as for `pgrp`.
+    pub session: i32,
     /// Clock ticks after boot.
     pub start: u64,
 }
@@ -111,12 +113,14 @@ pub fn parse_stat(text: &str) -> Option<Stat> {
     let state = fields.next()?.chars().next()?;
     let ppid = fields.next()?.parse().ok()?;
     let pgrp = fields.next()?.parse().ok()?;
-    // Field 22; the three taken were 3 to 5.
-    let start = fields.nth(16)?.parse().ok()?;
+    let session = fields.next()?.parse().ok()?;
+    // Field 22; the four taken were 3 to 6.
+    let start = fields.nth(15)?.parse().ok()?;
     Some(Stat {
         state,
         ppid,
         pgrp,
+        session,
         start,
     })
 }
@@ -372,6 +376,7 @@ mod tests {
                 state: 'R',
                 ppid: 4,
                 pgrp: 1,
+                session: 1,
                 start: 555
             })
         );

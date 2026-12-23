@@ -10,6 +10,8 @@ use workcell_engine::EventKind;
 
 use crate::api::read_events;
 use crate::identity::Identity;
+#[cfg(unix)]
+use crate::procs::{ProcessId, Procs};
 
 /// The hidden subcommand.
 pub(crate) const NAME: &str = "c7-helper";
@@ -24,6 +26,9 @@ pub(super) const COPY: &str = "copy";
 pub(super) const REMOVE: &str = "remove";
 /// Lists the fd table of a pid: see [`fds`].
 pub(super) const FDS: &str = "fds";
+
+/// Sends `STOP` or `CONT` to processes, each given as `pid:start`: see [`signal`].
+pub(super) const SIGNAL: &str = "signal";
 
 /// Says whether the event log holds an end of a run: `yes` or `no`.
 pub(super) const ENDED: &str = "ended";
@@ -115,10 +120,51 @@ fn fds(table: &Path) -> io::Result<Vec<String>> {
     Ok(out)
 }
 
+/// Signals each process that is still the one named. All are tried; one that is gone is fine.
+#[cfg(unix)]
+fn signal(word: &str, ids: &[&str]) -> io::Result<()> {
+    use rustix::process::{Pid, Signal, kill_process};
+    let signal = match word {
+        "STOP" => Signal::STOP,
+        "CONT" => Signal::CONT,
+        _ => return Err(ErrorKind::InvalidInput.into()),
+    };
+    let one = |id: &str| -> io::Result<()> {
+        let invalid = || io::Error::from(ErrorKind::InvalidInput);
+        let (pid, start) = id.split_once(':').ok_or_else(invalid)?;
+        let process = ProcessId {
+            pid: pid.parse().map_err(|_| invalid())?,
+            start: start.parse().map_err(|_| invalid())?,
+        };
+        if !Procs::default()
+            .is_alive(process)
+            .map_err(io::Error::other)?
+        {
+            return Ok(());
+        }
+        let pid = i32::try_from(process.pid).ok().and_then(Pid::from_raw);
+        match kill_process(pid.ok_or_else(invalid)?, signal) {
+            Err(rustix::io::Errno::SRCH) => Ok(()),
+            sent => Ok(sent?),
+        }
+    };
+    let mut result = Ok(());
+    for id in ids {
+        result = result.and(one(id));
+    }
+    result
+}
+
+#[cfg(not(unix))]
+fn signal(_: &str, _: &[&str]) -> io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
+}
+
 fn run(args: &[String]) -> io::Result<String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [TOKEN, file] => std::fs::read_to_string(file),
+        [SIGNAL, word, ids @ ..] => signal(word, ids).map(|()| String::new()),
         [LIST, dir] => {
             let mut out = Vec::new();
             list(Path::new(dir), &mut out);
@@ -174,6 +220,7 @@ pub(crate) fn main(args: &[String]) -> u8 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::wait::wait_until;
 
     struct Temp(std::path::PathBuf);
 
@@ -231,6 +278,34 @@ mod tests {
         assert_eq!(mode, 0o644);
         run(&args(&[REMOVE, &to])).unwrap();
         run(&args(&[REMOVE, &to])).unwrap();
+    }
+
+    #[test]
+    fn signals_only_the_very_process() {
+        // It ends when its stdin closes, also if this test dies.
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let procs = Procs::default();
+        let start = procs.identify(pid).unwrap().unwrap().start;
+        let state = || procs.stat(pid).unwrap().unwrap().state;
+        let send = |word, start: u64| run(&args(&[SIGNAL, word, &format!("{pid}:{start}")]));
+        // Another start time is another process: this one is not stopped.
+        send("STOP", start + 1).unwrap();
+        let other = state();
+        send("STOP", start).unwrap();
+        let stopped = wait_until(|| state() == 'T', || state() != 'Z');
+        send("CONT", start).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_ne!(other, 'T');
+        assert!(stopped);
+        for bad in [["KILL", "1:1"], ["STOP", "1"]] {
+            assert!(run(&args(&[SIGNAL, bad[0], bad[1]])).is_err());
+        }
     }
 
     #[test]

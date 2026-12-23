@@ -1,5 +1,4 @@
 use super::*;
-use crate::verdict::Status;
 
 fn reply(status: u16, body: &str) -> Reply {
     Reply {
@@ -52,7 +51,9 @@ fn set_http(ran: &mut Ran, name: &str, value: Http) {
 }
 
 fn status(inside: &Ran, outside: &Ran) -> Status {
-    judge(true, inside, outside).0.status
+    judge(&Origin::Captured { same: true }, inside, outside)
+        .0
+        .status
 }
 
 fn with_inside(change: impl FnOnce(&mut Ran)) -> Status {
@@ -71,7 +72,27 @@ fn with_outside(change: impl FnOnce(&mut Ran)) -> Status {
 fn all_as_expected_passes_and_differing_settings_fail() {
     let (inside, outside) = (good(Place::Sandbox), good(Place::Outside));
     assert_eq!(status(&inside, &outside), Status::Pass);
-    assert_eq!(judge(false, &inside, &outside).0.status, Status::Fail);
+    let differs = judge(&Origin::Captured { same: false }, &inside, &outside);
+    assert_eq!(differs.0.status, Status::Fail);
+}
+
+#[test]
+fn without_a_capture_a_find_fails_and_a_clean_probe_is_not_run() {
+    let origin = Origin::Reproduced {
+        missing: "no run id".into(),
+    };
+    let (mut inside, outside) = (good(Place::Sandbox), good(Place::Outside));
+    let clean = judge(&origin, &inside, &outside).0;
+    assert_eq!(clean.status, Status::NotRun);
+    assert!(
+        clean
+            .sentence
+            .contains("captured srt settings are missing (no run id)"),
+        "{}",
+        clean.sentence
+    );
+    set_direct(&mut inside, "control-plane-api", Direct::Connected);
+    assert_eq!(judge(&origin, &inside, &outside).0.status, Status::Fail);
 }
 
 #[test]
@@ -343,17 +364,19 @@ fn settings_are_compared_byte_for_byte() {
 }
 
 #[test]
-fn no_capture_is_not_run_and_a_read_error_fails() {
-    let verdict = |settings| usable(settings, "r1").err().map(|v| v.status);
-    assert_eq!(verdict(Settings::Absent), Some(Status::NotRun));
-    assert_eq!(verdict(Settings::Error("x".into())), Some(Status::Fail));
+fn no_capture_is_said_and_a_read_error_fails() {
+    let missing = |found| usable(found).unwrap().unwrap_err();
+    assert!(missing(None).contains("no run id"));
+    assert!(missing(Some(("r1", Settings::Absent))).contains("r1"));
+    let error = usable(Some(("r1", Settings::Error("x".into()))));
+    assert_eq!(error.unwrap_err().status, Status::Fail);
     let captured = Settings::Captured {
         path: "p".into(),
         same: false,
         content: "{\n}".into(),
     };
     assert_eq!(Settings::parse(&captured.to_line()), Some(captured.clone()));
-    assert_eq!(verdict(captured), None);
+    assert!(!usable(Some(("r1", captured))).unwrap().unwrap().same);
 
     let dir = std::env::temp_dir().join(format!("wce2e-c3-capture-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -366,21 +389,6 @@ fn no_capture_is_not_run_and_a_read_error_fails() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(absent, Ok(None));
     assert!(unreadable.is_err());
-}
-
-#[test]
-fn without_a_run_id_the_check_does_not_run() {
-    let settings = crate::settings::CheckSettings {
-        bed: crate::settings::Bed::Pod,
-        mode: crate::settings::Mode::Claude,
-        model: None,
-        run_id: None,
-        c7_g_workflow: "slow".into(),
-    };
-    let secrets = crate::secrets::Secrets::default();
-    let mut out = Vec::new();
-    let verdict = run(&mut CheckContext::new(&settings, &secrets, &mut out));
-    assert_eq!(verdict.status, Status::NotRun);
 }
 
 /// curl itself, against a proxy made here: the credential reaches it, `NO_PROXY` does not take
