@@ -7,11 +7,12 @@
 //!
 //! A `claude` or `opencode` process alone is not enough: a version check or a start-up helper has
 //! such a name too and is soon gone. The long-lived agent is the step's command, the program that
-//! the engine told srt to start: srt's command line says `-- env TMPDIR=<tmp> <command>`, and the
-//! process inside the sandbox that runs `<command>` (as `argv[0]`, or as the script of an
-//! interpreter in `argv[1]`) lives as long as the step. For opencode that is the harness itself,
-//! for Claude Code the `claude-agent-acp` adapter, the parent of its `claude` processes. So
-//! nothing is frozen until that process and a harness process are both there.
+//! the engine told srt to start: srt's command line says `-- env TMPDIR=<tmp> <command>`, or the
+//! same with the shell wrapper [`WRAPPER`] before `<command>`, which ends in `exec`. The process
+//! inside the sandbox that runs `<command>` (as `argv[0]`, or as the script of an interpreter in
+//! `argv[1]`) lives as long as the step. For opencode that is the harness itself, for Claude Code
+//! the `claude-agent-acp` adapter, the parent of its `claude` processes. So nothing is frozen
+//! until that process and a harness process are both there.
 //!
 //! Seeing, freezing and confirming are one loop ([`hold`]): a harness or an agent that is not
 //! there, or that goes away while being frozen, means that what was frozen is continued and the
@@ -69,14 +70,37 @@ fn waker<'a>(
         .map(|(_, parent)| parent)
 }
 
+/// The script of the shell wrapper the engine is to put before the harness:
+/// `/bin/sh -c <script> sh <cwd> <harness> <args..>`.
+// To be replaced by the engine's constant for this script once that exists.
+const WRAPPER: &str = "cd -P -- \"$1\" || exit 125; shift; exec \"$@\"";
+
+/// Programs that are never taken for the step's command: a shell is only known as [`WRAPPER`].
+const SHELLS: [&str; 3] = ["sh", "bash", "dash"];
+
 /// The command srt was told to start, of the command line the engine gave it.
 fn step_command<'a>(tree: &[&'a Proc]) -> Option<&'a str> {
     tree.iter().find_map(|p| {
-        p.cmdline.windows(4).find_map(|words| {
-            let srt = words[0] == "--" && words[1] == "env" && words[2].starts_with("TMPDIR=");
-            srt.then(|| base_name(&words[3]))
-        })
+        let srt = p.cmdline.windows(3).position(|words| {
+            words[0] == "--" && words[1] == "env" && words[2].starts_with("TMPDIR=")
+        })?;
+        launched(&p.cmdline[srt + 3..])
     })
+}
+
+/// The program of what follows `env TMPDIR=<tmp>`: the first word, or the one behind the whole
+/// of [`WRAPPER`].
+fn launched(command: &[String]) -> Option<&str> {
+    let program = match command {
+        [shell, option, script, zero, _cwd, harness, ..]
+            if shell == "/bin/sh" && option == "-c" && script == WRAPPER && zero == "sh" =>
+        {
+            harness
+        }
+        [program, ..] => program,
+        [] => return None,
+    };
+    Some(base_name(program)).filter(|name| !SHELLS.contains(name))
 }
 
 fn base_name(path: &str) -> &str {
@@ -500,6 +524,70 @@ mod tests {
         let mut frozen = Vec::new();
         let first = pass(&snapshot, target, &mut frozen, &mut |_, _| Ok(()));
         assert_eq!(first, Pass::Settling);
+    }
+
+    /// The words of the wrapped launch of `harness`.
+    fn wrapped<'a>(harness: &[&'a str]) -> Vec<&'a str> {
+        [&["/bin/sh", "-c", WRAPPER, "sh", "/work/space"], harness].concat()
+    }
+
+    /// The first pass over a bed whose srt was told to run `command`.
+    fn first_pass(mode: Mode, command: &[&str]) -> Pass {
+        let mut snapshot = bed();
+        if mode == Mode::Opencode {
+            snapshot = without(&[23, 24]);
+            let mut agent = proc(23, 22, "opencode", 1000);
+            agent.cmdline = vec!["opencode".into(), "acp".into()];
+            snapshot.procs.push(agent);
+        }
+        let srt = &mut snapshot.procs[2].cmdline;
+        srt.truncate(srt.len() - 1);
+        srt.extend(command.iter().map(|&word| word.to_owned()));
+        let target = Target { mode, ..TARGET };
+        pass(&snapshot, target, &mut Vec::new(), &mut |_, _| Ok(()))
+    }
+
+    const HARNESSES: [(Mode, &[&str]); 2] = [
+        (Mode::Claude, &["/usr/local/bin/claude-agent-acp"]),
+        (Mode::Opencode, &["opencode", "acp"]),
+    ];
+
+    #[test]
+    fn the_harness_is_recognised_with_and_without_the_wrapper() {
+        for (mode, harness) in HARNESSES {
+            assert_eq!(first_pass(mode, harness), Pass::Settling);
+            assert_eq!(first_pass(mode, &wrapped(harness)), Pass::Settling);
+        }
+    }
+
+    #[test]
+    fn a_shell_in_any_other_shape_is_not_recognised() {
+        let absent = Pass::Absent("the step's command is not running inside the sandbox");
+        for (mode, harness) in HARNESSES {
+            let good = wrapped(harness);
+            let changed = |at: usize, word| {
+                let mut command = good.clone();
+                command[at] = word;
+                command
+            };
+            let other = [
+                changed(0, "/usr/bin/sh"),
+                changed(0, "/bin/bash"),
+                changed(1, "-ec"),
+                changed(2, "cd -P -- \"$1\"; shift; exec \"$@\""),
+                changed(3, "bash"),
+                // Too few arguments: no harness, and no directory before it.
+                good[..5].to_vec(),
+                [&good[..4], &harness[..1]].concat(),
+                // A shell behind the wrapper.
+                wrapped(&[&["/bin/sh"], harness].concat()),
+            ];
+            for command in other {
+                assert_eq!(first_pass(mode, &command), absent, "{command:?}");
+                let words: Vec<String> = command.iter().map(|&w| w.to_owned()).collect();
+                assert_eq!(launched(&words), None, "{command:?}");
+            }
+        }
     }
 
     #[test]
