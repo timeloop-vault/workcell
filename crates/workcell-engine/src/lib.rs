@@ -33,8 +33,22 @@ pub use policy::{Decision, PolicyError, SetBy, check_narrowing, effective};
 pub use registry::{ResumeFailure, ResumeReport, RunRegistry, StartError};
 pub use status::{RunFailure, RunPhase, RunStatus, StepPhase, StepStatus};
 pub use workcell_workflow::{
-    AgentSession, Catch, Document, Duration, DurationError, DurationParts, FlowDirective, ForTask,
-    Listen, PermissionAction, PermissionKind, ResultFormat, Retry, SemVer, SwitchCase, Task,
-    TaskKind, TryTask, Workflow, WorkflowError, parse_workflow,
+    AgentSession, Catch, Diagnostic, Document, Duration, DurationError, DurationParts,
+    FlowDirective, ForTask, Listen, PermissionAction, PermissionKind, Position, Problem,
+    ResultFormat, Retry, SemVer, Span, SwitchCase, Task, TaskAddress, TaskKind, TryTask,
+    ValidateError, Workflow, WorkflowError, parse_workflow, parse_workflow_located,
 };
 pub use workcell_workflow::{error, expr, model};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fields_of_a_diagnostic_can_be_named() {
+        let diagnostic = parse_workflow_located("do: 1").unwrap_err();
+        let _: (Option<Span>, Option<TaskAddress>) = (diagnostic.span, diagnostic.address);
+        let _: Option<Position> = diagnostic.span.map(|span| span.start);
+        let _: fn(ValidateError) -> Problem = Problem::Static;
+    }
+}

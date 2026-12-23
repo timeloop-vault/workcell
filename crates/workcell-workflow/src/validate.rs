@@ -3,10 +3,14 @@
 
 use thiserror::Error;
 
+use crate::diagnostic::{Fault, Place};
 use crate::model::{Duration, DurationError, FlowDirective, Task, TaskKind, Workflow};
 use crate::path::{
     ROOT_LIST, catch_list_path, for_pass_path, nested_list_path, task_path, try_attempt_path,
 };
+use crate::source::{NodePath, Part, Segment};
+
+type Refused = Fault<ValidateError>;
 
 /// Why a parsed workflow cannot be run.
 #[derive(Debug, Error)]
@@ -73,81 +77,136 @@ pub enum ValidateError {
 ///
 /// Returns the first [`ValidateError`] found, walking the tasks in document order.
 pub fn validate(workflow: &Workflow) -> Result<(), ValidateError> {
-    validate_list(&workflow.tasks, ROOT_LIST)
+    validate_located(workflow).map_err(|fault| fault.error)
+}
+
+/// [`validate`], with the place an error points at.
+pub(crate) fn validate_located(workflow: &Workflow) -> Result<(), Refused> {
+    let list = under(&NodePath::new(), &["do"]);
+    validate_list(&workflow.tasks, ROOT_LIST, &list)
+}
+
+/// The path in the text of what `keys` lead to from `at`.
+fn under(at: &NodePath, keys: &[&str]) -> NodePath {
+    let mut path = at.clone();
+    for key in keys {
+        path.push(Segment::Key((*key).to_owned()));
+    }
+    path
+}
+
+fn fault(at: NodePath, part: Part, error: ValidateError) -> Refused {
+    Fault {
+        error,
+        place: Box::new(Place { at, part }),
+    }
 }
 
 /// Reject, anywhere in the tree, what this slice cannot execute: unsupported constructs, data flow
 /// on switches, a `wait` duration that cannot be slept, a `run` timeout that cannot be used, and a
 /// `then` that does not jump forward.
-fn validate_list(tasks: &[Task], list_path: &str) -> Result<(), ValidateError> {
+///
+/// `list_path` is the step path of the list, for the error texts; `list_at` is its path in the
+/// document.
+fn validate_list(tasks: &[Task], list_path: &str, list_at: &NodePath) -> Result<(), Refused> {
     for (index, task) in tasks.iter().enumerate() {
         let path = task_path(list_path, index, task);
-        let unsupported = |construct: String| ValidateError::NotExecutableYet {
-            path: path.clone(),
-            construct,
+        let mut at = list_at.clone();
+        at.push(Segment::Index(index));
+        at.push(Segment::Key(task.name.clone()));
+        let unsupported = |construct: String, key: &str| {
+            let error = ValidateError::NotExecutableYet {
+                path: path.clone(),
+                construct,
+            };
+            fault(under(&at, &[key]), Part::Key, error)
         };
         if let Some(FlowDirective::Task(target)) = &task.then {
-            check_target(tasks, index, target, &path)?;
+            check_target(tasks, index, target, &path)
+                .map_err(|error| fault(under(&at, &["then"]), Part::Value, error))?;
         }
-        let has_data_flow =
-            task.input_from.is_some() || task.output_as.is_some() || task.export_as.is_some();
+        let data_flow = [
+            (task.input_from.is_some(), "input"),
+            (task.output_as.is_some(), "output"),
+            (task.export_as.is_some(), "export"),
+        ]
+        .into_iter()
+        .find_map(|(present, key)| present.then_some(key));
         let construct = match &task.kind {
             TaskKind::AgentSession(_) | TaskKind::Set(_) => continue,
             TaskKind::Do(inner) => {
-                validate_list(inner, &nested_list_path(&path))?;
+                validate_list(inner, &nested_list_path(&path), &under(&at, &["do"]))?;
                 continue;
             }
             TaskKind::For(spec) => {
-                validate_list(&spec.tasks, &for_pass_path(&path, 0))?;
+                validate_list(&spec.tasks, &for_pass_path(&path, 0), &under(&at, &["do"]))?;
                 continue;
             }
             TaskKind::Wait(duration) => {
                 std::time::Duration::try_from(duration).map_err(|source| {
-                    ValidateError::BadWaitDuration {
+                    let error = ValidateError::BadWaitDuration {
                         path: path.clone(),
                         source,
-                    }
+                    };
+                    fault(under(&at, &["wait"]), Part::Value, error)
                 })?;
                 continue;
             }
             TaskKind::Switch(cases) => {
-                if has_data_flow {
+                if let Some(key) = data_flow {
                     return Err(unsupported(
                         "`input`, `output` or `export` on a switch task".to_owned(),
+                        key,
                     ));
                 }
-                for case in cases {
+                for (number, case) in cases.iter().enumerate() {
                     if let FlowDirective::Task(target) = &case.then {
-                        check_target(tasks, index, target, &path)?;
+                        check_target(tasks, index, target, &path).map_err(|error| {
+                            let mut then = under(&at, &["switch"]);
+                            then.push(Segment::Index(number));
+                            fault(under(&then, &[&case.name, "then"]), Part::Value, error)
+                        })?;
                     }
                 }
                 continue;
             }
             TaskKind::Try(spec) => {
-                validate_list(&spec.tasks, &try_attempt_path(&path, 0))?;
+                validate_list(
+                    &spec.tasks,
+                    &try_attempt_path(&path, 0),
+                    &under(&at, &["try"]),
+                )?;
                 if let Some(tasks) = &spec.catch.tasks {
-                    validate_list(tasks, &catch_list_path(&path))?;
+                    validate_list(
+                        tasks,
+                        &catch_list_path(&path),
+                        &under(&at, &["catch", "do"]),
+                    )?;
                 }
                 if let Some(delay) = spec.catch.retry.as_ref().and_then(|r| r.delay.as_ref()) {
                     std::time::Duration::try_from(delay).map_err(|source| {
-                        ValidateError::BadRetryDelay {
+                        let error = ValidateError::BadRetryDelay {
                             path: path.clone(),
                             source,
-                        }
+                        };
+                        let delay = under(&at, &["catch", "retry", "delay"]);
+                        fault(delay, Part::Value, error)
                     })?;
                 }
                 continue;
             }
             TaskKind::Run(spec) => {
                 if let Some(after) = &spec.timeout {
-                    check_timeout(after, &path)?;
+                    check_timeout(after, &path).map_err(|error| {
+                        fault(under(&at, &["timeout", "after"]), Part::Value, error)
+                    })?;
                 }
                 continue;
             }
             TaskKind::Fork(_) => "fork",
             TaskKind::Listen(_) => "listen",
         };
-        return Err(unsupported(format!("`{construct}`")));
+        return Err(unsupported(format!("`{construct}`"), construct));
     }
     Ok(())
 }

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value};
 
+use crate::diagnostic::{Fault, Place};
 use crate::error::WorkflowError;
 use crate::expr::{self, Classified, Site};
 use crate::model::{
@@ -15,9 +16,11 @@ use crate::model::{
     NonZeroExit, PermissionAction, PermissionKind, ResultFormat, Retry, RunShell, SemVer,
     SwitchCase, Task, TaskKind, TryTask, Workflow,
 };
+use crate::source::{NodePath, Part, Segment};
 
 type Obj = Map<String, Value>;
-type Res<T> = Result<T, WorkflowError>;
+type Refused = Fault<WorkflowError>;
+type Res<T> = Result<T, Refused>;
 
 /// Variables the engine defines; a loop variable may not reuse one of these names.
 const BUILTIN_VARS: &[&str] = &["context", "input", "output", "task", "workflow", "error"];
@@ -44,14 +47,24 @@ const TASK_KIND_KEYS: &[&str] = &[
 /// Returns a [`WorkflowError`] when the text is not valid YAML, or is not a valid Workcell
 /// workflow.
 pub fn parse_workflow(yaml: &str) -> Result<Workflow, WorkflowError> {
+    parse_located(yaml).map_err(|fault| fault.error)
+}
+
+/// [`parse_workflow`], with the place an error points at.
+pub(crate) fn parse_located(yaml: &str) -> Res<Workflow> {
+    let value: Value = serde_saphyr::from_str_with_options(yaml, yaml_options())
+        .map_err(|err| fault(&NodePath::new(), Part::Value, yaml_error(&err)))?;
+    build_workflow(&value)
+}
+
+/// How serde-saphyr reads a workflow.
+pub(crate) fn yaml_options() -> serde_saphyr::Options {
     let mut options = serde_saphyr::Options::default();
     // YAML 1.2 behaviour: only true/false are booleans, so an unquoted `no` or `on` stays a string.
     options.strict_booleans = true;
     // A repeated mapping key is an error, never "last one wins".
     options.duplicate_keys = serde_saphyr::options::DuplicateKeyPolicy::Error;
-    let value: Value =
-        serde_saphyr::from_str_with_options(yaml, options).map_err(|err| yaml_error(&err))?;
-    build_workflow(&value)
+    options
 }
 
 fn yaml_error(err: &serde_saphyr::Error) -> WorkflowError {
@@ -65,8 +78,26 @@ fn yaml_error(err: &serde_saphyr::Error) -> WorkflowError {
 
 // ---- helpers ----
 
-fn join(path: &str, segment: &str) -> String {
-    format!("{path}/{segment}")
+fn join(path: &NodePath, key: &str) -> NodePath {
+    let mut joined = path.clone();
+    joined.push(Segment::Key(key.to_owned()));
+    joined
+}
+
+fn join_index(path: &NodePath, index: usize) -> NodePath {
+    let mut joined = path.clone();
+    joined.push(Segment::Index(index));
+    joined
+}
+
+fn fault(at: &NodePath, part: Part, error: WorkflowError) -> Refused {
+    Fault {
+        error,
+        place: Box::new(Place {
+            at: at.clone(),
+            part,
+        }),
+    }
 }
 
 fn describe(value: &Value) -> &'static str {
@@ -80,42 +111,56 @@ fn describe(value: &Value) -> &'static str {
     }
 }
 
-fn wrong_type(path: &str, expected: &str, found: &Value) -> WorkflowError {
-    WorkflowError::WrongType {
-        path: path.to_owned(),
+fn wrong_type(path: &NodePath, expected: &str, found: &Value) -> Refused {
+    let error = WorkflowError::WrongType {
+        path: path.to_string(),
         expected: expected.to_owned(),
         found: describe(found).to_owned(),
-    }
+    };
+    fault(path, Part::Value, error)
 }
 
-fn invalid(path: &str, reason: impl Into<String>) -> WorkflowError {
-    WorkflowError::InvalidValue {
-        path: path.to_owned(),
+/// Points at the value at `path`.
+fn invalid(path: &NodePath, reason: impl Into<String>) -> Refused {
+    let error = WorkflowError::InvalidValue {
+        path: path.to_string(),
         reason: reason.into(),
-    }
+    };
+    fault(path, Part::Value, error)
 }
 
-fn outside(path: &str, construct: impl Into<String>) -> WorkflowError {
-    WorkflowError::OutsideSubset {
-        path: path.to_owned(),
+/// Points at the key at `path`.
+fn outside(path: &NodePath, construct: impl Into<String>) -> Refused {
+    let error = WorkflowError::OutsideSubset {
+        path: path.to_string(),
         construct: construct.into(),
-    }
+    };
+    fault(path, Part::Key, error)
 }
 
-fn as_object<'a>(value: &'a Value, path: &str) -> Res<&'a Obj> {
+/// The second use of a task or case name; points at its key.
+fn duplicate(path: &NodePath, name: &str) -> Refused {
+    let error = WorkflowError::DuplicateName {
+        path: path.to_string(),
+        name: name.to_owned(),
+    };
+    fault(path, Part::Key, error)
+}
+
+fn as_object<'a>(value: &'a Value, path: &NodePath) -> Res<&'a Obj> {
     value
         .as_object()
         .ok_or_else(|| wrong_type(path, "a mapping", value))
 }
 
-fn as_array<'a>(value: &'a Value, path: &str) -> Res<&'a Vec<Value>> {
+fn as_array<'a>(value: &'a Value, path: &NodePath) -> Res<&'a Vec<Value>> {
     value
         .as_array()
         .ok_or_else(|| wrong_type(path, "a list", value))
 }
 
 /// A non-empty string.
-fn as_string(value: &Value, path: &str) -> Res<String> {
+fn as_string(value: &Value, path: &NodePath) -> Res<String> {
     match value {
         Value::String(s) if s.is_empty() => Err(invalid(path, "must not be empty")),
         Value::String(s) => Ok(s.clone()),
@@ -123,7 +168,7 @@ fn as_string(value: &Value, path: &str) -> Res<String> {
     }
 }
 
-fn as_u64(value: &Value, path: &str) -> Res<u64> {
+fn as_u64(value: &Value, path: &NodePath) -> Res<u64> {
     match value {
         Value::Number(n) => n
             .as_u64()
@@ -132,18 +177,22 @@ fn as_u64(value: &Value, path: &str) -> Res<u64> {
     }
 }
 
-fn required<'a>(obj: &'a Obj, path: &str, field: &str) -> Res<&'a Value> {
-    obj.get(field).ok_or_else(|| WorkflowError::MissingField {
-        path: path.to_owned(),
-        field: field.to_owned(),
+fn required<'a>(obj: &'a Obj, path: &NodePath, field: &str) -> Res<&'a Value> {
+    obj.get(field).ok_or_else(|| {
+        let error = WorkflowError::MissingField {
+            path: path.to_string(),
+            field: field.to_owned(),
+        };
+        // The key that holds the incomplete mapping.
+        fault(path, Part::Key, error)
     })
 }
 
-fn required_string(obj: &Obj, path: &str, field: &str) -> Res<String> {
+fn required_string(obj: &Obj, path: &NodePath, field: &str) -> Res<String> {
     as_string(required(obj, path, field)?, &join(path, field))
 }
 
-fn optional_string(obj: &Obj, path: &str, field: &str) -> Res<Option<String>> {
+fn optional_string(obj: &Obj, path: &NodePath, field: &str) -> Res<Option<String>> {
     obj.get(field)
         .map(|v| as_string(v, &join(path, field)))
         .transpose()
@@ -151,7 +200,7 @@ fn optional_string(obj: &Obj, path: &str, field: &str) -> Res<Option<String>> {
 
 /// Reject every key that is not in `allowed`. Keys in `excluded` are known Serverless Workflow
 /// constructs left out of the subset; every other key is unknown.
-fn check_keys(obj: &Obj, path: &str, allowed: &[&str], excluded: &[&str]) -> Res<()> {
+fn check_keys(obj: &Obj, path: &NodePath, allowed: &[&str], excluded: &[&str]) -> Res<()> {
     for key in obj.keys() {
         if allowed.contains(&key.as_str()) {
             continue;
@@ -160,10 +209,11 @@ fn check_keys(obj: &Obj, path: &str, allowed: &[&str], excluded: &[&str]) -> Res
         if excluded.contains(&key.as_str()) {
             return Err(outside(&key_path, format!("`{key}`")));
         }
-        return Err(WorkflowError::UnknownField {
-            path: key_path,
+        let error = WorkflowError::UnknownField {
+            path: key_path.to_string(),
             field: key.clone(),
-        });
+        };
+        return Err(fault(&key_path, Part::Key, error));
     }
     Ok(())
 }
@@ -171,18 +221,19 @@ fn check_keys(obj: &Obj, path: &str, allowed: &[&str], excluded: &[&str]) -> Res
 // ---- document ----
 
 fn build_workflow(root: &Value) -> Res<Workflow> {
-    let obj = as_object(root, "")?;
+    let top = NodePath::new();
+    let obj = as_object(root, &top)?;
     check_keys(
         obj,
-        "",
+        &top,
         &["document", "do", "input", "output"],
         &["use", "schedule", "timeout"],
     )?;
-    let document = build_document(required(obj, "", "document")?)?;
-    let tasks = build_task_list(required(obj, "", "do")?, "/do", &[])?;
+    let document = build_document(required(obj, &top, "document")?)?;
+    let tasks = build_task_list(required(obj, &top, "do")?, &join(&top, "do"), &[])?;
     let input_from = build_data_flow(
         obj,
-        "",
+        &top,
         "workflow",
         "input",
         "from",
@@ -191,7 +242,7 @@ fn build_workflow(root: &Value) -> Res<Workflow> {
     )?;
     let output_as = build_data_flow(
         obj,
-        "",
+        &top,
         "workflow",
         "output",
         "as",
@@ -207,7 +258,7 @@ fn build_workflow(root: &Value) -> Res<Workflow> {
 }
 
 fn build_document(value: &Value) -> Res<Document> {
-    let path = "/document";
+    let path = &join(&NodePath::new(), "document");
     let obj = as_object(value, path)?;
     check_keys(
         obj,
@@ -273,20 +324,39 @@ fn parse_semver(text: &str) -> Option<SemVer> {
 
 // ---- data flow and expressions ----
 
-fn bad_expression(path: &str, owner: &str, field: &str, source: expr::ExprError) -> WorkflowError {
-    WorkflowError::BadExpression {
-        path: path.to_owned(),
+fn bad_expression(path: &NodePath, owner: &str, field: &str, source: expr::ExprError) -> Refused {
+    let error = WorkflowError::BadExpression {
+        path: path.to_string(),
         owner: owner.to_owned(),
         field: field.to_owned(),
         source: Box::new(source),
-    }
+    };
+    fault(path, Part::Value, error)
+}
+
+/// [`expr::check_value`] on the value at `path`. The error text names `path`; the fault points at
+/// the string that is wrong.
+fn check_expressions(
+    value: &Value,
+    vars: &[&str],
+    path: &NodePath,
+    owner: &str,
+    field: &str,
+) -> Res<()> {
+    expr::check_value_located(value, vars).map_err(|(inside, source)| {
+        let mut refused = bad_expression(path, owner, field, source);
+        for segment in inside {
+            refused.place.at.push(segment);
+        }
+        refused
+    })
 }
 
 /// A string that may be a literal or a whole-string expression. Expressions are compiled for
 /// `site`; an embedded `${` is an error.
 fn check_text(
     text: &str,
-    path: &str,
+    path: &NodePath,
     owner: &str,
     field: &str,
     site: Site,
@@ -300,13 +370,13 @@ fn check_text(
 }
 
 /// A string that must be a literal: no `${` anywhere.
-fn literal_string(obj: &Obj, path: &str, field: &str) -> Res<String> {
+fn literal_string(obj: &Obj, path: &NodePath, field: &str) -> Res<String> {
     let text = required_string(obj, path, field)?;
     reject_expression(&text, &join(path, field))?;
     Ok(text)
 }
 
-fn reject_expression(text: &str, path: &str) -> Res<()> {
+fn reject_expression(text: &str, path: &NodePath) -> Res<()> {
     if text.contains("${") {
         return Err(invalid(
             path,
@@ -321,7 +391,7 @@ fn reject_expression(text: &str, path: &str) -> Res<()> {
 /// `schema` is outside the subset.
 fn build_data_flow(
     obj: &Obj,
-    path: &str,
+    path: &NodePath,
     owner: &str,
     key: &str,
     inner: &str,
@@ -355,8 +425,9 @@ fn build_data_flow(
                     .map_err(|e| bad_expression(&value_path, owner, &field, e))?,
             }
         }
-        Value::Object(_) | Value::Array(_) => expr::check_value(value, &vars)
-            .map_err(|e| bad_expression(&value_path, owner, &field, e))?,
+        Value::Object(_) | Value::Array(_) => {
+            check_expressions(value, &vars, &value_path, owner, &field)?;
+        }
         other => {
             return Err(wrong_type(
                 &value_path,
@@ -371,7 +442,7 @@ fn build_data_flow(
 // ---- task lists ----
 
 /// Build a task list and check that every `then` target names a task in the same list.
-fn build_task_list(value: &Value, path: &str, extra: &[String]) -> Res<Vec<Task>> {
+fn build_task_list(value: &Value, path: &NodePath, extra: &[String]) -> Res<Vec<Task>> {
     let items = as_array(value, path)?;
     if items.is_empty() {
         return Err(invalid(path, "task list must not be empty"));
@@ -379,7 +450,7 @@ fn build_task_list(value: &Value, path: &str, extra: &[String]) -> Res<Vec<Task>
     let mut tasks = Vec::with_capacity(items.len());
     let mut names = HashSet::new();
     for (index, item) in items.iter().enumerate() {
-        let item_path = join(path, &index.to_string());
+        let item_path = join_index(path, index);
         let entry = as_object(item, &item_path)?;
         let mut keys = entry.iter();
         let (Some((name, body)), None) = (keys.next(), keys.next()) else {
@@ -390,13 +461,15 @@ fn build_task_list(value: &Value, path: &str, extra: &[String]) -> Res<Vec<Task>
         };
         let task_path = join(&item_path, name);
         if name.is_empty() {
-            return Err(invalid(&item_path, "task name must not be empty"));
+            let mut refused = invalid(&item_path, "task name must not be empty");
+            *refused.place = Place {
+                at: task_path,
+                part: Part::Key,
+            };
+            return Err(refused);
         }
         if !names.insert(name.clone()) {
-            return Err(WorkflowError::DuplicateName {
-                path: task_path,
-                name: name.clone(),
-            });
+            return Err(duplicate(&task_path, name));
         }
         tasks.push(build_task(name, body, &task_path, extra)?);
     }
@@ -404,8 +477,8 @@ fn build_task_list(value: &Value, path: &str, extra: &[String]) -> Res<Vec<Task>
     Ok(tasks)
 }
 
-fn check_targets(tasks: &[Task], list_path: &str, names: &HashSet<String>) -> Res<()> {
-    let check = |directive: &FlowDirective, path: String| match directive {
+fn check_targets(tasks: &[Task], list_path: &NodePath, names: &HashSet<String>) -> Res<()> {
+    let check = |directive: &FlowDirective, path: NodePath| match directive {
         FlowDirective::Task(target) if !names.contains(target) => Err(invalid(
             &path,
             format!("`then` target `{target}` is not a task in the same task list"),
@@ -413,21 +486,21 @@ fn check_targets(tasks: &[Task], list_path: &str, names: &HashSet<String>) -> Re
         _ => Ok(()),
     };
     for (index, task) in tasks.iter().enumerate() {
-        let task_path = format!("{list_path}/{index}/{}", task.name);
+        let task_path = join(&join_index(list_path, index), &task.name);
         if let Some(then) = &task.then {
             check(then, join(&task_path, "then"))?;
         }
         if let TaskKind::Switch(cases) = &task.kind {
             for (i, case) in cases.iter().enumerate() {
-                let case_path = format!("{task_path}/switch/{i}/{}/then", case.name);
-                check(&case.then, case_path)?;
+                let case_path = join(&join_index(&join(&task_path, "switch"), i), &case.name);
+                check(&case.then, join(&case_path, "then"))?;
             }
         }
     }
     Ok(())
 }
 
-fn build_flow_directive(value: &Value, path: &str) -> Res<FlowDirective> {
+fn build_flow_directive(value: &Value, path: &NodePath) -> Res<FlowDirective> {
     Ok(match as_string(value, path)?.as_str() {
         "continue" => FlowDirective::Continue,
         "exit" => FlowDirective::Exit,
@@ -436,7 +509,7 @@ fn build_flow_directive(value: &Value, path: &str) -> Res<FlowDirective> {
     })
 }
 
-fn build_task(name: &str, value: &Value, path: &str, extra: &[String]) -> Res<Task> {
+fn build_task(name: &str, value: &Value, path: &NodePath, extra: &[String]) -> Res<Task> {
     let obj = as_object(value, path)?;
     // Walk keys in order so the first excluded construct is reported as such.
     for key in obj.keys() {
@@ -515,7 +588,7 @@ fn build_task(name: &str, value: &Value, path: &str, extra: &[String]) -> Res<Ta
 }
 
 /// Check the keys of a task: the common ones plus those of its kind.
-fn check_task_keys(obj: &Obj, path: &str, own: &[&str], own_excluded: &[&str]) -> Res<()> {
+fn check_task_keys(obj: &Obj, path: &NodePath, own: &[&str], own_excluded: &[&str]) -> Res<()> {
     let allowed: Vec<&str> = COMMON_TASK_KEYS.iter().chain(own).copied().collect();
     let excluded: Vec<&str> = EXCLUDED_TASK_KEYS
         .iter()
@@ -527,7 +600,7 @@ fn check_task_keys(obj: &Obj, path: &str, own: &[&str], own_excluded: &[&str]) -
 
 // ---- task kinds ----
 
-fn build_call(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<AgentSession> {
+fn build_call(name: &str, obj: &Obj, path: &NodePath, extra: &[String]) -> Res<AgentSession> {
     check_task_keys(obj, path, &["call", "with"], &[])?;
     let call_path = join(path, "call");
     let call = as_string(&obj["call"], &call_path)?;
@@ -582,7 +655,7 @@ fn build_call(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<AgentS
 }
 
 /// `run: shell`. Only a `run` task may carry `timeout` and `metadata`.
-fn build_run(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<RunShell> {
+fn build_run(name: &str, obj: &Obj, path: &NodePath, extra: &[String]) -> Res<RunShell> {
     check_task_keys(obj, path, &["run", "timeout", "metadata"], &[])?;
     let run_path = join(path, "run");
     let run = as_object(&obj["run"], &run_path)?;
@@ -629,7 +702,7 @@ fn build_run(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<RunShel
 /// The script is never evaluated. Shell `${VAR}` inside a longer script is plain text, but a
 /// script that is one whole `${ ... }` expression is refused: it would read as if run values
 /// could become script text.
-fn build_command(shell: &Obj, path: &str) -> Res<String> {
+fn build_command(shell: &Obj, path: &NodePath) -> Res<String> {
     let command = required_string(shell, path, "command")?;
     if matches!(expr::classify(&command), Ok(Classified::Expression(_))) {
         return Err(invalid(
@@ -645,7 +718,7 @@ fn build_command(shell: &Obj, path: &str) -> Res<String> {
 /// definition.
 fn shell_value(
     value: &Value,
-    path: &str,
+    path: &NodePath,
     owner: &str,
     field: &str,
     extra: &[String],
@@ -657,12 +730,17 @@ fn shell_value(
     Ok(text.clone())
 }
 
-fn build_arguments(value: &Value, path: &str, owner: &str, extra: &[String]) -> Res<Vec<String>> {
+fn build_arguments(
+    value: &Value,
+    path: &NodePath,
+    owner: &str,
+    extra: &[String],
+) -> Res<Vec<String>> {
     as_array(value, path)?
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let item_path = join(path, &index.to_string());
+            let item_path = join_index(path, index);
             shell_value(item, &item_path, owner, "run.shell.arguments", extra)
         })
         .collect()
@@ -670,7 +748,7 @@ fn build_arguments(value: &Value, path: &str, owner: &str, extra: &[String]) -> 
 
 fn build_environment(
     value: &Value,
-    path: &str,
+    path: &NodePath,
     owner: &str,
     extra: &[String],
 ) -> Res<BTreeMap<String, String>> {
@@ -679,13 +757,15 @@ fn build_environment(
         .map(|(name, item)| {
             let item_path = join(path, name);
             if !is_identifier(name) {
-                return Err(invalid(
+                let mut refused = invalid(
                     &item_path,
                     format!(
                         "`{name}` is not an environment variable name (a letter or underscore, \
                          then letters, digits or underscores)"
                     ),
-                ));
+                );
+                refused.place.part = Part::Key;
+                return Err(refused);
             }
             let value = shell_value(item, &item_path, owner, "run.shell.environment", extra)?;
             Ok((name.clone(), value))
@@ -694,14 +774,14 @@ fn build_environment(
 }
 
 /// `timeout: { after: <duration> }`, with the duration forms of `wait`.
-fn build_timeout(value: &Value, path: &str) -> Res<Duration> {
+fn build_timeout(value: &Value, path: &NodePath) -> Res<Duration> {
     let timeout = as_object(value, path)?;
     check_keys(timeout, path, &["after"], &[])?;
     build_duration(required(timeout, path, "after")?, &join(path, "after"))
 }
 
 /// The closed set of Workcell keys under `metadata` of a `run` task.
-fn build_run_metadata(value: &Value, path: &str) -> Res<NonZeroExit> {
+fn build_run_metadata(value: &Value, path: &NodePath) -> Res<NonZeroExit> {
     let metadata = as_object(value, path)?;
     check_keys(metadata, path, &["nonZeroExit"], &[])?;
     match optional_string(metadata, path, "nonZeroExit")?.as_deref() {
@@ -714,7 +794,7 @@ fn build_run_metadata(value: &Value, path: &str) -> Res<NonZeroExit> {
     }
 }
 
-fn build_result(value: &Value, path: &str) -> Res<ResultFormat> {
+fn build_result(value: &Value, path: &NodePath) -> Res<ResultFormat> {
     match as_string(value, path)?.as_str() {
         "json" => Ok(ResultFormat::Json),
         other => Err(invalid(
@@ -725,13 +805,15 @@ fn build_result(value: &Value, path: &str) -> Res<ResultFormat> {
 }
 
 /// Accept only `agent-session:<major>.<minor>.<patch>@default`.
-fn parse_call_name(call: &str, path: &str) -> Res<SemVer> {
+fn parse_call_name(call: &str, path: &NodePath) -> Res<SemVer> {
     let (function, rest) = match call.split_once(':') {
         Some((f, r)) => (f, Some(r)),
         None => (call, None),
     };
     if function != "agent-session" {
-        return Err(outside(path, format!("call `{call}`")));
+        let mut refused = outside(path, format!("call `{call}`"));
+        refused.place.part = Part::Value;
+        return Err(refused);
     }
     let expected = "expected `agent-session:<major>.<minor>.<patch>@default`";
     let Some((version, catalog)) = rest.and_then(|r| r.split_once('@')) else {
@@ -751,7 +833,10 @@ fn parse_call_name(call: &str, path: &str) -> Res<SemVer> {
     })
 }
 
-fn build_permissions(value: &Value, path: &str) -> Res<BTreeMap<PermissionKind, PermissionAction>> {
+fn build_permissions(
+    value: &Value,
+    path: &NodePath,
+) -> Res<BTreeMap<PermissionKind, PermissionAction>> {
     let obj = as_object(value, path)?;
     let mut map = BTreeMap::new();
     for (key, action) in obj {
@@ -767,13 +852,15 @@ fn build_permissions(value: &Value, path: &str) -> Res<BTreeMap<PermissionKind, 
             "think" => PermissionKind::Think,
             "other" => PermissionKind::Other,
             _ => {
-                return Err(invalid(
+                let mut refused = invalid(
                     &key_path,
                     format!(
                         "unknown tool-call kind `{key}`; known kinds are read, search, edit, \
                          delete, move, execute, fetch, think, other"
                     ),
-                ));
+                );
+                refused.place.part = Part::Key;
+                return Err(refused);
             }
         };
         let action = match as_string(action, &key_path)?.as_str() {
@@ -792,7 +879,7 @@ fn build_permissions(value: &Value, path: &str) -> Res<BTreeMap<PermissionKind, 
     Ok(map)
 }
 
-fn build_fork(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
+fn build_fork(obj: &Obj, path: &NodePath, extra: &[String]) -> Res<TaskKind> {
     check_task_keys(obj, path, &["fork"], &[])?;
     let fork_path = join(path, "fork");
     let fork = as_object(&obj["fork"], &fork_path)?;
@@ -805,7 +892,7 @@ fn build_fork(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
     )?))
 }
 
-fn build_for(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
+fn build_for(name: &str, obj: &Obj, path: &NodePath, extra: &[String]) -> Res<TaskKind> {
     check_task_keys(obj, path, &["for", "do", "while"], &[])?;
     let for_path = join(path, "for");
     let spec = as_object(&obj["for"], &for_path)?;
@@ -853,12 +940,22 @@ fn is_identifier(name: &str) -> bool {
 }
 
 /// Refuse a loop variable that hides a built-in variable, or two loop variables with one name.
-fn check_loop_names(for_task: &ForTask, task: &str, for_path: &str) -> Res<()> {
-    let refuse = |field: &str, name: &str, reason: &str| WorkflowError::LoopVariable {
-        path: join(for_path, field),
-        task: task.to_owned(),
-        name: name.to_owned(),
-        reason: reason.to_owned(),
+fn check_loop_names(for_task: &ForTask, task: &str, for_path: &NodePath) -> Res<()> {
+    let refuse = |field: &str, name: &str, reason: &str| {
+        let path = join(for_path, field);
+        let error = WorkflowError::LoopVariable {
+            path: path.to_string(),
+            task: task.to_owned(),
+            name: name.to_owned(),
+            reason: reason.to_owned(),
+        };
+        // Without `at`, the clash is that `each` is the default index name.
+        let written = if field == "at" && for_task.at.is_none() {
+            join(for_path, "each")
+        } else {
+            path
+        };
+        fault(&written, Part::Value, error)
     };
     for (field, name) in [("each", for_task.each.as_str()), ("at", for_task.at_name())] {
         if !is_identifier(name) {
@@ -878,7 +975,7 @@ fn check_loop_names(for_task: &ForTask, task: &str, for_path: &str) -> Res<()> {
     Ok(())
 }
 
-fn build_switch(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
+fn build_switch(obj: &Obj, path: &NodePath, extra: &[String]) -> Res<TaskKind> {
     check_task_keys(obj, path, &["switch"], &[])?;
     let switch_path = join(path, "switch");
     let items = as_array(&obj["switch"], &switch_path)?;
@@ -889,7 +986,7 @@ fn build_switch(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
     let mut has_default = false;
     let mut cases = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
-        let item_path = join(&switch_path, &index.to_string());
+        let item_path = join_index(&switch_path, index);
         let entry = as_object(item, &item_path)?;
         let mut keys = entry.iter();
         let (Some((name, body)), None) = (keys.next(), keys.next()) else {
@@ -900,10 +997,7 @@ fn build_switch(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
         };
         let case_path = join(&item_path, name);
         if !names.insert(name.clone()) {
-            return Err(WorkflowError::DuplicateName {
-                path: case_path,
-                name: name.clone(),
-            });
+            return Err(duplicate(&case_path, name));
         }
         let case = as_object(body, &case_path)?;
         check_keys(case, &case_path, &["when", "then"], &[])?;
@@ -933,14 +1027,13 @@ fn build_switch(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
 
 /// `set`: a mapping, or one whole-string `${ }` expression. Strings inside a mapping are
 /// literals or whole-string expressions. Checked with the variables of a task definition.
-fn build_set(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
+fn build_set(name: &str, obj: &Obj, path: &NodePath, extra: &[String]) -> Res<TaskKind> {
     check_task_keys(obj, path, &["set"], &[])?;
     let set_path = join(path, "set");
     let value = &obj["set"];
     let vars = expr::scoped_vars(Site::TaskDefinition, extra);
     match value {
-        Value::Object(_) => expr::check_value(value, &vars)
-            .map_err(|e| bad_expression(&set_path, name, "set", e))?,
+        Value::Object(_) => check_expressions(value, &vars, &set_path, name, "set")?,
         Value::String(text) => {
             match expr::classify(text).map_err(|e| bad_expression(&set_path, name, "set", e))? {
                 Classified::Expression(source) => expr::check(source, &vars)
@@ -964,7 +1057,7 @@ fn build_set(name: &str, obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKin
     Ok(TaskKind::Set(value.clone()))
 }
 
-fn build_listen(obj: &Obj, path: &str) -> Res<TaskKind> {
+fn build_listen(obj: &Obj, path: &NodePath) -> Res<TaskKind> {
     check_task_keys(obj, path, &["listen"], &[])?;
     let listen_path = join(path, "listen");
     let listen = as_object(&obj["listen"], &listen_path)?;
@@ -1054,7 +1147,7 @@ fn check_duration_part(
     Ok(())
 }
 
-fn build_duration(value: &Value, path: &str) -> Res<Duration> {
+fn build_duration(value: &Value, path: &NodePath) -> Res<Duration> {
     match value {
         Value::String(text) => match iso8601_duration_problem(text) {
             None => Ok(Duration::Iso8601(text.clone())),
@@ -1098,7 +1191,7 @@ fn build_duration(value: &Value, path: &str) -> Res<Duration> {
     }
 }
 
-fn build_try(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
+fn build_try(obj: &Obj, path: &NodePath, extra: &[String]) -> Res<TaskKind> {
     check_task_keys(obj, path, &["try", "catch"], &[])?;
     let tasks = build_task_list(&obj["try"], &join(path, "try"), extra)?;
     let catch_path = join(path, "catch");
@@ -1138,7 +1231,7 @@ fn build_try(obj: &Obj, path: &str, extra: &[String]) -> Res<TaskKind> {
     }))
 }
 
-fn build_retry(value: &Value, path: &str) -> Res<Retry> {
+fn build_retry(value: &Value, path: &NodePath) -> Res<Retry> {
     let retry = as_object(value, path)?;
     check_keys(
         retry,

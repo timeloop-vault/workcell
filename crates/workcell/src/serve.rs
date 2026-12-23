@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use workcell_engine::{
     EngineConfig, EventLog, HarnessEnvironment, LocalEngine, RunRegistry, SandboxConfig, Workflow,
-    acp::AcpExecutor, command::CommandRunner, parse_workflow,
+    acp::AcpExecutor, command::CommandRunner, parse_workflow_located,
 };
 
 use crate::api::{ApiToken, WorkflowMap, router};
@@ -244,7 +244,8 @@ fn plain_http_warning(addr: SocketAddr) -> Option<String> {
 }
 
 /// Reads every `*.yaml` and `*.yml` file directly inside `dir` and keys the workflows by
-/// `document.name`. A file that does not parse, or a repeated name, is an error naming the file.
+/// `document.name`. A file that does not parse, or a repeated name, is an error naming the file;
+/// a parse error also says the line and column.
 pub fn load_workflows(dir: &Path) -> Result<WorkflowMap> {
     let entries = std::fs::read_dir(dir)
         .with_context(|| format!("cannot read workflows directory {}", dir.display()))?;
@@ -266,7 +267,7 @@ pub fn load_workflows(dir: &Path) -> Result<WorkflowMap> {
     for path in files {
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("cannot read workflow file {}", path.display()))?;
-        let workflow = parse_workflow(&text)
+        let workflow = parse_workflow_located(&text)
             .with_context(|| format!("workflow file {} is not valid", path.display()))?;
         let name = workflow.document.name.clone();
         if let Some((first, _)) = workflows.get(&name) {

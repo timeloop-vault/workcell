@@ -33,6 +33,8 @@ use jaq_json::Val;
 use serde::Deserialize as _;
 use serde_json::Value;
 
+use crate::source::Segment;
+
 /// What a string is, once looked at as a whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Classified<'a> {
@@ -290,13 +292,31 @@ fn json_type(value: &Value) -> &'static str {
 ///
 /// The first [`ExprError::Embedded`] or [`ExprError::Compile`] found.
 pub fn check_value(value: &Value, vars: &[&str]) -> Result<(), ExprError> {
+    check_value_located(value, vars).map_err(|(_, error)| error)
+}
+
+/// [`check_value`], with the way from `value` to the string that is wrong.
+pub(crate) fn check_value_located(
+    value: &Value,
+    vars: &[&str],
+) -> Result<(), (Vec<Segment>, ExprError)> {
+    // The path is built only on the way out of a failure, from the string up.
+    let under = |segment, (mut path, error): (Vec<Segment>, ExprError)| {
+        path.insert(0, segment);
+        (path, error)
+    };
     match value {
-        Value::String(s) => match classify(s)? {
-            Classified::Literal => Ok(()),
-            Classified::Expression(src) => check(src, vars),
+        Value::String(s) => match classify(s) {
+            Ok(Classified::Literal) => Ok(()),
+            Ok(Classified::Expression(src)) => check(src, vars).map_err(|e| (Vec::new(), e)),
+            Err(e) => Err((Vec::new(), e)),
         },
-        Value::Array(items) => items.iter().try_for_each(|v| check_value(v, vars)),
-        Value::Object(map) => map.values().try_for_each(|v| check_value(v, vars)),
+        Value::Array(items) => items.iter().enumerate().try_for_each(|(index, item)| {
+            check_value_located(item, vars).map_err(|e| under(Segment::Index(index), e))
+        }),
+        Value::Object(map) => map.iter().try_for_each(|(key, item)| {
+            check_value_located(item, vars).map_err(|e| under(Segment::Key(key.clone()), e))
+        }),
         _ => Ok(()),
     }
 }

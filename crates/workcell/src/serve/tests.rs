@@ -424,6 +424,8 @@ fn load_a_bad_expression_names_the_file_task_and_field() {
     assert!(error.contains("embedded.yaml"), "{error}");
     assert!(error.contains("refine"), "{error}");
     assert!(error.contains("prompt"), "{error}");
+    // The quote that opens the prompt.
+    assert!(error.contains("(line 9, column 33)"), "{error}");
 }
 
 #[test]
@@ -442,6 +444,11 @@ fn load_a_workflow_that_fails_validation_names_the_file() {
     dir.write("wrong.yml", "document:\n  dsl: 1.0.0\n");
     let error = format!("{:#}", load_workflows(&dir.0).unwrap_err());
     assert!(error.contains("wrong.yml"), "{error}");
+    // The `document` key holds the mapping that lacks a field.
+    assert!(
+        error.ends_with("missing required field `namespace` (line 1, column 1)"),
+        "{error}"
+    );
 }
 
 #[test]
