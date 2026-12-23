@@ -916,7 +916,8 @@ pub fn wrap_command(
 /// and no capabilities: `setpriv --reuid U --regid G --clear-groups --inh-caps=-all
 /// --ambient-caps=-all -- <program> <args...>`. `setpriv` is found through `PATH`. The caller
 /// must hold `CAP_SETUID` and `CAP_SETGID`.
-pub(crate) fn harness_user_command(
+#[must_use]
+pub fn harness_user_command(
     user: HarnessUser,
     program: &str,
     args: &[String],

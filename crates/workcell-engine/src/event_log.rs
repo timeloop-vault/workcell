@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use thiserror::Error;
 
 /// The schema version this build writes and accepts.
@@ -237,6 +237,31 @@ impl EventLog {
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         Self::init(conn)
+    }
+
+    /// Open an existing log for reading only, such as one another process is writing. No database
+    /// is created, no journal mode or schema is changed, and [`EventLog::append`] fails.
+    ///
+    /// The files beside the database are another matter: the log is in WAL mode, and reading one
+    /// whose writer has closed creates its `-wal` and `-shm` files. The caller must therefore run
+    /// as the uid that owns the database, or the files it leaves can lock the writer out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EventLogError`] when the file cannot be opened, holds a schema this build does
+    /// not know, or has no schema ([`EventLogError::NotAnEventLog`]).
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, EventLogError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        match version {
+            SCHEMA_VERSION => Ok(Self {
+                conn: Arc::new(Mutex::new(conn)),
+            }),
+            0 => Err(EventLogError::NotAnEventLog),
+            found => Err(EventLogError::UnsupportedSchemaVersion { found }),
+        }
     }
 
     /// Open a log that lives only in memory.
@@ -550,11 +575,20 @@ mod tests {
             let _ = std::fs::remove_file(&path);
             Self(path)
         }
+
+        /// The file `SQLite` keeps beside the database under `suffix`.
+        fn sidecar(&self, suffix: &str) -> std::path::PathBuf {
+            let mut name = self.0.clone().into_os_string();
+            name.push(suffix);
+            name.into()
+        }
     }
 
     impl Drop for TempDb {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(self.sidecar("-wal"));
+            let _ = std::fs::remove_file(self.sidecar("-shm"));
         }
     }
 
@@ -574,6 +608,57 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].seq, first);
         assert_eq!(events[1].seq, second);
+    }
+
+    #[test]
+    fn read_only_reads_beside_a_writer_and_writes_nothing() {
+        let db = TempDb::new("readonly");
+        assert!(EventLog::open_read_only(&db.0).is_err());
+        assert!(!db.0.exists(), "nothing is created");
+
+        let writer = EventLog::open(&db.0).unwrap();
+        writer
+            .append(&run_event("a", EventKind::RunStarted))
+            .unwrap();
+        let reader = EventLog::open_read_only(&db.0).unwrap();
+        assert_eq!(reader.events("a").unwrap().len(), 1);
+        assert!(matches!(
+            reader.append(&run_event("a", EventKind::RunCompleted)),
+            Err(EventLogError::Sqlite(_))
+        ));
+        writer
+            .append(&run_event("a", EventKind::RunCompleted))
+            .unwrap();
+        assert_eq!(reader.events("a").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn read_only_reads_after_the_writer_closed() {
+        let db = TempDb::new("readonly-closed");
+        {
+            let writer = EventLog::open(&db.0).unwrap();
+            writer
+                .append(&run_event("a", EventKind::RunStarted))
+                .unwrap();
+        }
+        let wal = db.sidecar("-wal");
+        assert!(!wal.exists(), "the closing writer removes its log");
+        let reader = EventLog::open_read_only(&db.0).unwrap();
+        assert_eq!(reader.events("a").unwrap().len(), 1);
+        assert!(wal.exists() && db.sidecar("-shm").exists());
+    }
+
+    #[test]
+    fn read_only_refuses_a_database_without_the_schema() {
+        let db = TempDb::new("readonly-empty");
+        Connection::open(&db.0)
+            .unwrap()
+            .execute_batch("CREATE TABLE notes (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        assert!(matches!(
+            EventLog::open_read_only(&db.0),
+            Err(EventLogError::NotAnEventLog)
+        ));
     }
 
     #[test]
