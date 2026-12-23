@@ -4,6 +4,10 @@ This file is for reviewers. The live checks were ported from shell and JavaScrip
 thin shell glue). The tables say, for every assertion of the old scripts, where it is now and
 whether it got weaker. How the bed works is in [README.md](README.md).
 
+This map is proven live in container mode only. It is open for pod mode, claude and opencode. The
+deliberate breaks made live are in the
+[break table](README.md#deliberate-breaks) of the README.
+
 - Row ids come from an inventory of the old scripts. Old file names and line references belong to
   commit `32c8313`; look there to read the old code.
 - **equal**: the same judgement. **stricter**: fails or withholds a PASS in more cases.

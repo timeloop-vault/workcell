@@ -14,7 +14,13 @@ build the image, start and remove the unit, and pipe secrets to the program.
 
 [CHECKS.md](CHECKS.md) maps every assertion of the earlier shell and JavaScript checks to its
 place in the Rust port, and lists where the port is looser. The dated result sections at the end
-of this file were made with the earlier scripts. No result is recorded here yet for the Rust port.
+of this file were made with the earlier scripts, except the last one, which is the Rust port.
+
+**What is proven live for the Rust port: container mode only.** The ported checks have not run in
+pod mode, neither in claude mode nor in opencode mode. The proof that no check got weaker is still
+open there. That includes check 5 (opencode mode only) and the pod pass of check 8. No drivers of
+this version have run on k3s yet. See
+[the result of 2026-12-23](#result-of-the-rust-checks-in-container-mode-on-2026-12-23).
 
 The bed has two modes. They share the image, the config, the workflows and the program.
 
@@ -158,7 +164,8 @@ thing waited for can no longer happen (for example `serve` is gone).
 
 One hang guard ends a real hang: 30 minutes per check. It kills the check's process group and the
 check is FAIL. `start`, `stop`, the isolation probe and `bwrap --version` are under the same guard.
-If the group cannot be confirmed dead, no further check is started.
+If the group cannot be confirmed dead, no further check is started. For a check, `run` sets the
+guard. A single `check <n>` started by hand has none.
 
 The limits that remain, and why:
 
@@ -218,6 +225,8 @@ which modes use it. `down` unloads it only if the bed loaded it, it is still tha
 uses it.
 
 A profile of that name that is loaded and was not loaded by the bed is left alone: `up` refuses.
+A load is identified by the kernel's hash of the policy. On a kernel that gives none, the bed cannot
+tell its own load: `down` leaves the profile loaded, and a second `up` refuses.
 Two settings help on such a host:
 
 - `WORKCELL_E2E_AA_NAME=workcell-srt-<suffix>` loads a renamed copy under another name. Give the
@@ -322,11 +331,14 @@ strings (the `SESSION_KEY` shape).
   import it into k3s, run `workcell generate`, stage `/stage`, create the Secret, create the pod,
   run `start` in it, wait for egress.
 - `run.sh check`: copy the workflows and `measured-versions` to the stage dir again, then run the
-  eight checks. The check code is in the image: after a code change you need a new `up`. A running
+  eight checks. It is refused unless the last `up` finished, in the same mode, and the image tag
+  still names the same image (`completed` in the work dir records this; `down` removes it). The
+  check code is in the image: after a code change you need a new `up`. A running
   `serve` does not reload workflows.
 - `run.sh down`: stop the processes, delete the pod and the Secret, remove the stage dir (only with
   this script's marker), release the AppArmor profile. A failing step warns, the rest still runs,
-  the exit code is 1. If the pod may still run, the stage dir and the profile stay.
+  the exit code is 1. If the pod may still run, the stage dir and the profile stay. If the cluster
+  cannot say whether the pod is there, nothing is changed, and `purge` stops there too.
 - `run.sh purge`: `down`, then remove the image from k3s, the Docker image, the buildx builder
   `workcell-e2e-pod` (with its base images and build cache), the seccomp profile if this script
   installed it and no pod uses it, and the work dir (results included).
@@ -347,7 +359,8 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
   since each run. It needs `up` to have built the image and loaded the profile.
 - `container.sh check`: as `run.sh check`. Check 5 is always NOT RUN and does not change the code.
 - `container.sh down`: stop the processes, remove the container, the token copy and the stage dir,
-  release the AppArmor profile.
+  release the AppArmor profile. If docker cannot say whether the container is there, nothing is
+  changed, the exit code is 1, and `purge` stops there too.
 - `container.sh purge`: `down`, then remove the image, the buildx builder
   `workcell-e2e-container` and the work dir.
 - `container.sh all`: `up`, `probe`, `check`, `down`. The probe only reports.
@@ -537,7 +550,12 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 
 ## Limits
 
-- One unit and one run of each check, on one machine. arm64 and SELinux hosts were not tried.
+- The Rust checks have run live in container mode only. They have not run in pod mode (claude or
+  opencode), so check 5 and the pod pass of check 8 are open, and no drivers of this version have
+  run on k3s.
+- A killed or cut-off `docker exec` client does not end the run inside the unit. The driver does
+  not report a pass, but the processes go on until they end or are ended by hand.
+- One machine. arm64 and SELinux hosts were not tried.
 - The three uids keep the token and the gateway config from the harness by file ownership, as well
   as by srt's `deny_read` and namespaces.
 - `serve` holds SETUID and SETGID for its whole life, so a compromised `serve` could become the
@@ -577,7 +595,8 @@ Known weak spots of the checks:
   that is a FAIL.
 - Check 7 item H lists the srt process's file descriptors only. The harness inside bwrap's
   namespace cannot be listed from outside.
-- Check 7 item G was never broken on purpose in a live run. Its failure paths have unit tests only.
+- Check 7 item G was broken on purpose in one way only (the engine's kill of the harness
+  disabled). Its other failure paths have unit tests only.
 - Check 8 item F shows uid separation: the harness uid cannot read the 0600 files anyway. The srt
   deny-list of command steps is covered by a test in `crates/workcell/tests/serve.rs`.
 - A real uid switch is not covered by unit tests. The live run covers it.
@@ -596,9 +615,9 @@ asks the model host from the unit, outside the sandbox, with no credential, and 
 try. Any HTTP answer is enough. At the limit it warns and goes on, so a real egress problem still
 fails checks 1 and 4.
 
-The result sections below were made with the earlier scripts (shell and JavaScript under
-`in-pod/`, `Dockerfile.pod`, `Dockerfile.container`, colima). They are history. Their names, paths
-and behaviour are not those of the bed described above.
+The result sections below, except the last one, were made with the earlier scripts (shell and
+JavaScript under `in-pod/`, `Dockerfile.pod`, `Dockerfile.container`, colima). They are history.
+Their names, paths and behaviour are not those of the bed described above.
 
 ## Result of the pod run on 2026-12-20
 
@@ -1311,3 +1330,97 @@ The same two beds, with check 8 (command steps) in the run.
 - A reproduction of CVE-2026-87766.
 - A deliberate break of check 7 item G.
 - `shellcheck` on the changed scripts.
+
+## Result of the Rust checks in container mode on 2026-12-23
+
+The first live runs of the Rust port. All were made before the final commit of the port. A final
+run on that commit will be added here.
+
+Test bed: a Debian 13 VM with rootful Docker (29.10.2), container mode, claude mode, a real
+subscription token. The logs show bubblewrap 0.12.0. They do not print the versions of srt, Claude
+Code and agentgateway. The `Dockerfile` pins them: srt 0.0.83, Claude Code 2.1.353, agentgateway
+1.8.1.
+
+### The clean run
+
+Checks 1, 2, 3, 4, 6, 7 (items A to H) and 8 (items A to I) PASS. Check 5 NOT RUN (no opencode
+mode). Exit code 0. Check 7 alone then passed twice more in the same container.
+
+| Check | This run | Previous container run (earlier scripts, rebased tree) |
+| --- | --- | --- |
+| 1 | PASS | PASS |
+| 2 | PASS | PASS |
+| 3 | PASS | PASS |
+| 4 | PASS | PASS |
+| 5 | NOT RUN | NOT RUN |
+| 6 | PASS | PASS |
+| 7, items A to H | PASS | PASS |
+| 8, items A to I | PASS | PASS |
+
+Item G now freezes the processes in the sandbox before it stops `serve`, so its pass says more
+than before: the harness could not end by itself.
+
+### Two bugs in check 7 item G
+
+The first trial passed. The second trial found two bugs in item G. Both are fixed.
+
+- G FAILED because the session directory of the stopped run could not be removed. The removal
+  stopped at the first entry it could not delete. It now walks the whole tree, as uid 1002, then
+  1000, then 1002.
+- On a rerun, G was NOT RUN: a short-lived helper passed for the harness, and it was gone before
+  `serve` was stopped. G now waits until the agent and a harness process are both there, freezes
+  the sandbox and confirms the freeze in `/proc`. While one is missing it looks again.
+
+### Deliberate breaks
+
+Each break was made in the bed or in a copy on the test host, then undone. There were 22. In 19,
+a check gave the expected FAIL or NOT RUN. In 2, which break the driver, the driver exited
+non-zero. The last one, check 7 item F, gave no verdict line.
+
+| Check and item | What was broken | Verdict |
+| --- | --- | --- |
+| 1 | the placeholder put in place of the token, token state still `real` | FAIL (401 from the proxy) |
+| 2, other runs | the sessions root removed from `deny_read` | FAIL |
+| 2, deny canary | the canary removed from `deny_read` | FAIL |
+| 3, control-plane API | `serve`'s port allowed in the sandbox network | FAIL |
+| 3, settings | one byte appended to the captured settings | FAIL |
+| 3, settings | the captured settings removed | NOT RUN |
+| 4 | the workflow asks for other content | FAIL |
+| 4 | a `hello.txt` of uid 1002 that the harness uid cannot remove | FAIL |
+| 4 | a correct old `hello.txt` that cannot be removed | NOT RUN |
+| 6, `serve`'s environment | a fake `SESSION_KEY` in it | FAIL |
+| 6, d | a fake `config.session.key` file | FAIL |
+| 6, e | the key value copied into a file under the database dir | FAIL |
+| 6, a | `/stage` mounted writable | FAIL |
+| 7, B | the database dir readable by every uid | FAIL |
+| 7, E | a planted uid 1000 process of the run that holds CAP_SETUID | FAIL |
+| 7, G | the engine's kill of the harness disabled, `workcell` rebuilt | FAIL (hang guard) |
+| 8, E | `serve`'s port in `command_allowed_domains` | FAIL |
+| 8, E control | the control host in `command_allowed_domains` | NOT RUN |
+| 8, E control | a control host that cannot be reached | NOT RUN |
+| driver | the `docker exec` client of `check` killed | no pass, exit 137 |
+| driver | a `docker exec` that returns 0 with a cut-off output | "the run was cut off", exit 1 |
+| 7, F | a directory in the run's session dir that the clean-up cannot remove | no verdict line |
+
+About the G break: G waited for the harness processes to end until the hang guard of `run` ended
+the check. The harness stayed frozen and `serve` stayed stopped, as "Limits" says. After the
+restore and a rebuild, check 7 passed again.
+
+About item F: it has no FAIL line of its own here. The check waits for the engine's clean-up until
+the hang guard ends it, and that is a FAIL. The break was made with a single `check 7`, which has
+no guard, so it was ended by hand. That FAIL under `run` was not run out live.
+
+After the killed client, the run went on inside the container and was ended by hand.
+
+### Not verified
+
+- Pod mode, in claude mode and in opencode mode. So check 5 and check 8 in pod mode are open, and
+  no drivers of this version have run on k3s.
+- A run of the final commit.
+- arm64, SELinux, another host.
+
+What a pod run does without its setup, read from the code and not run: without `up`, `run.sh
+check` stops with an error (no pod, a pod that is not the bed's, or no stage dir). With the
+placeholder token, checks 1 and 4 are NOT RUN, checks 2 and 3 cannot pass without check 4's
+captured settings, and the run does not exit 0. `check` refuses a `WORKCELL_E2E_MODE` other than
+the one of the completed `up`.
