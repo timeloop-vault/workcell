@@ -1,0 +1,158 @@
+# Release helper, a stress fixture for text edits. [c01]
+# Every comment carries a tag of its own. [c02]
+
+document:
+  dsl: 1.0.0 # the DSL version [c03]
+  namespace: example
+  # Comment between keys. [c04]
+  name: commented
+
+  version: 0.1.0
+  title: "Release helper: vérifier, then ship" # [c05]
+  summary: 'It''s a test of comments — ünïcode ✓'
+
+input:
+  from: '${ { ask: $workflow.input.ask, files: $workflow.input.files } }'
+
+do:
+  # Above the first task. [c06]
+  # A second line above it. [c07]
+  - plan: # on the task name [c08]
+      call: agent-session:1.0.0@default
+      # Between the call and its arguments. [c09]
+      with:
+        agent: planner # [c10]
+        prompt: | # on the block header [c11]
+          Plan the release.
+
+          Keep "quotes", 'apostrophes' and # signs as they are.
+            An indented line with blåbär.
+        cwd: /work
+        permissions: { edit: deny, execute: ask, read: allow } # [c12]
+        result: json
+      export:
+        as: '${ $context + { plan: .json } }'
+        # Deeper than the dash, below the task. [c13]
+
+  - setup:
+      set:
+        greeting: hello world
+        double: "tab\there, quote \" and snowman ☃"
+        single: 'no: not a mapping # nor a comment'
+        flags: { dry: true, retries: 3, note: "a, b" }
+        names: [alpha, 'beta', "gamma"]
+        nothing: null
+      then: build # jump ahead [c14]
+
+  # Above build. [c15]
+  - build:
+      run:
+        shell:
+          command: |-
+            set -eu
+            # a shell comment, part of the script
+            make build \
+              --jobs 4
+            echo "built ${TARGET}"
+          arguments:
+          # The list sits at the indentation of its key. [c16]
+          - --verbose
+          - '${ .greeting }'
+          environment:
+            TARGET: release # [c17]
+            EMPTY: ""
+      timeout:
+        after: PT10M # [c18]
+      metadata:
+        nonZeroExit: result
+
+  - ask:
+      if: ${ .plan != null }
+      call: agent-session:1.2.3@default
+      with:
+        agent: reviewer
+        prompt: >
+          Review the change
+          and say what is wrong.
+
+          Be brief.
+        cwd: '/work'
+      # Before the output. [c19]
+      output:
+        as:
+          summary: '${ .text }'
+  - gate:
+      listen:
+        to:
+          one:
+            with: { type: example.com.approval }
+  - pause:
+      wait: PT30S
+  - short-pause:
+      wait:
+        minutes: 1
+        # Before the seconds. [c20]
+        seconds: 5
+  - group:
+      do:
+        # Above the inner task. [c21]
+        - inner:
+            wait: { seconds: 1 }
+
+        - second-inner: # [c22]
+            set:
+              text: >-
+                folded and
+                stripped
+        # At the end of the inner list. [c23]
+  - parallel:
+      fork:
+        branches:
+          - left:
+              wait: { milliseconds: 10 }
+          # Above the right branch. [c24]
+          - right:
+              set: '${ { side: "right" } }'
+  - each-file:
+      for:
+        each: file
+        in: ${ .files }
+        at: idx
+      while: ${ .idx < 3 } # [c25]
+      do:
+        - check:
+            call: agent-session:1.0.0@default
+            with: { agent: a, prompt: "Check the file", cwd: /work }
+            then: continue
+  - route:
+      switch:
+        # Above the first case. [c26]
+        - failed:
+            when: ${ .failed }
+            then: retrying # [c27]
+        - ship:
+            when: ${ .ready }
+            then: 'retrying'
+        - other:
+            then: continue
+  - retrying:
+      try:
+        - flaky:
+            run:
+              shell:
+                command: ./flaky.sh
+      catch:
+        retry:
+          limit:
+            attempt:
+              count: 3
+          delay: PT5S # [c28]
+        do:
+          - give-up:
+              wait: { milliseconds: 10 }
+      then: exit
+
+output:
+  as: '${ { done: true } }' # [c29]
+
+# At the end of the file. [c30]

@@ -4,11 +4,13 @@
 //! This crate holds the typed model ([`model`]), the strict parser ([`parse_workflow`]), the
 //! `${ }` expressions ([`expr`]), the static checks ([`validate()`]) and the step paths
 //! ([`path`]). [`check_workflow`] reports a problem with its place in the text and a
-//! [`TaskAddress`]. It has no runtime dependencies and builds for `wasm32-unknown-unknown`, so the
-//! engine and the planned editor share it. See docs/adr/0030-workcell-workflow-crate.md.
+//! [`TaskAddress`]. [`edit`] changes the YAML text and keeps the rest of it byte for byte. It has
+//! no runtime dependencies and builds for `wasm32-unknown-unknown`, so the engine and the planned
+//! editor share it. See docs/adr/0030-workcell-workflow-crate.md.
 
 mod address;
 mod diagnostic;
+pub mod edit;
 pub mod error;
 pub mod expr;
 pub mod model;
