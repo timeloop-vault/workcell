@@ -1,0 +1,26 @@
+# Excluded from the root workspace: GPUI's dependency tree and Linux system libraries stay out of
+# `just check`, the pre-commit hook and the CI job `check`. The separate CI job `editor` builds
+# this crate (ADR-0029). The package and lint values below copy the root's, because inheritance
+# needs workspace membership.
+[package]
+name = "workcell-editor"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+
+[dependencies]
+# The UI toolkit.
+gpui = "=0.3.0"
+# GPUI's OS backend: opens the application and its windows.
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+# Multi-line text area for the prompt field (ADR-0029 prototype).
+gpui-component = "=1.1.0"
+# The library's typed errors (`SceneError`).
+thiserror = "2"

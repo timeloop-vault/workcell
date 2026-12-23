@@ -28,6 +28,17 @@ leaks:
 wasm:
     cargo build -p workcell-workflow --target wasm32-unknown-unknown
 
+# Build, test, fmt check and clippy for the editor crate (outside the workspace; not part of check).
+editor-check:
+    cargo build --manifest-path crates/workcell-editor/Cargo.toml
+    cargo test --manifest-path crates/workcell-editor/Cargo.toml
+    cargo fmt --manifest-path crates/workcell-editor/Cargo.toml --check
+    cargo clippy --manifest-path crates/workcell-editor/Cargo.toml --all-targets -- -D warnings
+
+# Run the visual workflow editor.
+editor:
+    cargo run --manifest-path crates/workcell-editor/Cargo.toml
+
 # Use the tracked git hooks in .githooks (run once per clone).
 hooks:
     git config core.hooksPath .githooks

@@ -220,16 +220,19 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     Until then, a `wait` and a retry delay start again in full after a restart, unless the next
     attempt already has events ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
 - Visual workflow editor ([ADR-0029](adr/0029-visual-workflow-editor.md), Accepted). The editor
-  itself is not built; only stage 0 is done. The staged plan is in
+  itself is not built; only stages 0 and 2 are done. The staged plan is in
   [section 7 of the spike README](../spikes/visual-editor/README.md#7-conclusion-and-staged-plan).
   - Stage 0, done: the `workcell-workflow` crate is split out, with no behaviour change
     ([ADR-0030](adr/0030-workcell-workflow-crate.md), Accepted).
   - Stage 1: diagnostics with source spans and task addresses, and lossless span splicing as a
     library. Depends on stage 0.
-  - Stage 2: a GPUI canvas prototype, one `for` container with an agent box and a multi-line
-    prompt field, with pan, zoom and free placement. Depends on nothing.
+  - Stage 2, done on Windows: a GPUI canvas prototype, one `for` container with an agent box and a
+    multi-line prompt field, with pan, zoom and free placement. Verdict: go on with GPUI. A window
+    on Linux, clipboard, selection and IME are unverified
+    ([results](editor-canvas-prototype.md)).
   - Stage 3: a read-only viewer with automatic layout, live checks, reload and the sidecar.
-    Depends on stages 1 and 2.
+    Depends on stages 1 and 2. Its first task is to restructure the scene storage, which is now
+    cloned on every repaint and scanned in full for each child lookup.
   - Stage 4: property edits (prompt, agent, durations, expressions). Depends on stage 3.
   - Stage 5: structural edits (insert, move, remove, wrap, `then` and switch wires, a new
     workflow), keeping sidecar entries in step. Depends on stage 4.

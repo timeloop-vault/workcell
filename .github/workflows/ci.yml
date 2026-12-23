@@ -40,6 +40,38 @@ jobs:
       - name: Build workflow crate for wasm
         run: cargo build -p workcell-workflow --target wasm32-unknown-unknown
 
+  # The editor is outside the workspace so that `check` stays light. This job compiles GPUI and
+  # is separate for that reason. Mirrors `just editor-check`.
+  editor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: crates/workcell-editor
+      # The list comes from GPUI's Linux documentation and GPUI's own CI.
+      - name: Install GPUI system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev \
+            libxcb1-dev libxkbcommon-x11-dev libvulkan1 libx11-xcb-dev libxcb-randr0-dev \
+            libxcb-xfixes0-dev
+      - name: Build
+        run: cargo build --manifest-path crates/workcell-editor/Cargo.toml --locked
+      - name: Test
+        run: cargo test --manifest-path crates/workcell-editor/Cargo.toml --locked
+      - name: Format
+        run: cargo fmt --manifest-path crates/workcell-editor/Cargo.toml --check
+      - name: Clippy
+        run: cargo clippy --manifest-path crates/workcell-editor/Cargo.toml --locked --all-targets -- -D warnings
+
   # The gitleaks binary is installed directly, not through gitleaks-action: v2 of the action
   # needs a license key for organization accounts, and timeloop-vault is an organization.
   leaks:

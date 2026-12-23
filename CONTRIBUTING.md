@@ -27,8 +27,11 @@ and rebased on `main`. One logical change per commit.
   [gitleaks](https://github.com/gitleaks/gitleaks#installing). Install gitleaks first.
 - `just hooks` enables the git hooks. Pre-commit runs a staged gitleaks scan, a fmt check and
   clippy. Pre-push runs a full-history gitleaks scan.
+- `just editor-check` builds, tests, format-checks and lints `workcell-editor`. A change to
+  `crates/workcell-editor` must also pass it.
 
-CI runs the same checks on every PR.
+CI runs the same checks on every PR. It runs `just editor-check`'s steps as the separate `editor`
+job.
 
 ## Commits
 

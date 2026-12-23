@@ -10,7 +10,7 @@ designable workflow and agent definitions, inside one container, with security b
 early design with a first implementation: a Rust workspace with a workflow engine, an ACP step
 executor, a config generator and a harness environment (srt launch, session directories), plus an
 ADR log and an architecture doc. The control plane has a REST API (`workcell serve`). The proxies
-are not built yet.
+are not built yet. A canvas prototype of the visual workflow editor sits beside the workspace.
 
 - Architecture: [docs/architecture.md](docs/architecture.md)
 - Decisions: [docs/adr/README.md](docs/adr/README.md)
@@ -24,7 +24,7 @@ are not built yet.
 AGENTS.md                 canonical agent/contributor guidelines
 CLAUDE.md                 short; points to AGENTS.md
 README.md  CONTRIBUTING.md  SECURITY.md
-.github/workflows/ci.yml  CI: the `just check` and `just wasm` steps and gitleaks, on Linux
+.github/workflows/ci.yml  CI: `just check`, `just wasm`, the editor crate and gitleaks, on Linux
 .githooks/                pre-commit and pre-push hooks, enabled by `just hooks`
 Cargo.toml                workspace root (edition 2024, resolver 3)
 rustfmt.toml  justfile  .gitignore  .gitleaks.toml
@@ -35,6 +35,8 @@ crates/workcell-engine/   lib: workflow engine, SQLite event log, run registry a
 crates/workcell-workflow/ lib: workflow model, strict YAML parser, expressions, static checks,
                           step paths; no async, storage or process dependencies, builds for wasm32
 crates/workcell-config/   lib: generic config loader, validation and generator
+crates/workcell-editor/   bin+lib: visual editor canvas prototype on GPUI; excluded from the
+                          workspace, own Cargo.lock; checked with `just editor-check`
 docs/architecture.md      components, data flows, Mermaid diagram, open questions, spikes
 docs/roadmap.md
 docs/adr/README.md        index + how to add an ADR
@@ -55,6 +57,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 `just check` runs all four. All four must pass before you call any change done.
+
+`just check` and the git hooks do not build `workcell-editor`, because it is outside the
+workspace. The CI job `editor` does. A change to it must also pass `just editor-check`.
 
 When you change `workcell-workflow`, also run `just wasm`, which builds it for
 `wasm32-unknown-unknown`. It is not part of `just check`. Run
@@ -93,8 +98,8 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 - Edition 2024, stable toolchain.
 - `cargo fmt` clean. Clippy with warnings denied, and `clippy::pedantic` denied workspace-wide
   (`[workspace.lints.clippy]` in the root `Cargo.toml`,
-  `pedantic = { level = "deny", priority = -1 }`). Every crate inherits workspace lints with
-  `[lints] workspace = true`.
+  `pedantic = { level = "deny", priority = -1 }`). Every workspace crate inherits workspace lints
+  with `[lints] workspace = true`. `workcell-editor` is outside the workspace and keeps a copy.
 - Fix the code rather than allow a lint. No crate-, module- or workspace-level allows of pedantic
   lints. When an allow is truly needed, put `#[allow(clippy::<lint>)]` on the one item, with a
   comment saying the specific reason. This includes `too_many_lines`: use an item-level allow with
@@ -140,7 +145,8 @@ GitHub Actions runs on every push to `main` and every pull request: build, test,
 clippy, a wasm32 build of `workcell-workflow`, and gitleaks over the full history, on Linux. The
 workflow is `.github/workflows/ci.yml`. Actions are pinned by commit SHA and the workflow has
 read-only permissions. Keep it that way. Pin a new action by its full SHA, with the tag in a
-comment.
+comment. A separate job, `editor`, builds, tests, format-checks and lints `workcell-editor`.
+Build, test and clippy use `--locked`; `cargo fmt` has no such flag. It opens no window.
 
 ## Decisions and ADRs
 

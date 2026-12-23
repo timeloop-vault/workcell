@@ -1,4 +1,5 @@
 /target
+/crates/workcell-editor/target
 .env
 .env.*
 .idea/

@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The editor builds on its own, so that GPUI's dependency tree and Linux system libraries stay out
+# of `just check`, the pre-commit hook and the CI job `check`. The separate CI job `editor`
+# builds it (ADR-0029).
+exclude = ["crates/workcell-editor"]
 
 [workspace.package]
 version = "0.0.0"

@@ -275,17 +275,25 @@ and the MCP stdio wrapper are not generated yet, so ADR-0009's baseline is still
 Crate: [`crates/workcell-config`](../crates/workcell-config), which
 depends on `workcell-engine` for the shared types.
 
-**Workflow editor (accepted, not built).** A desktop authoring tool that runs outside the
-container. It is a visual canvas over the workflow YAML, which stays the source of truth, with no
-format change. Box positions and view state go in a sidecar file that the engine never reads. It
-shares parsing and static checks with the engine through the
+**Workflow editor (accepted; only a canvas prototype is built).** A desktop authoring tool that
+runs outside the container. It is a visual canvas over the workflow YAML, which stays the source
+of truth, with no format change. Box positions and view state go in a sidecar file that the engine
+never reads. It shares parsing and static checks with the engine through the
 [`workcell-workflow`](../crates/workcell-workflow) crate
 ([ADR-0030](adr/0030-workcell-workflow-crate.md), Accepted). It saves by splicing edits into the
 original text. It is its own binary crate, on GPUI. See
-[ADR-0029](adr/0029-visual-workflow-editor.md) (Accepted) and the
-diagram in the spike README,
+[ADR-0029](adr/0029-visual-workflow-editor.md) (Accepted) and the diagram in the spike README,
 [Proposed architecture](../spikes/visual-editor/README.md#proposed-architecture). Figure 1 does
 not show the editor, because it is not part of the running cell.
+
+What exists today is the stage 2 canvas prototype in
+[`crates/workcell-editor`](../crates/workcell-editor). It draws one hard-coded scene with pan,
+zoom, box dragging and a prompt field. It does not read or write workflow YAML, and it does not
+use `workcell-workflow` yet. It is outside the workspace build, so `just check` does not build
+it. A separate CI job, `editor`, does
+([ADR-0031](adr/0031-editor-crate-outside-the-workspace.md), Proposed). See the
+[results](editor-canvas-prototype.md) and the
+[explainer](explainers/editor-canvas.html).
 
 Everything above except the external clients, upstreams and the workflow editor lives in one
 container ([ADR-0001](adr/0001-one-container.md)). The implementation language is Rust
