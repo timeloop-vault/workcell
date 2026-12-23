@@ -13,6 +13,12 @@ game on cancel and lease expiry, but job code can read the server's credential f
 frame capture dominate both. In a separate sandbox test with a dummy job, either way needed one
 added loopback entry in the sandbox allow-list.
 
+Those figures are from the first target, where cell and target were one machine. On a second
+target, a clean Windows VM across a relayed link, both ways also worked end to end. Way (a) took
+82.0 s from edit to result and way (b) 159.4 s (warm, median of 3), because way (b) as built
+resends the whole workspace on each pass. See
+[Second target](#second-target-a-clean-windows-vm-across-a-network).
+
 See also: [ADR-proposal.md](ADR-proposal.md) and the
 [illustrated explainer](../../docs/explainers/remote-tools-spike.html).
 
@@ -22,6 +28,10 @@ Each result is marked **Measured** (run in this spike), **Read** (in documentati
 ## What was run
 
 The game is SpellClimb, a Godot 4.7.2 game in a private repository of the project owner.
+
+There are two targets. The list, the version table and the sections up to "Second target" below
+describe the first one, unless they say otherwise. The first-target runs used WSL 2 on the same
+PC as the target. The second-target runs used a separate Linux VM as the cell side.
 
 - **Target:** a personal Windows 11 PC with an NVIDIA GPU (trust class `personal`, opt-in). The
   spike account is `wcspike`, the work root `C:\spike-work`.
@@ -55,8 +65,11 @@ The spike code is three Rust programs in `src/`:
 - `rt-cell`: the client that starts a job, polls it and records the timings.
 
 Per-job records are in [results/way-a.jsonl](results/way-a.jsonl) and
-[results/way-b.jsonl](results/way-b.jsonl). Commit ids of the private game are replaced by
-placeholders such as `<commit-1>`. Logs and screenshots are not in this repository.
+[results/way-b.jsonl](results/way-b.jsonl) for the first target, and in
+[results/way-a-vm.jsonl](results/way-a-vm.jsonl) and
+[results/way-b-vm.jsonl](results/way-b-vm.jsonl) for the second. Commit ids of the private game
+are replaced by placeholders such as `<commit-1>`. Logs and screenshots are not in this
+repository.
 
 ## The two ways side by side
 
@@ -67,11 +80,22 @@ placeholders such as `<commit-1>`. Logs and screenshots are not in this reposito
 | Can job code read a credential? (**Measured**) | yes: the bearer token file and the deploy key | none found: the SSH key never reached the target |
 | Sandbox allow-list (**Measured**, dummy job) | one added loopback entry for the gateway's MCP listener; nothing else | one added loopback entry for the gateway's MCP listener; nothing else |
 
-Both ways used `target-setup/setup.ps1`, which creates the account, adds the Windows OpenSSH
-Server capability, allows key-only login for that account, adds two firewall rules limited to the
-cell's subnet and creates the work root. **Inferred:** way (a) alone needs only an account and one
-firewall port. Export templates are not needed for either way, because the spike imports and runs
-the project and does not export a build.
+The rows above are for the first target. The second target adds these:
+
+| Second-target item | (a) | (b) |
+| --- | --- | --- |
+| Installed on the clean target (**Measured**) | Godot, MinGit, `rt-server.exe`, config, bearer token file, deploy key, `known_hosts` | Godot |
+| Edit to result, warm, median of 3 (**Measured**) | 82.0 s | 159.4 s |
+| Edit to result, 60 frames, n=1 (**Measured**) | 26.0 s | 102.3 s |
+| Time for a change to arrive, warm (**Measured**) | commit and push 1.3 s, fetch 2.3 s | 79.3 s: send of the whole workspace |
+| Route from gateway to tool server (**Measured**) | an SSH local forward; needs one forwarded port allowed | loopback on the cell; SSH to the target |
+| Can job code read a credential? (**Measured** for (a), **Inferred** for (b)) | yes: the bearer token file and the deploy key | none expected: no credential is placed on the target |
+
+On the first target, both ways used `target-setup/setup.ps1`, which creates the account, adds the
+Windows OpenSSH Server capability, allows key-only login for that account, adds two firewall rules
+limited to the cell's subnet and creates the work root. On the first target, way (a) alone needs
+only an account and one firewall port (**Inferred**). Export templates are not needed for either
+way, because the spike imports and runs the project and does not export a build.
 
 ## Way (a): pushed commit and a tool server on the target
 
@@ -170,6 +194,124 @@ What holds and what does not (**Measured** unless marked):
 - One of three imports into a fresh directory failed with ssh exit 5 and no error line. The rerun
   passed. This is unexplained.
 
+## Second target: a clean Windows VM across a network
+
+The target is a Windows 11 virtual machine with an NVIDIA GPU passed through, a standard-user
+account and nothing of the spike's needs preinstalled (no Git, no Godot). Its trust class is
+`dedicated`: a shared VM that is not destroyed after the run. The cell side is a Debian 13 virtual
+machine. Client, gateway and bridge ran there with no container and no sandbox. The game is
+SpellClimb. The spike tools were built from commit 45897f3.
+
+The link between them is a relayed overlay-network link. The VM's operator reported about 28 ms
+and 17 to 22 Mbit/s (**Read**). The spike measured about 2.7 MB/s on a full send and about
+1.06 s to set up one SSH connection (**Measured**).
+
+Versions: agentgateway 1.8.1, Godot 4.7.2.stable from the official release, MinGit 2.56.1,
+OpenSSH_for_Windows_9.5 on the target, OpenSSH 10.0p2 on the cell, bsdtar 3.8.8 and NVIDIA driver
+621.47. The target's SSH login shell is Windows PowerShell 5.1. All results below are
+**Measured** on 2026-12-23 unless marked.
+
+### What was installed
+
+Everything went into one folder of the standard user. Checksums were verified against the
+publishers' values. Windows' OpenSSH server and tar were already there.
+
+| Item | Size | Checksum | Needed by |
+| --- | --- | --- | --- |
+| Godot 4.7.2 standard build | zip 86.0 MB, unpacked 181 MB | SHA-512 | both ways |
+| MinGit | zip 52.7 MB, unpacked 128 MB | SHA-256 | way (a) only |
+| `rt-server.exe` | 6.7 MB | | way (a) only |
+
+So way (b) needed Godot only. Way (a) needed Godot, Git, the tool server, its config, a bearer
+token file, a read-only deploy key and a `known_hosts`. The spike used no administrator rights.
+An administrator allowed one forwarded port for the account (see way (a) below).
+
+### The desktop question, again
+
+A run started from the SSH session got a hardware OpenGL context (no software fallback) in
+session 0 and wrote 300 frames. By Godot's own report, PNG encoding took 227 ms per frame and GPU
+rendering 0.24 ms per frame. A returned frame shows normal gameplay.
+
+### PowerShell as the SSH login shell
+
+- The bridge's cmd.exe command strings fail as sent, because PowerShell rejects `&&`.
+- An argv of `["ssh", ..., "cmd", "/c"]` does not fix it, and it loses exit codes.
+- Binary tar on stdin arrived intact in every form tried.
+- Reading a file back with PowerShell's `type` or `Get-Content -Raw` corrupted a PNG (261,419
+  bytes became 263,234 and 261,421). `cmd /c type` was byte-exact.
+- The runs used a short wrapper script as the bridge's `ssh` program
+  ([gateway/win-cmd.sh](gateway/win-cmd.sh)). It sends `cmd /s /c '<line, single quotes
+  doubled>'; exit $LASTEXITCODE`. No Rust change was needed.
+
+### Way (b) on the second target
+
+The raw steps, run by hand:
+
+| Step | Time |
+| --- | --- |
+| Send the full tar, 210,954,324 bytes, 1,093 files (two runs) | 75.4 s and 75.8 s |
+| Send one file (median) | 1.1 s (almost all connection set-up) |
+| First import | 7.4 s |
+| Second import | 4.2 s |
+| Run of 300 frames (n=1) | 73.1 s |
+| Fetch one 0.97 MB frame (median) | 1.56 s |
+
+The full loop through the gateway, in seconds:
+
+| Pass | send | import | run | fetch | total | edit to result |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold (n=1) | 78.0 | 6.6 | 70.3 | 1.4 | 156.3 | 156.5 |
+| Warm (median of 3) | 79.3 | 4.3 | 72.2 | 1.5 | 158.5 | 159.4 (153.5 to 160.5) |
+| 60 frames (n=1) | 79.4 | 4.2 | 16.1 | 1.7 | 101.4 | 102.3 |
+
+The marker was seen and the screenshot sha256 was equal on both sides in every pass. By the game's
+own log rule there were 0 error lines.
+
+Cancel 11.4 s into the run ended as `cancelled` and returned in 2 ms. 5 s later 2 game processes
+were alive. At 90 s there were none, and all frames had been written. The game ran to its own
+end, as on the first target.
+
+### Way (a) on the second target
+
+The tool server listened on the target's loopback only. The gateway on the cell reached it through
+one SSH local forward, which the target's administrator allowed for that account and port. No
+firewall port was opened. So here SSH carried the tool route and that hop was encrypted. This is a
+different shape from the first target, where the gateway reached the tool server directly over
+plain HTTP.
+
+| Pass | commit and push | fetch | import | run | total | edit to result |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold (full clone, n=1) | 1.3 | 58.2 | 7.0 | 71.9 | 137.9 | 140.3 |
+| Warm (median of 3) | 1.3 | 2.3 | 4.7 | 71.0 | 79.6 | 82.0 (81.0 to 83.6) |
+| 60 frames (n=1) | not recorded | 2.3 | 5.0 | 15.5 | 23.6 | 26.0 |
+
+- `commit_built` equalled the pushed commit in every pass that built one.
+- A commit that does not exist ended as `failed`, exit 128, `not our ref`, in 1.8 s.
+- Asking for an older commit after a newer one built exactly the older one.
+- Cancel about 10 s into the run ended as `cancelled`, and the call returned in 5.1 s. The server
+  logged that its process-tree kill failed, as on the first target. There were 2 game processes
+  during the run and 0 at 5 s and at 90 s, and the next pass was normal. **Inferred:** the console
+  wrapper takes the engine with it.
+- A lease of 60 s that was not renewed ended as `lease_expired` at 65.1 s, with the same process
+  picture.
+- Job code can read the bearer token file and the deploy key file. Its environment held nothing
+  credential-like.
+- No bearer got 401, and a wrong bearer got 401. The client output and gateway logs had 0 matches
+  of the bearer token, the forge token or key material.
+- Cost per request on this path: a `job_status` round trip had a median of 56 ms (53 to 538,
+  n=963), and `job_result` with the screenshot a median of 0.77 s. These two figures come from
+  the gateway's request log of the run and cannot be recomputed from the files in `results/`.
+  Client wall time minus server job time was 1.1 to 1.4 s for the passes in the table, and 1.8 s
+  and 2.2 s for two later passes.
+
+### Git over Windows' own ssh hung
+
+**Unexplained.** git on the target hung when its SSH transport was Windows' own `ssh.exe`. A first
+clone sat 356 s with no data, and bounded retests of `ls-remote` and `clone` hung for 75 s. The
+same program authenticated by hand in 1.5 s. With MinGit's own ssh program the same commands
+worked. The cause was not found. So the first cold pass failed, and it was repeated with a new
+commit.
+
 ## The desktop question
 
 The design marked it "not verified": can a process started over SSH on Windows render a game and
@@ -180,6 +322,9 @@ take a screenshot? **Measured:** yes, for this game.
 - Nothing appears on the logged-in desktop.
 - No helper in the interactive session was needed.
 - Screen selection flags do not apply there.
+
+**Measured** on the second target too (a VM with the GPU passed through): a hardware OpenGL
+context in session 0, 300 frames written, and a returned frame that shows normal gameplay.
 
 ## agentgateway carrying the MCP session
 
@@ -219,6 +364,13 @@ lease. All rows are **Measured** unless marked.
 | Lease of 30 s not renewed | `lease_expired` at 35.1 s; processes gone | state reported at once; remote process keeps running |
 | Step timeout, dummy job only | `timed_out`; child process gone (loopback, 5 s limit) | `timed_out` on the cell side; remote process kept running |
 
+On the second target (**Measured**), the lease was 60 s:
+
+| Case | (a) `rt-server` | (b) `rt-bridge` |
+| --- | --- | --- |
+| Cancel | `cancelled`; call returned in 5.1 s; 0 game processes at 5 s and 90 s; next job fine | `cancelled`; call returned in 2 ms; 2 game processes alive at 5 s, none at 90 s, all frames written |
+| Lease of 60 s not renewed | `lease_expired` at 65.1 s; processes gone | not run |
+
 The step timeout was not run with the game in either way. The whole-job timeout was not run in
 either server.
 
@@ -241,7 +393,18 @@ The run and frame capture dominate the pass, not commit, push and fetch (3.4 s) 
 (3.0 s).
 
 This suggests that for this project a faster loop would have to shorten the run or the capture
-first, but that rests on one project on one machine.
+first, but that rests on one project on two machines.
+
+That reading holds only where the change arrives fast. **Measured**, warm, edit to result:
+
+| Target | (a), 300 frames | (b), 300 frames | (a), 60 frames | (b), 60 frames |
+| --- | --- | --- | --- | --- |
+| First (one machine) | 77.6 s | 75.6 s | 33.8 s | 42.5 s |
+| Second (relayed link) | 82.0 s | 159.4 s | 26.0 s | 102.3 s |
+
+A pushed commit moves only the change, whatever the link. The bridge as built resends the whole
+212 MB workspace, which took about 79 s per pass on the second link. A one-file send cost about
+1.1 s there, so a changes-only transfer would close most of the gap (**Inferred**; not built).
 
 ## Sandbox allow-list
 
@@ -319,6 +482,13 @@ The engine cannot do these yet, so they were done by hand or as spike code:
 - creating the scratch repository and tokens (owner);
 - the SSH key, created by the owner.
 
+On the second target, also:
+
+- the target's administrator allowed one forwarded port for the account;
+- the tools were downloaded, checked and unpacked by hand;
+- the wrapper script [gateway/win-cmd.sh](gateway/win-cmd.sh) took the place of `ssh` for the
+  bridge.
+
 ## Not tested / unexplained
 
 Cell-side isolation is shown in the sandbox bed with a dummy job (file ownership and srt), not in
@@ -330,17 +500,18 @@ Unexplained:
 - the 36.8 s send in the cold pass of way (b);
 - the import that failed with ssh exit 5 and no error line;
 - the drift of the run time up to 93 s in way (a);
-- why `taskkill /T /F` is denied, and why the game still dies (the explanation is inferred).
+- why `taskkill /T /F` is denied, and why the game still dies (the explanation is inferred);
+- why git hung over Windows' own `ssh.exe` on the second target.
 
-Single samples: the cold passes of both ways, the 60-frame passes and the first full push.
+Single samples: the cold passes and the 60-frame passes of both ways on both targets, the first
+full push, and the raw 300-frame run on the second target.
 
 Not tested:
 
-- a real network between cell and target;
 - a disposable VM as the target;
 - a front process that holds the credential apart from the jobs;
 - Windows job objects;
-- delta sync;
+- a changes-only transfer (delta sync);
 - export builds;
 - a real idle session expiry through the gateway;
 - a step timeout with the game, in either way;
@@ -364,7 +535,9 @@ Addresses, repository and paths are placeholders. Start from
 tokens outside the repository or under `local/`, which is ignored.
 
 1. Prepare the target as described in [target-setup/README.md](target-setup/README.md). Install git
-   and Godot there.
+   and Godot there. If the target's SSH login shell is PowerShell, set the bridge's `ssh` to
+   `["sh", "<path>/gateway/win-cmd.sh"]` and set `WIN_SSH_TARGET` for `rt-bridge`. Put the key in
+   the SSH client config.
 2. Build in `spikes/remote-tools/`, on the target for `rt-server` and on the cell side for
    `rt-bridge` and `rt-cell`:
 
@@ -398,8 +571,9 @@ tokens outside the repository or under `local/`, which is ignored.
    For way (b), add `--no-commit-check` and leave out `--commit`. The other subcommands are
    `cancel`, `abandon` and `hold`.
 
-`gateway/run-gateway.sh` is shell and `target-setup/*.ps1` are PowerShell. They are thin glue: the
-first fills in a config and starts a binary, the others call Windows' own management cmdlets.
+`gateway/*.sh` are shell and `target-setup/*.ps1` are PowerShell. They are thin glue:
+`run-gateway.sh` fills in a config and starts a binary, `win-cmd.sh` wraps one `ssh` call, and the
+PowerShell scripts call Windows' own management cmdlets.
 
 New dependencies and why:
 
@@ -413,4 +587,16 @@ New dependencies and why:
 
 ## Clean-up
 
-TODO(cleanup)
+- Second target (the Windows VM), cleaned on 2026-12-23:
+  - Removed: the spike's folder in the account's home (5.5 GB: Godot, MinGit, the tool server,
+    checkouts and run folders, the read-only deploy key file). Also the Godot settings and cache
+    folders and the game's user-data folder that the runs created in that profile.
+  - Left in place: a driver shader cache of about 1 MB created by the runs; whatever one compiled
+    helper left in the account's temporary folder; the one forwarded SSH port, which the VM's
+    administrator removes.
+  - No process was left running. Nothing was listening on the tool port.
+- Shared Docker host (sandbox runs), cleaned on 2026-12-23:
+  - The bed container, the image tag, the work directory, the repo copy and the loaded AppArmor
+    profile of this spike were removed. Nothing of other work was touched.
+
+TODO(cleanup): first target, scratch repository, credentials and cell-side folders are cleaned after review.

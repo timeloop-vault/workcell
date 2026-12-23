@@ -17,14 +17,20 @@ back. It asked this for two placements from
 - (b): SSH from the cell, with a direct transfer of the workspace.
 
 Both ran end to end (**Measured**, README "What was run"). The game was SpellClimb, a Godot game.
-The target was a personal Windows 11 PC with an NVIDIA GPU, trust class `personal`
-([ADR-0033](../../docs/adr/0033-linux-cells-and-named-external-environments.md)). The calls went
-through agentgateway. The sandbox side was run in the live container bed with a dummy job (README
-"Sandbox allow-list").
+There were two targets (trust classes from
+[ADR-0033](../../docs/adr/0033-linux-cells-and-named-external-environments.md)):
 
-The cell side of the game runs was on the same physical machine as the target, with no container
-and no sandbox. Every network time is a best case, and the game runs show nothing about isolation
-on the cell side.
+- a personal Windows 11 PC with an NVIDIA GPU, trust class `personal`;
+- a Windows 11 VM with an NVIDIA GPU passed through, trust class `dedicated` (a shared VM that is
+  not destroyed after the run), a standard-user account and no Git or Godot preinstalled.
+
+The calls went through agentgateway. The sandbox side was run in the live container bed with a
+dummy job (README "Sandbox allow-list").
+
+On the first target, the cell side was on the same physical machine, so every network time there
+is a best case. On the second, it was a Debian 13 VM across a relayed overlay-network link (about
+2.7 MB/s on a full send, **Measured**). No game run used a container or a sandbox, so the game runs
+show nothing about isolation on the cell side.
 
 ## Decision
 
@@ -41,6 +47,9 @@ works on a commit that the engine's push step put on the forge.
 - **Measured** (README "The two ways side by side", "Way (a)", "Way (b)"): the loop is close to
   the direct transfer. Warm, edit to result took 77.6 s against 75.6 s (median of 3). With a 1 s
   capture it took 33.8 s against 42.5 s (one sample each).
+- **Measured** (README "Second target"): across the relayed link, (a) took 82.0 s against 159.4 s
+  for (b) as built (warm, median of 3), and 26.0 s against 102.3 s with a 1 s capture (one sample
+  each). A pushed commit moves only the change. The bridge resends the whole workspace.
 
 ### 2. The job contract
 
@@ -74,7 +83,11 @@ These come from what failed, and from a review of the spike.
   reused one checkout, so one job could change a later job's build while `commit_built` still
   named the clean commit (**Inferred** from the code, README "Way (a)"; not exploited).
 - On any real network, the link between the gateway and the environment needs TLS or an
-  equivalent protected channel. The spike used plain HTTP (README "Way (a)").
+  equivalent protected channel. On the first target the spike used plain HTTP (README "Way (a)").
+- Where an administrator will not open a port, the tool route can ride an SSH local forward that
+  the administrator allows for one account and port. The second target did this, with the tool
+  server on loopback only. A `job_status` round trip had a median of 56 ms (**Measured**, README
+  "Second target").
 
 ### 4. One more loopback entry for the MCP route
 
@@ -100,9 +113,11 @@ input to that decision. This ADR proposes the shape and does not amend them.
 ### 5. Placement (b) is not adopted now
 
 SSH from the cell with a direct transfer stays a candidate for one need only: work that is not
-committed. It is not a faster loop at this project size. Sending the workspace took 3.0 s against
-3.4 s for push and fetch, and the run dominates both (**Measured**, README "One build per loop
-pass").
+committed. It is not a faster loop at this project size. On the first target, sending the workspace
+took 3.0 s against 3.4 s for push and fetch, and the run dominates both (**Measured**, README "One
+build per loop pass"). Across a real link the transfer as built was about twice as slow per pass:
+159.4 s against 82.0 s, with 79.3 s of it sending the workspace (**Measured**, README "Second
+target").
 
 Before it can be adopted it needs:
 
@@ -117,6 +132,8 @@ Before it can be adopted it needs:
   [ADR-0022](../../docs/adr/0022-separate-uids-for-gateway-serve-and-harness.md). The key holder
   must also run no git over the workspace. The spike kept that by using tar.
 - A tie between result and input. A digest of what was sent takes the place of a commit.
+- A changes-only transfer. A one-file send cost about 1.1 s on the second link, so this would close
+  most of the gap (**Inferred**; not built).
 
 ### 6. No desktop helper for this kind of run
 
@@ -128,11 +145,12 @@ verified" note can be closed for OpenGL on this driver. It stays open for other 
 
 ### 7. The coarse loop is usable for this kind of project
 
-One build per loop pass is good enough here. Commit, push and fetch cost about 3.4 s, warm
-(**Measured**, README "One build per loop pass"). The run and the capture limit the loop. So an
+One build per loop pass is good enough here. Commit, push and fetch cost about 3.4 s on the first
+target and 3.6 s on the second, warm (**Measured**, README "One build per loop pass" and "Second
+target"). The run and the capture limit the loop. So an
 environment's tools should offer a cheap screenshot, not only a frame sequence. This is
 **inferred** from 230 ms to encode a frame against 0.22 ms to render one (README "Way (b)"). It
-rests on one project on one machine.
+rests on one project on two machines.
 
 ### 8. The forge token and workflow files
 
@@ -147,7 +165,8 @@ records the finding and does not decide it.
 - **Build (b) first.** It installs no spike software on the target and gives job code no
   credential. But a cancel does not stop the remote process, and it needs the changes listed in
   decision 5.
-- **Build both.** Two paths to secure and keep, for a loop time that is about the same.
+- **Build both.** Two paths to secure and keep. The loop time was about the same on one machine,
+  and worse for (b) as built across a real link.
 - **Run the tool server and the jobs as one account and accept the leak.** Rejected for anything
   above development use.
 - **A helper in the interactive desktop session.** Not needed for this run (decision 6).
@@ -163,9 +182,15 @@ server's bearer token, which opens only that server, and a read-only key to one 
 (b), no credential was found on the target. In both, any process in the sandbox can use the tool
 route, and so can make the environment do whatever its tools allow.
 
-In the spike, the hop from the gateway to the tool server in the environment was plain HTTP. So
-the bearer token and the results crossed that network unencrypted (here: a virtual network inside
-one PC). A reused checkout also lets one job change a later job's build (**Inferred**, decision 3).
+On the first target, the hop from the gateway to the tool server was plain HTTP, so the bearer
+token and the results crossed that network unencrypted (a virtual network inside one PC). On the
+second, that hop went through an SSH forward. A reused checkout also lets one job change a later
+job's build (**Inferred**, decision 3).
+
+The second target was `dedicated`: shared, and not destroyed after the run. So whatever
+agent-written code leaves there stays for later jobs and other users of that account. In (a), job
+code there could read the bearer token file and the deploy key file too (**Measured**). The spike
+needed no administrator rights itself; an administrator allowed one forwarded port.
 
 agentgateway 1.8.1 notes (**Measured**, README "agentgateway carrying the MCP session"):
 
@@ -179,11 +204,15 @@ agentgateway 1.8.1 notes (**Measured**, README "agentgateway carrying the MCP se
 - one loopback entry opens the route from the sandbox;
 - a job that is started, leased, asked about and cancelled works for the server in the
   environment;
-- the coarse loop is usable for a project like this one.
+- the coarse loop is usable for a project like this one;
+- a Windows target whose SSH login shell is PowerShell cannot take the bridge's cmd.exe lines as
+  sent. A small wrapper script fixed this in the spike (**Measured**, README "Second target").
 
 Still not verified (README "Not tested / unexplained"):
 
-- a real network between cell and target;
+- why git on the second target hung over Windows' own `ssh.exe`, while MinGit's ssh worked
+  (unexplained);
+- a changes-only transfer;
 - a disposable VM as the target;
 - an MCP client inside a real harness;
 - the front process that holds the credential apart from the jobs;
