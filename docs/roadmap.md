@@ -315,9 +315,9 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - Stage 0, done: the design, ADR-0033 (accepted) and the platform-support statement in the
     README.
   - Stage 1, done: a game was built and run on a Windows machine with a GPU, in two ways. Both
-    work, one added loopback entry suffices, and the tool server in the environment is proposed
-    first. See the [spike](../spikes/remote-tools/README.md) and the
-    [ADR proposal](../spikes/remote-tools/ADR-proposal.md).
+    work, one added loopback entry suffices, and the proposal is that Workcell builds the route to
+    a tool in the environment, not the tool. See the [spike](../spikes/remote-tools/README.md) and
+    the [ADR proposal](../spikes/remote-tools/ADR-proposal.md).
   - Stage 2, CI over HTTP: an HTTP step starts a run in an existing CI system on a pushed commit,
     records the run id, polls and cancels. Starting a run has its own endpoint credential in the
     gateway, not a wider forge token. For a run that holds secrets, the CI definition is outside

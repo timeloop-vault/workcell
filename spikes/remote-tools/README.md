@@ -19,6 +19,16 @@ target, a clean Windows VM across a relayed link, both ways also worked end to e
 resends the whole workspace on each pass. See
 [Second target](#second-target-a-clean-windows-vm-across-a-network).
 
+**What is and is not Workcell here.**
+
+- Workcell: the sandboxed agent, a gateway route with an injected credential, named environments,
+  and the planned commit and push steps.
+- Not Workcell: the program on the other machine.
+- In this spike: `rt-server` stood in for the program on the other machine. `rt-bridge` is the
+  cell-side tool of the second way, also throwaway. If that way were ever adopted, it would be
+  Workcell-side software, which needs its own decision. The proposal is that Workcell builds the
+  route and supports the in-environment placement first.
+
 See also: [ADR-proposal.md](ADR-proposal.md) and the
 [illustrated explainer](../../docs/explainers/remote-tools-spike.html).
 
@@ -509,6 +519,8 @@ full push, and the raw 300-frame run on the second target.
 Not tested:
 
 - a disposable VM as the target;
+- whether an existing tool server or CI runner offers the whole job contract (fetch a commit, run
+  it as a job, ask, cancel, log and screenshot back): none was tried;
 - a front process that holds the credential apart from the jobs;
 - Windows job objects;
 - a changes-only transfer (delta sync);

@@ -1,4 +1,4 @@
-# ADR proposal: Remote tools: build the tool server in the environment first
+# ADR proposal: Remote tools: Workcell builds the route, not the tool server
 
 - Status: Proposed
 - Date: 2026-12-23
@@ -34,10 +34,34 @@ show nothing about isolation on the cell side.
 
 ## Decision
 
-### 1. Stage 3 builds placement (a) first
+### 1. Workcell does not build the tool server
 
-We will build a tool server in the environment, reached only through the gateway's MCP route. It
-works on a commit that the engine's push step put on the forge.
+Workcell does not build or ship the program that runs in an environment. That program belongs to
+whoever operates the environment: an existing tool server (an editor's own, a build tool's, a
+generic one), an existing CI runner, or something the operator writes. As ADR-0033 notes,
+existing tool servers do not take a commit to build out of the box. The spike's `rt-server` and
+`rt-bridge` are throwaway code, written to have something to measure. They are not the start of a
+product.
+
+### 2. Workcell builds the route
+
+Workcell's part has three items. The first two are roadmap stage 3 and the route decision that
+[ADR-0018](../../docs/adr/0018-model-proxy-over-one-loopback-port.md) and
+[ADR-0024](../../docs/adr/0024-a-workcell-runs-one-task.md) leave open:
+
+- the gateway route from an agent step to a named outside tool, with the credential injected by
+  the gateway;
+- the named environments, each with a trust class.
+
+The third is separate roadmap work:
+
+- the planned commit and push steps that put the work on the forge. They are not built yet. The
+  push waits for the forge routes (N5 in the roadmap). The spike did both by hand.
+
+Of the two placements, Workcell supports placement (a) first: the tool runs in the environment and
+is reached through the gateway. It works on a commit that the engine's push step put on the forge.
+Only the change travels on any link, a result is tied to a commit, and the tool can end its own
+jobs. The evidence, with the spike's server standing in for the tool:
 
 - **Measured** (README "Way (a)"): the commit built equalled the commit asked for in every job
   that built one. An older commit could be built again after a newer one. An unknown commit
@@ -51,9 +75,22 @@ works on a commit that the engine's push step put on the forge.
   for (b) as built (warm, median of 3), and 26.0 s against 102.3 s with a 1 s capture (one sample
   each). A pushed commit moves only the change. The bridge resends the whole workspace.
 
-### 2. The job contract
+The single added loopback allow-list entry (decision 4) is input to the route decision.
 
-A tool server in an environment offers the contract the spike used:
+Remote tools are for the interactive case. Some work is plain: build and run this commit, then
+give back the log and artifacts. An existing CI runner on the machine is expected to cover the
+"build and run this commit" part: fetch a commit, run and cancel. It should be tried first for
+that case (**Inferred**: not run in this spike). Roadmap stage 2 (CI over HTTP) starts a run,
+records its id, polls and cancels it. That a log and a screenshot come back through it is not
+verified.
+
+### 3. What Workcell expects of a tool in an environment
+
+These are expectations, not code that Workcell writes. Workcell documents them and, where it can,
+checks or records them. Where a tool cannot meet one, the environment's trust class and the run
+record carry that.
+
+The job contract, as the spike used it:
 
 - start, ask, cancel and result;
 - one job at a time;
@@ -66,24 +103,22 @@ run"). A step timeout was run with a dummy job only. In (a) the job ended as `ti
 child process was gone, over loopback (**Measured**, README "Jobs"). The whole-job timeout was not
 run.
 
-### 3. Requirements on such a server
+The other expectations come from what failed, and from a review of the spike.
 
-These come from what failed, and from a review of the spike.
-
-- It must end the whole process tree itself. On Windows that means a job object. `taskkill` of
-  the tree was refused when the server ran as a low-privilege account started from an SSH session
+- It ends its own process tree. On Windows that means a job object. `taskkill` of the tree was
+  refused when the server ran as a low-privilege account started from an SSH session
   (**Measured**, README "Jobs"). The job object is not built.
-- The credential check and the forge read key must be held apart from the account that runs jobs.
-  In the spike, job code could read both (**Measured**, README "Way (a)"). Requirement 1 under
+- Its credential check and any forge read key are kept apart from the account that runs jobs. In
+  the spike, job code could read both (**Measured**, README "Way (a)"). Requirement 1 under
   "ADR-0003 and the environment credential" in the design was not met. A front process or a
   second account must meet it before this is used for more than development on a `personal`
   machine.
-- It must build each job from a clean tree: a fresh clone or worktree per job, or a full clean
-  that includes hooks and config. A `disposable` environment gets this by destruction. The spike
+- Each job builds from a clean tree: a fresh clone or worktree per job, or a full clean that
+  includes hooks and config. A `disposable` environment gets this by destruction. The spike
   reused one checkout, so one job could change a later job's build while `commit_built` still
   named the clean commit (**Inferred** from the code, README "Way (a)"; not exploited).
-- On any real network, the link between the gateway and the environment needs TLS or an
-  equivalent protected channel. On the first target the spike used plain HTTP (README "Way (a)").
+- On a real network, the hop from the gateway is protected by TLS, an SSH forward or an
+  equivalent channel. On the first target the spike used plain HTTP (README "Way (a)").
 - Where an administrator will not open a port, the tool route can ride an SSH local forward that
   the administrator allows for one account and port. The second target did this, with the tool
   server on loopback only. A `job_status` round trip had a median of 56 ms (**Measured**, README
@@ -113,11 +148,12 @@ input to that decision. This ADR proposes the shape and does not amend them.
 ### 5. Placement (b) is not adopted now
 
 SSH from the cell with a direct transfer stays a candidate for one need only: work that is not
-committed. It is not a faster loop at this project size. On the first target, sending the workspace
-took 3.0 s against 3.4 s for push and fetch, and the run dominates both (**Measured**, README "One
-build per loop pass"). Across a real link the transfer as built was about twice as slow per pass:
-159.4 s against 82.0 s, with 79.3 s of it sending the workspace (**Measured**, README "Second
-target").
+committed. It is also the one variant where the tool would be Workcell-side software, which is one
+more reason it needs its own decision. It is not a faster loop at this project size. On the first
+target, sending the workspace took 3.0 s against 3.4 s for push and fetch, and the run dominates
+both (**Measured**, README "One build per loop pass"). Across a real link the transfer as built was
+about twice as slow per pass: 159.4 s against 82.0 s, with 79.3 s of it sending the workspace
+(**Measured**, README "Second target").
 
 Before it can be adopted it needs:
 
@@ -162,11 +198,14 @@ records the finding and does not decide it.
 
 ## Alternatives considered
 
-- **Build (b) first.** It installs no spike software on the target and gives job code no
+- **Workcell ships its own environment tool server.** Rejected. It is a different product, with
+  its own platforms and release cycle. The spike shows the contract is small enough to state
+  instead.
+- **Support placement (b) first.** It installs no spike software on the target and gives job code no
   credential. But a cancel does not stop the remote process, and it needs the changes listed in
   decision 5.
-- **Build both.** Two paths to secure and keep. The loop time was about the same on one machine,
-  and worse for (b) as built across a real link.
+- **Support both placements from the start.** Two paths to secure and keep. The loop time was
+  about the same on one machine, and worse for (b) as built across a real link.
 - **Run the tool server and the jobs as one account and accept the leak.** Rejected for anything
   above development use.
 - **A helper in the interactive desktop session.** Not needed for this run (decision 6).
@@ -210,6 +249,8 @@ agentgateway 1.8.1 notes (**Measured**, README "agentgateway carrying the MCP se
 
 Still not verified (README "Not tested / unexplained"):
 
+- whether an existing tool server or CI runner offers the whole job contract (fetch a commit,
+  run as a job, ask, cancel, log and screenshot back), which this spike did not check;
 - why git on the second target hung over Windows' own `ssh.exe`, while MinGit's ssh worked
   (unexplained);
 - a changes-only transfer;
