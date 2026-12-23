@@ -188,6 +188,8 @@ pub(crate) fn spawn_group(
         drain_wait: DRAIN_WAIT,
         #[cfg(test)]
         skip_direct_kill: false,
+        #[cfg(all(test, unix))]
+        limit_expiry: None,
     };
     Ok((process, pipes))
 }
@@ -304,6 +306,10 @@ pub struct HarnessProcess {
     /// production code; the field does not exist outside tests.
     #[cfg(test)]
     skip_direct_kill: bool,
+    /// Test seam: when notified, the limit of [`HarnessProcess::run_to_end`] has passed. The
+    /// field does not exist outside tests.
+    #[cfg(all(test, unix))]
+    limit_expiry: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl HarnessProcess {
@@ -385,6 +391,13 @@ impl HarnessProcess {
         self.kill_grace = grace;
     }
 
+    /// Test seam: make the limit of [`HarnessProcess::run_to_end`] pass when `expired` is
+    /// notified.
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_limit_expiry(&mut self, expired: Arc<tokio::sync::Notify>) {
+        self.limit_expiry = Some(expired);
+    }
+
     /// Test seam: skip the engine's direct `kill` of the leader (see `skip_direct_kill`).
     #[cfg(test)]
     #[cfg_attr(not(unix), allow(dead_code))] // only the Unix stuck-harness tests use it
@@ -428,6 +441,20 @@ impl HarnessProcess {
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
+    }
+
+    /// [`Self::exited_within`] the limit of [`Self::run_to_end`], which a test can make pass at a
+    /// moment it chooses.
+    #[cfg(unix)]
+    async fn exited_within_limit(&mut self, limit: Duration) -> bool {
+        #[cfg(test)]
+        if let Some(expired) = self.limit_expiry.take() {
+            return tokio::select! {
+                exited = self.exited_within(limit) => exited,
+                () = expired.notified() => false,
+            };
+        }
+        self.exited_within(limit).await
     }
 
     /// Send SIGTERM to the group and give the leader [`TERM_GRACE`] to exit, without reaping
@@ -497,7 +524,7 @@ impl HarnessProcess {
     /// the leader is reaped, so nothing it left in its group keeps running.
     #[cfg(unix)]
     pub(crate) async fn run_to_end(mut self, limit: Duration) -> Ended {
-        let timed_out = !self.exited_within(limit).await;
+        let timed_out = !self.exited_within_limit(limit).await;
         if timed_out {
             self.terminate().await;
         }

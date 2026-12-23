@@ -210,6 +210,12 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     if the machine stalls for longer while the gateway starts. Closing it needs a setting for the
     limit. The same holds for the 1 s "something already listens" check in the serve integration
     test of that case (the unit test sets it; a test that runs the real binary cannot).
+  - Command-step tests still run under fixed product limits: the 2 s kill grace and the 2 s output
+    drain wait of a command (`DRAIN_WAIT` in `crates/workcell-engine/src/command.rs`). On a stalled
+    machine an integration test of a command step can then see "could not be stopped" or truncated
+    output, and `a_process_that_left_the_group_does_not_hold_up_the_step` needs output that was
+    already written to be read before the drain wait ends. Closing it needs a setting for these
+    limits, or reading what is already buffered after the drain deadline.
   - Clean-up of failed sessions' directories
     ([ADR-0017](adr/0017-harness-environment-contract.md)). The uid split adds a case: a run
     killed by stopping `serve` leaves its directory behind, and nothing was checked on restart.

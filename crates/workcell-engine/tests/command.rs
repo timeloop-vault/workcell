@@ -378,35 +378,6 @@ async fn a_helper_left_running_is_killed_when_the_command_ends() {
 }
 
 #[tokio::test]
-async fn the_time_limit_ends_the_whole_group() {
-    let rig = Rig::new("timeout");
-    // The shell and its grandchild both ignore TERM, so only the KILL ends them.
-    let mut request =
-        rig.request("trap '' TERM; sh -c 'sleep 86400 & echo $! > pid; wait' & wait; sleep 86400");
-    request.timeout = Some(Duration::from_secs(1));
-    request.non_zero_exit = NonZeroExit::Result;
-    let started = Instant::now();
-    let err = rig.run(&request).await.unwrap_err();
-    let elapsed = started.elapsed();
-    assert_eq!(err.kind, StepErrorKind::TimedOut);
-    assert_eq!(err.message, "the command ran longer than 1s");
-    // The limit and the TERM grace of two seconds.
-    assert!(elapsed >= Duration::from_secs(3), "{elapsed:?}");
-    let pid = written_pid(&rig.workspace().join("pid")).expect("the grandchild was started");
-    gone(&pid).await;
-}
-
-#[tokio::test]
-async fn the_time_limit_sends_term_first() {
-    let rig = Rig::new("term");
-    let mut request = rig.request("trap 'echo got > term; exit 0' TERM; sleep 86400 & wait");
-    request.timeout = Some(Duration::from_secs(1));
-    let err = rig.run(&request).await.unwrap_err();
-    assert_eq!(err.kind, StepErrorKind::TimedOut);
-    assert!(rig.workspace().join("term").exists());
-}
-
-#[tokio::test]
 async fn the_default_limit_applies_to_a_step_without_one() {
     let rig = Rig::new("default-limit");
     let runner = CommandRunner::new(

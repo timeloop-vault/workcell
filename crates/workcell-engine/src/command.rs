@@ -137,6 +137,35 @@ pub struct CommandRunner {
     environment: HarnessEnvironment,
     default_timeout: Duration,
     allowed_domains: Vec<String>,
+    /// What a test changes about the command's process. The field does not exist outside tests.
+    #[cfg(all(test, unix))]
+    seam: TestSeam,
+}
+
+/// Test seam: applied to the process of each command right after it is started. `None` leaves the
+/// production behaviour.
+#[cfg(all(test, unix))]
+#[derive(Debug, Clone, Default)]
+struct TestSeam {
+    /// The time limit passes when this is notified.
+    limit_expiry: Option<Arc<tokio::sync::Notify>>,
+    term_grace: Option<Duration>,
+    kill_grace: Option<Duration>,
+}
+
+#[cfg(all(test, unix))]
+impl TestSeam {
+    fn apply(&self, process: &mut crate::acp::process::HarnessProcess) {
+        if let Some(expired) = &self.limit_expiry {
+            process.set_limit_expiry(Arc::clone(expired));
+        }
+        if let Some(grace) = self.term_grace {
+            process.set_term_grace(grace);
+        }
+        if let Some(grace) = self.kill_grace {
+            process.set_kill_grace(grace);
+        }
+    }
 }
 
 impl CommandRunner {
@@ -148,6 +177,8 @@ impl CommandRunner {
             environment,
             default_timeout,
             allowed_domains: Vec::new(),
+            #[cfg(all(test, unix))]
+            seam: TestSeam::default(),
         }
     }
 
@@ -234,6 +265,12 @@ impl CommandRunner {
 
         let (process, pipes) = spawn_group(&program, &args, &env, &start, user, Stdio::null())
             .map_err(|e| StepError::failed(format!("cannot start the command: {e}")))?;
+        #[cfg(all(test, unix))]
+        let process = {
+            let mut process = process;
+            self.seam.apply(&mut process);
+            process
+        };
         let stdout = pipes.stdout.map(|p| Capture::start(p, Tail::default()));
         let stderr = pipes
             .stderr
@@ -730,6 +767,182 @@ mod tests {
         }
         for name in ["", "1A", "A=B", "HOME=/x", "-i", "A B", "A\0"] {
             assert!(!is_variable_name(name), "{name}");
+        }
+    }
+
+    /// The time limit with a real process. The tests make the limit pass themselves, once the
+    /// script has said it is ready.
+    #[cfg(unix)]
+    mod time_limit {
+        use std::path::Path;
+
+        use tokio::sync::Notify;
+
+        use super::*;
+        use crate::executor::StepErrorKind;
+
+        /// A time, as a limit or a grace, that no test run reaches.
+        const NEVER: Duration = Duration::from_hours(24);
+
+        /// One test's directories, removed on drop.
+        struct Rig {
+            dir: PathBuf,
+        }
+
+        impl Rig {
+            fn new(test: &str) -> Self {
+                let dir = std::env::temp_dir().join(format!(
+                    "workcell-command-limit-{test}-{}",
+                    std::process::id()
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(dir.join("work")).unwrap();
+                Self { dir }
+            }
+
+            fn workspace(&self) -> PathBuf {
+                self.dir.join("work")
+            }
+
+            fn runner(&self, seam: TestSeam) -> CommandRunner {
+                let mut runner = CommandRunner::new(
+                    HarnessEnvironment {
+                        sessions_root: self.dir.join("sessions"),
+                        sandbox: SandboxConfig::None {},
+                        harness_user: None,
+                    },
+                    NEVER,
+                );
+                runner.seam = seam;
+                runner
+            }
+
+            fn request(&self, command: &str) -> CommandRequest {
+                CommandRequest {
+                    run_id: "r1".to_owned(),
+                    workspace: self.workspace(),
+                    command: command.to_owned(),
+                    arguments: Vec::new(),
+                    environment: BTreeMap::new(),
+                    timeout: Some(NEVER),
+                    non_zero_exit: NonZeroExit::Result,
+                }
+            }
+        }
+
+        impl Drop for Rig {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        /// Kills the helper `sleep` of a script if the test fails before it saw it gone.
+        struct Helper(Option<String>);
+
+        impl Drop for Helper {
+            fn drop(&mut self) {
+                if let Some(pid) = &self.0 {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-KILL", pid])
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                }
+            }
+        }
+
+        /// Wait for a script to write a whole line with a pid to `file`.
+        async fn read_pid(file: &Path) -> String {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(file)
+                    && text.ends_with('\n')
+                {
+                    return text.trim().to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        /// Wait for the process to end. A zombie counts as gone.
+        async fn gone(pid: &str) {
+            loop {
+                let signalled = std::process::Command::new("kill")
+                    .args(["-0", pid])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success());
+                let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|stat| stat.contains(") Z"));
+                if !signalled || zombie {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn the_time_limit_ends_the_whole_group() {
+            let rig = Rig::new("group");
+            let expired = Arc::new(Notify::new());
+            let runner = rig.runner(TestSeam {
+                limit_expiry: Some(Arc::clone(&expired)),
+                term_grace: None,
+                kill_grace: Some(NEVER),
+            });
+            // The shell and its grandchild both ignore TERM, so only the KILL ends them. A
+            // grandchild that ends without writing `pid` ends the step, which fails the test.
+            let request = rig.request(
+                "trap '' TERM; sh -c 'sleep 86400 & echo $! > pid; wait' & wait; [ -s pid ] || exit 1; sleep 86400",
+            );
+            let pid_file = rig.workspace().join("pid");
+            let run = runner.run(&request);
+            tokio::pin!(run);
+            let pid = tokio::select! {
+                result = &mut run => panic!("the command ended before the limit: {result:?}"),
+                pid = read_pid(&pid_file) => pid,
+            };
+            let mut helper = Helper(Some(pid.clone()));
+            let started = tokio::time::Instant::now();
+            expired.notify_one();
+            let err = run.await.unwrap_err();
+            // Both ignore TERM, so the KILL came only after the grace.
+            let elapsed = started.elapsed();
+            assert!(elapsed >= crate::acp::process::TERM_GRACE, "{elapsed:?}");
+            assert_eq!(err.kind, StepErrorKind::TimedOut);
+            assert_eq!(
+                err.message,
+                format!("the command ran longer than {NEVER:?}")
+            );
+            gone(&pid).await;
+            helper.0 = None;
+        }
+
+        #[tokio::test]
+        async fn the_time_limit_sends_term_first() {
+            let rig = Rig::new("term");
+            let expired = Arc::new(Notify::new());
+            // No KILL follows a TERM that did nothing: the step ends only if the trap runs.
+            let runner = rig.runner(TestSeam {
+                limit_expiry: Some(Arc::clone(&expired)),
+                term_grace: Some(NEVER),
+                kill_grace: Some(NEVER),
+            });
+            let request = rig.request(
+                "trap 'echo got > term; exit 0' TERM; sleep 86400 & echo $! > ready; wait",
+            );
+            let ready = rig.workspace().join("ready");
+            let run = runner.run(&request);
+            tokio::pin!(run);
+            let pid = tokio::select! {
+                result = &mut run => panic!("the command ended before the limit: {result:?}"),
+                pid = read_pid(&ready) => pid,
+            };
+            let mut helper = Helper(Some(pid.clone()));
+            expired.notify_one();
+            let err = run.await.unwrap_err();
+            assert_eq!(err.kind, StepErrorKind::TimedOut);
+            assert!(rig.workspace().join("term").exists());
+            gone(&pid).await;
+            helper.0 = None;
         }
     }
 }
