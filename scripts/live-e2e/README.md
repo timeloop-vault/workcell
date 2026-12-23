@@ -9,8 +9,13 @@ instead. Check 8, the command step, needs no model and no token.
 It exists to answer what the stub-level tests could not: does the secret stay out of the sandbox,
 and does the whole path work with a real upstream. It is a test bed, not a product component.
 
-The judging is in Rust, in `crates/workcell-live-checks`. The shell scripts are thin glue: they
-build the image, start and remove the unit, and pipe secrets to the program.
+The judging is in Rust, in `crates/workcell-live-checks`. The shell drivers judge no check result.
+They build the image, start and remove the unit, and pipe secrets to the program. They also hold
+host-side safety logic: what may be deleted, whether `up` completed, the shared AppArmor profile,
+an interrupted import. That breaks the shell rule of [AGENTS.md](../../AGENTS.md) and moves to a
+Rust host program next (see the [roadmap](../../docs/roadmap.md)). Until then
+[test-drivers.sh](test-drivers.sh) tests it with stand-ins for docker, k3s and the program
+(`just driver-test`).
 
 [CHECKS.md](CHECKS.md) maps every assertion of the earlier shell and JavaScript checks to its
 place in the Rust port, and lists where the port is looser. The dated result sections at the end
@@ -103,6 +108,7 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 | --- | --- |
 | `run.sh` | Pod mode driver: `up`, `check`, `down`, `purge`, `all` |
 | `container.sh` | Container mode driver: `up`, `probe`, `check`, `down`, `purge`, `all` |
+| `test-drivers.sh` | Stub tests of the drivers (Linux; no root, docker or k3s) |
 | `lib.sh` | What both drivers share; sourced, never run |
 | `Dockerfile` | The one image of both modes |
 | `pod.yaml` | The ADR-0012 pod `wce2e` as amended by ADR-0022; image, stage dir and AppArmor name are set when applied |
@@ -600,7 +606,6 @@ Known weak spots of the checks:
 - Check 8 item F shows uid separation: the harness uid cannot read the 0600 files anyway. The srt
   deny-list of command steps is covered by a test in `crates/workcell/tests/serve.rs`.
 - A real uid switch is not covered by unit tests. The live run covers it.
-- `shellcheck` has not been run on the scripts.
 
 ## Pod egress after a VM start
 
@@ -1329,7 +1334,6 @@ The same two beds, with check 8 (command steps) in the run.
 - arm64 and SELinux hosts.
 - A reproduction of CVE-2026-87766.
 - A deliberate break of check 7 item G.
-- `shellcheck` on the changed scripts.
 
 ## Result of the Rust checks in container mode on 2026-12-23
 

@@ -285,7 +285,7 @@ cmd_down() {
   guard_paths
   PATH="$PATH:/usr/sbin:/sbin"
   # A step that fails prints a warning and the rest still runs; the exit code is 1 at the end.
-  local rc=0 left= owner
+  local rc=0 left='' owner
   UNSURE=
   stage "down: stop processes and remove the container"
   if ! owner=$(ctr_owner); then

@@ -1,7 +1,8 @@
 # Live checks: assertion map
 
-This file is for reviewers. The live checks were ported from shell and JavaScript to Rust (and
-thin shell glue). The tables say, for every assertion of the old scripts, where it is now and
+This file is for reviewers. The live checks were ported from shell and JavaScript to Rust (with
+shell drivers that judge no check result, but hold host-side safety logic until it moves to Rust
+next). The tables say, for every assertion of the old scripts, where it is now and
 whether it got weaker. How the bed works is in [README.md](README.md).
 
 This map is proven live in container mode only. It is open for pod mode, claude and opencode. The
@@ -14,7 +15,8 @@ deliberate breaks made live are in the
   **changed**: different in a way the row explains. **dropped**: no counterpart.
   **new**: an assertion the old scripts did not make.
 - Function and test names are in `crates/workcell-live-checks/src`, or are shell functions in this
-  directory. Shell functions have no unit tests.
+  directory. Shell functions have no unit tests; [test-drivers.sh](test-drivers.sh) tests the
+  drivers with stand-ins.
 - In the check 2 tables, a letter says which test module holds a test: J `c2/judge/tests.rs`,
   S `c2/search.rs`, P `c2/probe.rs`, SB `sandbox.rs`.
 - "core" means the shared code of the crate (`run.rs`, `api.rs`, `summary.rs`, `items.rs` and so

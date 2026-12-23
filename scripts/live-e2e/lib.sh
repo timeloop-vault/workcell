@@ -1,6 +1,9 @@
 #!/bin/bash
 # What both modes of the live end-to-end bed share. Sourced by container.sh and run.sh, never run.
-# Glue only: every judgement about the unit is made by `workcell-live-checks` in the image.
+# No judgement about the unit is made here: `workcell-live-checks` in the image makes them all.
+# But this file and its callers do hold host-side safety logic (what may be deleted, the completed
+# `up`, the shared AppArmor profile, an interrupted import). That breaks the shell rule of
+# AGENTS.md and moves to a Rust host program next. Until then test-drivers.sh tests it.
 #
 # The sourcing script sets `set -euo pipefail` and `set +x`, then:
 #   SELF HERE REPO BED (container|pod) LABEL_VAL UNIT MODE WORK WORK_MARK STAGE STAGE_MARK IMAGE
@@ -10,8 +13,10 @@
 # and defines `px <command...>`, which runs a command in the unit and passes stdin through.
 
 LABEL_KEY=workcell-e2e.managed-by
+# shellcheck disable=SC2034 # read by cmd_up in container.sh and run.sh
 PLACEHOLDER=workcell-placeholder-not-a-secret
 AA_FILE=$REPO/spikes/sandbox-in-pod/apparmor/workcell-srt
+# shellcheck disable=SC2034 # read by run.sh, which installs the seccomp profile
 SECCOMP_FILE=$REPO/spikes/sandbox-in-pod/seccomp/spike-bwrap.json
 # Who uses which AppArmor profile, for both modes of this host. /run is emptied at boot, as are the
 # loaded profiles.
@@ -40,6 +45,7 @@ guard_common() {
   # The work dir is removed by `purge`: its name must say what it is.
   case "${WORK##*/}" in workcell-e2e*) ;; *) die "the work dir's name must start with workcell-e2e, got ${WORK##*/}" ;; esac
   local v
+  # shellcheck disable=SC2153 # IMAGE is set by the sourcing script, it is not a typo of image
   for v in "$IMAGE" "$RUST_IMAGE" "$NODE_IMAGE"; do
     case "$v" in *[!A-Za-z0-9._/:@-]*|"") die "odd characters in image name $v" ;; esac
   done
@@ -105,6 +111,7 @@ token_bytes() { tr -d '\r\n' < "$TOKEN_FILE"; }
 # The `name=value` lines of the program's stdin. `upstream` leaves the key out, `start` adds it,
 # `run` also adds the control URL. In claude mode with nothing to say, stdin is empty.
 secrets_stream() { # upstream|start|run
+  # shellcheck disable=SC2153 # MODE is set by the sourcing script, it is not a typo of mode
   if [ "$MODE" = opencode ]; then
     printf 'upstream=%s\n' "$UPSTREAM" || return 1
     if [ "$1" != upstream ]; then
@@ -224,8 +231,8 @@ setup_clear() {
 
 # BUILT_ID is set by `build`.
 setup_mark() {
-  printf '%s\n' "$MODE" "$IMAGE" "$BUILT_ID" > "$WORK/completed.new" \
-    && mv "$WORK/completed.new" "$WORK/completed" || die "could not write $WORK/completed"
+  { printf '%s\n' "$MODE" "$IMAGE" "$BUILT_ID" > "$WORK/completed.new" \
+    && mv "$WORK/completed.new" "$WORK/completed"; } || die "could not write $WORK/completed"
 }
 
 setup_require() {
@@ -314,6 +321,7 @@ build() {
 # Removes the image (if this script built it) and the builder (if the bed made it), and with the
 # builder its base images and build cache. Sets PURGE_RC=1 if a removal failed, BUILDER_KEPT=1 if
 # the record of the builder must be kept.
+# shellcheck disable=SC2034 # PURGE_RC and BUILDER_KEPT are read by cmd_purge in the sourcing script
 purge_docker() {
   PURGE_RC=0 BUILDER_KEPT=
   if docker image inspect "$IMAGE" >/dev/null 2>&1; then
@@ -378,6 +386,7 @@ generate() {
   fi
   chmod -R a+rX "$WORK/config"
   # generate writes into the container; its files come back as a tar stream on stdout.
+  # shellcheck disable=SC2016 # "$1" is for the bash in the container, this shell must not expand it
   in_image --tmpfs /tmp:rw,nosuid,nodev,uid=1000,gid=1000 -v "$WORK/config:/cfg:ro" \
     --entrypoint bash "$IMAGE" -c \
     'set -e; /opt/workcell/bin/workcell generate --harness "$1" /cfg /tmp/gen >&2; tar -cf - -C /tmp/gen .' \
@@ -428,7 +437,7 @@ stage_files() {
     in_image --entrypoint cat "$IMAGE" "$IMAGE_BIN/$f" < /dev/null > "$STAGE/bin/$f" \
       || die "could not copy $f out of the image"
   done
-  cp -r "$WORK/gen" "$STAGE/gen"
+  cp -R "$WORK/gen" "$STAGE/gen"
   copy_repo_files
   chmod 755 "$STAGE"/bin/*
   # ADR-0022: agentgateway's generated config is for the gateway uid (1001) alone: directories
@@ -439,8 +448,8 @@ stage_files() {
   [ -d "$ag" ] || die "workcell generate made no gen/agentgateway"
   chmod 0700 "$STAGE" "$ag" || die "could not close $ag"
   find "$STAGE" -path "$ag" -prune -o -exec chmod a+rX {} + || die "could not open the stage dir"
-  chown -R 1001:1001 "$ag" \
-    && find "$ag" -type d -exec chmod 0700 {} + && find "$ag" -type f -exec chmod 0600 {} + \
+  { chown -R 1001:1001 "$ag" \
+    && find "$ag" -type d -exec chmod 0700 {} + && find "$ag" -type f -exec chmod 0600 {} +; } \
     || die "could not restrict $ag to uid 1001"
   (cd "$STAGE" && find . -maxdepth 2 | sort | sed -n '1,30p')
 }

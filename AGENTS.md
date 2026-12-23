@@ -24,7 +24,7 @@ are not built yet. A canvas prototype of the visual workflow editor sits beside 
 AGENTS.md                 canonical agent/contributor guidelines
 CLAUDE.md                 short; points to AGENTS.md
 README.md  CONTRIBUTING.md  SECURITY.md
-.github/workflows/ci.yml  CI: `just check`, `just wasm`, the editor crate and gitleaks, on Linux
+.github/workflows/ci.yml  CI: `just check`, `just wasm`, editor, shellcheck, gitleaks; on Linux
 .githooks/                pre-commit and pre-push hooks, enabled by `just hooks`
 Cargo.toml                workspace root (edition 2024, resolver 3)
 rustfmt.toml  justfile  .gitignore  .gitleaks.toml
@@ -47,8 +47,10 @@ docs/adr/README.md        index + how to add an ADR
 docs/adr/template.md
 docs/adr/NNNN-title.md
 spikes/<name>/            throwaway; each ends with a proposed ADR (eight done, see Spikes)
-scripts/live-e2e/         live end-to-end bed: thin glue for a k3s pod (run.sh) or a plain
-                          Docker container (container.sh), one image, README, CHECKS.md
+scripts/live-e2e/         live end-to-end bed: shell drivers for a k3s pod (run.sh) or a plain
+                          Docker container (container.sh), their stub tests, one image, README,
+                          CHECKS.md. The drivers judge no check result, but hold host-side safety
+                          logic (moves to Rust next)
 ```
 
 ## Build, test, lint
@@ -75,6 +77,14 @@ rounds; `just stress 16 5` for less). It loads the machine fully while it runs. 
 `cargo run -p workcell-stress -- --filter <part of the name>`; a name is
 `<package>.<kind>.<target>`, such as `workcell.test.serve`. Logs go under `target/stress/`.
 
+`just shellcheck` runs [shellcheck](https://github.com/koalaman/shellcheck) on the tracked shell
+scripts in `scripts/` and `.githooks/`. Spikes are left out. It is not part of `just check`, and
+shellcheck must be installed separately. Run it when you change one of those scripts. A
+`# shellcheck disable=` needs its reason on the same line.
+
+`just driver-test` runs the stub tests of the live bed's shell drivers. It needs Linux, but no
+root, docker or k3s. It is not part of `just check`. Run it when you change one of the drivers.
+
 `just leaks` runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git history. It is
 not part of `just check`, and gitleaks must be installed separately. Run `just leaks` before you
 land on `main` or push anything. Run `just hooks` once per clone to enable the git hooks.
@@ -98,6 +108,8 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 - Rust for everything: the product, tests, tools, stub and fake servers, and spike code.
 - Shell only as thin glue that calls CLIs (such as kubectl, docker or git), with no logic of its
   own. `justfile` recipes count as glue.
+- Temporary exception: the live bed's drivers in `scripts/live-e2e/` (and their stub tests) hold
+  host-side safety logic in shell until it moves to a Rust host program, the next change.
 - Any other language only when a library the work needs exists only in that language. State the
   reason in the README or the commit message.
 - Existing code in other languages in completed spikes stays as history. The rule applies to new
@@ -171,12 +183,15 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 ## CI
 
 GitHub Actions runs on every push to `main` and every pull request: build, test, fmt check,
-clippy, a wasm32 build of `workcell-workflow`, and gitleaks over the full history, on Linux. The
-workflow is `.github/workflows/ci.yml`. Actions are pinned by commit SHA and the workflow has
-read-only permissions. Keep it that way. Pin a new action by its full SHA, with the tag in a
-comment. A separate job, `editor`, builds, tests, format-checks and lints `workcell-editor`.
-Build, test and clippy use `--locked`; `cargo fmt` has no such flag. It opens no window.
-The `check` and `editor` jobs have a 60 minute job timeout. It is the only thing that stops a hung
+clippy, a wasm32 build of `workcell-workflow`, shellcheck and gitleaks over the full history, on
+Linux. The workflow is `.github/workflows/ci.yml`. Actions are pinned by commit SHA and the
+workflow has read-only permissions. Keep it that way. Pin a new action by its full SHA, with the
+tag in a comment. A separate job, `editor`, builds, tests, format-checks and lints
+`workcell-editor`. Build, test and clippy use `--locked`; `cargo fmt` has no such flag. It opens no
+window. The job `shellcheck` runs the command of `just shellcheck` with the shellcheck that comes
+with the `ubuntu-latest` runner image, prints its version and fails if it is missing. The same job
+then runs the command of `just driver-test`. The `check`,
+`editor` and `shellcheck` jobs have a 60 minute job timeout. It is the only thing that stops a hung
 test, since tests carry no time limits.
 
 ## Decisions and ADRs

@@ -231,7 +231,7 @@ ref_digest() { # ref
 # imported gives the name. What an interrupted import left under it is ours only with that digest.
 adopt_import() {
   [ -f "$WORK/importing" ] || return 0
-  local ref= want= digest
+  local ref='' want='' digest
   read -r ref want < "$WORK/importing" || true
   digest=$(ref_digest "$ref") || return 1
   if [ -n "$digest" ]; then
@@ -281,6 +281,7 @@ purge_imported() {
   adopt_import || return 1
   [ -f "$WORK/imported" ] || { echo "no image imported by this script"; return 0; }
   local ref digest now list others rc=0
+  # shellcheck disable=SC2094 # the loop and the grep in it both only read $WORK/imported
   while read -r ref digest <&3; do
     now=$(ref_digest "$ref") || return 1
     if [ "$now" = "$digest" ]; then
@@ -292,7 +293,7 @@ purge_imported() {
     list=$(ctr_images ls) || return 1
     others=$(printf '%s\n' "$list" | awk -v d="$digest" '$3 == d {print $1}')
     [ -n "$others" ] || continue
-    if printf '%s\n' "$others" | grep -qv '^sha256:'; then
+    if grep -qv '^sha256:' <<< "$others"; then
       echo "another name in k3s holds the content of $ref; left in place"
     else
       for now in $others; do ctr_images rm --sync "$now" || rc=1; done
@@ -425,7 +426,7 @@ cmd_down() {
   guard_paths
   PATH="$PATH:/usr/sbin:/sbin"
   # A step that fails prints a warning and the rest still runs; the exit code is 1 at the end.
-  local rc=0 left= owner
+  local rc=0 left='' owner
   UNSURE=
   stage "down: stop processes, delete the pod and the Secret"
   command -v k3s >/dev/null || die "k3s not on PATH"

@@ -92,7 +92,8 @@ the design is in [`architecture.md`](architecture.md).
   and checks 1 to 7 in opencode mode. Check 8 was not run in pod mode: one of its outside controls
   could not reach its host from that network.
 - The live bed's check logic moved from shell and JavaScript to Rust
-  (`crates/workcell-live-checks`). The scripts are thin glue, pod mode runs on a Docker host with
+  (`crates/workcell-live-checks`). The scripts judge no check result, but still hold host-side
+  safety logic, which breaks the shell rule (see "Next"). Pod mode runs on a Docker host with
   k3s, and the control host of check 8 is configurable. The weak spots listed for the old checks
   are closed. [CHECKS.md](../scripts/live-e2e/CHECKS.md) maps every old assertion and lists where
   the port is looser. Covered by unit tests and run live in container mode on 2026-12-23; pod mode
@@ -131,7 +132,12 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
 
 ## Next
 
-- First task after the move to the build VM: run the ported live checks in pod mode, in claude
+- First: port the logic of the live bed's drivers (`lib.sh`, `run.sh`, `container.sh`) to a Rust
+  host program: ownership checks before a delete, the completed-`up` marker, the shared AppArmor
+  profile, recovery of an interrupted import. It is shell today, against the shell rule of
+  [AGENTS.md](../AGENTS.md). The shell then only builds the image, copies the program out and
+  starts it. The stub tests in `scripts/live-e2e/test-drivers.sh` become unit tests.
+- Then, on the build VM: run the ported live checks in pod mode, in claude
   mode and in opencode mode, with check 5 (opencode mode) and check 8. Until then the proof that
   no check got weaker is open in pod mode, and no drivers of this version have run on k3s. Record
   the results in the [live-e2e README](../scripts/live-e2e/README.md).
@@ -189,7 +195,6 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - Measure the remaining `options in` mount rules of the profile for the same over-match that the
     bind rules had. First the three propagation rules without `fstype` (onto `/` and `/oldroot/`),
     which may allow new mounts; tighten them if so. Then the rules with an `fstype`.
-  - Run shellcheck on the bed scripts, in CI or locally. It was not run on the ADR-0035 change.
   - Run check 8 in pod mode with bubblewrap 0.12.0. Where `example.com` does not answer, set
     `WORKCELL_E2E_CONTROL_URL`.
 - Open items from the engine slices:
@@ -204,6 +209,10 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - The `session` step field: what it means
     ([ADR-0015](adr/0015-acp-step-executor.md)).
   - A time limit for ACP `initialize` ([ADR-0017](adr/0017-harness-environment-contract.md)).
+  - Removing a run's session directory (`remove_run_as` in
+    `crates/workcell-engine/src/acp/session.rs`) stops at the first entry it cannot delete and can
+    leave removable siblings behind. The live checks had the same defect. Not seen live in the
+    engine.
   - On Windows, a harness child that is killed after its exit grace is not waited for (the Windows
     stop path in `crates/workcell-engine/src/acp/process.rs`). A real harness whose working
     directory is inside the session directory could then block the clean-up of that directory.

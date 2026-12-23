@@ -75,6 +75,27 @@ jobs:
       - name: Clippy
         run: cargo clippy --manifest-path crates/workcell-editor/Cargo.toml --locked --all-targets -- -D warnings
 
+  # Mirrors `just shellcheck` and `just driver-test`. shellcheck comes with the runner image; nothing
+  # is installed.
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check shell scripts
+        run: |
+          set -eu
+          if ! command -v shellcheck >/dev/null; then
+            echo "::error::shellcheck is not on this runner image"
+            exit 1
+          fi
+          shellcheck --version
+          shellcheck -x -P SCRIPTDIR $(git ls-files 'scripts/*.sh' '.githooks')
+      - name: Test the live bed's drivers
+        run: bash scripts/live-e2e/test-drivers.sh
+
   # The gitleaks binary is installed directly, not through gitleaks-action: v2 of the action
   # needs a license key for organization accounts, and timeloop-vault is an organization.
   leaks:

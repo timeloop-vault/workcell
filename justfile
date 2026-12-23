@@ -23,6 +23,14 @@ clippy:
 leaks:
     gitleaks git --log-opts=--all --config .gitleaks.toml --redact --no-banner .
 
+# Check the tracked shell scripts, spikes left out (needs shellcheck installed; not part of check).
+shellcheck:
+    shellcheck -x -P SCRIPTDIR $(git ls-files 'scripts/*.sh' '.githooks')
+
+# Stub tests of the live bed's shell drivers (needs Linux; not part of check).
+driver-test:
+    bash scripts/live-e2e/test-drivers.sh
+
 # Needs `rustup target add wasm32-unknown-unknown` once.
 # Build the workflow crate for wasm32 (not part of check).
 wasm:
