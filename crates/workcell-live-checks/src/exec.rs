@@ -38,14 +38,16 @@ impl Processes {
         })
     }
 
-    fn start(
+    /// Runs this program with `args` as `identity` in its own process group under the hang
+    /// guard, and hands over its output lines.
+    pub(crate) fn guarded(
         &self,
         identity: Identity,
         args: &[String],
         stdin: &str,
         line: &mut dyn FnMut(&[u8]),
     ) -> io::Result<ChildExit> {
-        let mut command_line: Vec<OsString> = vec![self.exe.clone().into(), "check".into()];
+        let mut command_line: Vec<OsString> = vec![self.exe.clone().into()];
         command_line.extend(args.iter().map(OsString::from));
         let full = identity.argv(command_line);
         let mut command = Command::new(&full[0]);
@@ -381,10 +383,13 @@ impl Children for Processes {
         stdin: &str,
         line: &mut dyn FnMut(&[u8]),
     ) -> ChildExit {
-        self.start(identity, args, stdin, line).unwrap_or_else(|e| {
-            line(format!("the check process could not be run: {e}").as_bytes());
-            ChildExit::Signal
-        })
+        let mut check = vec!["check".to_owned()];
+        check.extend_from_slice(args);
+        self.guarded(identity, &check, stdin, line)
+            .unwrap_or_else(|e| {
+                line(format!("the check process could not be run: {e}").as_bytes());
+                ChildExit::Signal
+            })
     }
 }
 

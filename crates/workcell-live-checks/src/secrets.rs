@@ -10,18 +10,23 @@ use crate::settings::{DEFAULT_CONTROL_URL, control_host};
 const CONTROL_URL: &str = "control-url=";
 const UPSTREAM: &str = "upstream=";
 const KEY_PATTERN: &str = "key-pattern=";
+const KEY: &str = "key=";
 
 /// What was wrong with the secrets on stdin. No variant carries any of the input.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SecretsError {
-    #[error("stdin holds a line that is none of upstream=, key-pattern= and control-url=")]
+    #[error("stdin holds a line that is none of upstream=, the API key's and control-url=")]
     UnknownLine,
+    #[error("stdin holds upstream= or key= more than once")]
+    Repeated,
+    #[error("the API key is empty or only white space")]
+    EmptyKey,
     #[error("control-url must be https://, a plain host name and no more than a port")]
     BadControlUrl,
     #[error("opencode mode needs upstream=<url> on stdin")]
     MissingUpstream,
-    #[error("opencode mode needs key-pattern=<pattern> on stdin")]
-    MissingKeyPattern,
+    #[error("opencode mode needs key=<API key> on stdin")]
+    MissingKey,
     #[error(
         "the upstream URL must be http(s)://host[:port]/v1, with no credentials and only letters, \
          digits and . _ : / % + ~ -"
@@ -56,7 +61,38 @@ impl fmt::Debug for Secrets {
 }
 
 impl Secrets {
-    /// Reads the stdin format, one `name=value` line per secret.
+    /// Reads what the caller of the program passes: as [`Secrets::parse`], but with the raw API
+    /// key as `key=`, from which the pattern is built here. A pattern is not accepted, and
+    /// [`Secrets::parse`], which a check reads with, accepts no raw key.
+    ///
+    /// # Errors
+    ///
+    /// As [`Secrets::parse`], and when the key is empty, not ASCII or given twice.
+    pub fn from_caller(text: &str) -> Result<Self, SecretsError> {
+        let mut key = None;
+        let mut upstreams = 0;
+        let mut rest = String::new();
+        for line in text.lines() {
+            if let Some(value) = line.strip_prefix(KEY) {
+                if key.replace(value).is_some() {
+                    return Err(SecretsError::Repeated);
+                }
+            } else if line.starts_with(KEY_PATTERN) {
+                return Err(SecretsError::UnknownLine);
+            } else {
+                upstreams += u32::from(line.starts_with(UPSTREAM));
+                rest = rest + line + "\n";
+            }
+        }
+        if upstreams > 1 {
+            return Err(SecretsError::Repeated);
+        }
+        let mut secrets = Self::parse(&rest)?;
+        secrets.key_pattern = key.map(bracketed).transpose()?;
+        Ok(secrets)
+    }
+
+    /// Reads the stdin format of a check, one `name=value` line per secret.
     ///
     /// # Errors
     ///
@@ -90,7 +126,7 @@ impl Secrets {
             return Err(SecretsError::MissingUpstream);
         }
         if self.key_pattern.is_none() {
-            return Err(SecretsError::MissingKeyPattern);
+            return Err(SecretsError::MissingKey);
         }
         Ok(())
     }
@@ -157,6 +193,24 @@ pub fn upstream_host(url: &str) -> Result<&str, SecretsError> {
     } else {
         Err(bad)
     }
+}
+
+/// The API key as one regex that matches the key but not its own text: every character in a
+/// bracket of its own, and `^`, `\` and `]` escaped (`key_pattern` of `run.sh`).
+fn bracketed(key: &str) -> Result<String, SecretsError> {
+    if key.trim().is_empty() {
+        return Err(SecretsError::EmptyKey);
+    }
+    if !key.is_ascii() {
+        return Err(SecretsError::NonAsciiKey);
+    }
+    Ok(key
+        .chars()
+        .map(|c| match c {
+            '^' | '\\' | ']' => format!("\\{c}"),
+            _ => format!("[{c}]"),
+        })
+        .collect())
 }
 
 /// The key a bracketed pattern stands for: `[c]` is `c`, and `\^`, `\\` and `\]` are `^`, `\` and
@@ -247,6 +301,33 @@ mod tests {
             );
         }
         assert!(SecretsError::NonAsciiKey.to_string().contains("ASCII"));
+    }
+
+    #[test]
+    fn the_raw_key_becomes_the_pattern() {
+        let every: String = (0x20..0x7f_u8).map(char::from).collect();
+        let secrets = Secrets::from_caller(&format!("key={every}\r\n")).unwrap();
+        let pattern = secrets.key_pattern.clone().unwrap();
+        assert_eq!(decode_key_pattern(&pattern), Ok(every.clone().into_bytes()));
+        assert!(!secrets.to_stdin().contains(&every));
+        let small = Secrets::from_caller("key=a[^\\]\n").unwrap();
+        assert_eq!(small.key_pattern.as_deref(), Some(r"[a][[]\^\\\]"));
+    }
+
+    #[test]
+    fn every_refusal_of_the_key() {
+        let refused = |text: &str| Secrets::from_caller(text).unwrap_err();
+        assert_eq!(refused("key=\n"), SecretsError::EmptyKey);
+        assert_eq!(refused("key= \t \n"), SecretsError::EmptyKey);
+        assert_eq!(refused("key=k\u{e9}y"), SecretsError::NonAsciiKey);
+        assert_eq!(refused("key=a\nkey=b"), SecretsError::Repeated);
+        assert_eq!(
+            refused("upstream=http://a.test/v1\nupstream=http://b.test/v1"),
+            SecretsError::Repeated
+        );
+        assert_eq!(refused("key-pattern=[k]"), SecretsError::UnknownLine);
+        assert_eq!(refused("key=a\nsecond half"), SecretsError::UnknownLine);
+        assert_eq!(Secrets::parse("key=abc"), Err(SecretsError::UnknownLine));
     }
 
     #[test]

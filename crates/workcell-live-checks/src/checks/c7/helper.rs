@@ -15,7 +15,7 @@ use crate::identity::Identity;
 pub(crate) const NAME: &str = "c7-helper";
 
 /// Prints the API token file. The only reader of the output is the parent's pipe.
-pub(super) const TOKEN: &str = "token";
+pub(crate) const TOKEN: &str = "token";
 /// Lists a tree, one line per entry: see [`list`].
 pub(super) const LIST: &str = "list";
 /// Copies a file and makes the copy readable.
@@ -29,7 +29,7 @@ pub(super) const FDS: &str = "fds";
 pub(super) const ENDED: &str = "ended";
 
 /// Runs `op` of this program as `identity` and returns what it printed.
-pub(super) fn call(identity: Identity, op: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) fn call(identity: Identity, op: &str, args: &[&str]) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let mut command_line: Vec<OsString> = vec![exe.into(), NAME.into(), op.into()];
     command_line.extend(args.iter().map(OsString::from));

@@ -2,7 +2,7 @@
 //!
 //! What is judged comes from the processes seen just before the stop, each by pid and start time:
 //! the processes of the run, and every process of the harness uid that was not there before the
-//! run. The bed's own `stop.sh` and `start.sh` stop serve and start it again, and both must
+//! run. This program's own stop and start end serve and start it again, and both must
 //! succeed. The run's session directory is not judged by whether it is left: the product keeps the
 //! directory of an unfinished run for a retry. What is left must be removable by the two uids the
 //! engine cleans up with.
@@ -11,8 +11,9 @@
 //! never ends is for the hang guard, after the evidence line that names it.
 
 use std::collections::BTreeSet;
+use std::io::{BufRead as _, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::fixed::{self, DATABASE, RUNS, STATE};
@@ -26,14 +27,11 @@ use crate::identity::Identity;
 use crate::items::{ItemState, Items};
 use crate::procs::{ProcError, ProcessId, Procs};
 use crate::settings::Mode;
+use crate::setup::{start, stop};
 use crate::wait::wait_until;
 
-const STOP_SCRIPT: &str = "/stage/in-pod/stop.sh";
-const START_SCRIPT: &str = "/stage/in-pod/start.sh";
 const WORK: &str = "/work";
 const SERVE_UID: u32 = 1002;
-/// How much of what a script printed is shown.
-const SCRIPT_CHARS: usize = 300;
 
 type Judged = (ItemState, String);
 
@@ -179,44 +177,46 @@ fn wrong_ids(members: &[Member]) -> Option<Judged> {
     })
 }
 
-/// How one of the bed's scripts ended.
-struct Script {
+/// How stopping or starting serve ended.
+struct Ended {
     ok: bool,
-    /// Its status and what it printed, on one line.
-    said: String,
+    status: String,
 }
 
-fn script(path: &str, argument: &str, mode: Mode) -> Script {
-    let out = Command::new("bash")
-        .args([path, argument])
-        .env("WCE2E_MODE", mode.word())
-        .current_dir(WORK)
-        .stdin(Stdio::null())
-        .output();
-    match out {
-        Ok(out) => {
-            let short = |bytes: &[u8]| {
-                let text = String::from_utf8_lossy(bytes).trim().replace('\n', " | ");
-                text.chars().take(SCRIPT_CHARS).collect::<String>()
-            };
-            Script {
-                ok: out.status.success(),
-                said: format!(
-                    "({}): {} | stderr: {}",
-                    out.status,
-                    short(&out.stdout),
-                    short(&out.stderr)
-                ),
-            }
+/// Runs this program with `args`, and prints each line it says as evidence as it comes, so that
+/// a wait that never ends is seen. The lines are redacted by `run`, whole.
+fn bed_command(findings: &mut Findings<'_, '_>, exe: &Path, what: &str, args: &[String]) -> Ended {
+    let mut ran = || -> std::io::Result<ExitStatus> {
+        let (reader, writer) = std::io::pipe()?;
+        let mut command = Command::new(exe);
+        command
+            .args(args)
+            .current_dir(WORK)
+            .stdin(Stdio::null())
+            .stderr(writer.try_clone()?)
+            .stdout(writer);
+        let mut child = command.spawn()?;
+        // The parent's copies of the writer are in the command.
+        drop(command);
+        // serve lets go of the pipe when it opens its log, so this ends with the command.
+        for line in BufReader::new(reader).split(b'\n') {
+            findings.say(&format!("G {what}: {}", String::from_utf8_lossy(&line?)));
         }
-        Err(error) => Script {
+        child.wait()
+    };
+    match ran() {
+        Ok(status) => Ended {
+            ok: status.success(),
+            status: format!("({status})"),
+        },
+        Err(error) => Ended {
             ok: false,
-            said: format!("could not be run: {error}"),
+            status: format!("could not be run: {error}"),
         },
     }
 }
 
-/// What `stop.sh` and a look at serve and the gateway after it show.
+/// What the stop and a look at serve and the gateway after it show.
 fn judge_stop(
     stop_ok: bool,
     serve: &Result<bool, ProcError>,
@@ -224,10 +224,10 @@ fn judge_stop(
 ) -> Vec<Judged> {
     let mut findings = Vec::new();
     if !stop_ok {
-        findings.push(failed("stop.sh serve failed"));
+        findings.push(failed("stopping serve failed"));
     }
     for (what, alive, lives) in [
-        ("serve", serve, "serve still runs after stop.sh"),
+        ("serve", serve, "serve still runs after the stop"),
         ("agentgateway", gateway, "agentgateway outlived serve"),
     ] {
         match alive {
@@ -269,11 +269,11 @@ fn judge_leftover(found: &Directory, removed: Option<&Directory>) -> Option<Judg
     }
 }
 
-fn judge_restart(start: &Script) -> Option<Judged> {
+fn judge_restart(start: &Ended) -> Option<Judged> {
     (!start.ok).then(|| {
         failed(format!(
-            "serve could not be started again: start.sh restart {}",
-            start.said
+            "serve could not be started again: start --restart {}",
+            start.status
         ))
     })
 }
@@ -444,8 +444,8 @@ fn forced_stop(findings: &mut Findings<'_, '_>, procs: &Procs, exe: &Path, seen:
     let mode = findings.context.settings.mode;
     findings.add(wrong_ids(&seen.members));
     let began = Instant::now();
-    let stop = script(STOP_SCRIPT, "serve", mode);
-    findings.say(&format!("G stop.sh serve {}", stop.said));
+    let stop = bed_command(findings, exe, "stop", &[stop::INNER.to_owned()]);
+    findings.say(&format!("G stop serve {}", stop.status));
     let serve = procs.is_alive(seen.serve);
     let gateway = procs.is_alive(seen.gateway);
     let serve_gone = matches!(serve, Ok(false));
@@ -469,8 +469,9 @@ fn forced_stop(findings: &mut Findings<'_, '_>, procs: &Procs, exe: &Path, seen:
         }
         leftover(findings, exe, &seen.run_id);
     }
-    let start = script(START_SCRIPT, "restart", mode);
-    findings.say(&format!("G start.sh restart {}", start.said));
+    let restart = start::inner_args(mode, true);
+    let start = bed_command(findings, exe, "start", &restart);
+    findings.say(&format!("G start --restart {}", start.status));
     findings.add(judge_restart(&start));
 }
 
@@ -654,12 +655,12 @@ mod tests {
 
     #[test]
     fn serve_must_start_again() {
-        let script = |ok| Script {
+        let ended = |ok| Ended {
             ok,
-            said: "(exit status: 1)".into(),
+            status: "(exit status: 1)".into(),
         };
-        assert_eq!(judge_restart(&script(true)), None);
-        let (state, detail) = judge_restart(&script(false)).unwrap();
+        assert_eq!(judge_restart(&ended(true)), None);
+        let (state, detail) = judge_restart(&ended(false)).unwrap();
         assert_eq!(state, Failed);
         assert!(detail.contains("serve could not be started again"));
     }

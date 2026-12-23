@@ -7,12 +7,19 @@
 //! workcell-live-checks check <n> --bed <bed> --mode <mode> [--model <id>] [--run-id <id>]
 //!     [--c7-g-workflow <name>]
 //! workcell-live-checks bwrap-gate --measured-versions <file> --image <name>
+//! workcell-live-checks start --mode <mode> [--restart]
+//! workcell-live-checks stop
+//! workcell-live-checks egress --mode <mode> --limit <seconds>
+//! workcell-live-checks render-config --model <id>
+//! workcell-live-checks isolation-probe --systempaths unconfined|masked
 //! ```
 //!
-//! `run` reads stdin to its end, one `name=value` line each: in opencode mode `upstream=<url>` and
-//! `key-pattern=<bracketed pattern>`, and in both modes an optional `control-url=<https url>` for
-//! check 8, which is never an argument because the host may be private. A caller with nothing to
-//! say passes an empty stdin. `check` reads the lines its check needs the same way.
+//! `run`, `start` and `egress` read stdin to its end, one `name=value` line each: in opencode mode
+//! `upstream=<url>` and `key=<API key>` (`egress` needs no key), and an optional
+//! `control-url=<https url>` for check 8, which is never an argument because the host may be
+//! private. A caller with nothing to say passes an empty stdin. `render-config` reads the same
+//! lines up to a line `---`, and the template after it. `check` reads the lines its check needs,
+//! with `key-pattern=<bracketed pattern>` in place of the key: no check gets the key.
 
 use std::io::{self, Read as _};
 
@@ -22,6 +29,9 @@ use crate::redact::Redactor;
 use crate::run::RunSettings;
 use crate::secrets::Secrets;
 use crate::settings::{Bed, CheckSettings, Mode};
+use crate::setup::isolation::{self, Systempaths};
+use crate::setup::render::{plain_model, render};
+use crate::setup::{egress, start, stop};
 
 /// A setup step refused the run.
 const REFUSED: u8 = 1;
@@ -105,14 +115,6 @@ impl<'a> Flags<'a> {
     }
 }
 
-/// The characters `plain_value` of `run.sh` allows in a model id, without `@`.
-fn plain_model(model: &str) -> bool {
-    !model.is_empty()
-        && model
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._:/%+~-".contains(c))
-}
-
 /// The workflow name of check 7, with the rule of `c7_uids.sh`.
 fn g_workflow(flags: &Flags<'_>) -> Result<String, Failure> {
     let name = flags.get("--c7-g-workflow").unwrap_or(DEFAULT_G_WORKFLOW);
@@ -190,7 +192,7 @@ fn read_stdin() -> Result<String, Failure> {
 
 /// What `run` takes from its stdin. In claude mode only the control URL counts.
 fn run_secrets(mode: Mode, text: &str) -> Result<Secrets, Failure> {
-    let secrets = Secrets::parse(text).map_err(|e| refused(&e))?;
+    let secrets = Secrets::from_caller(text).map_err(|e| refused(&e))?;
     match mode {
         Mode::Claude => Ok(Secrets {
             control_url: secrets.control_url,
@@ -201,6 +203,112 @@ fn run_secrets(mode: Mode, text: &str) -> Result<Secrets, Failure> {
             Ok(secrets)
         }
     }
+}
+
+fn mode_of(flags: &Flags<'_>) -> Result<Mode, Failure> {
+    Mode::parse(flags.require("--mode")?).ok_or_else(|| usage("--mode must be claude or opencode"))
+}
+
+/// The mode and whether `--restart`, the one flag without a value, is there.
+fn start_arguments(args: &[String]) -> Result<(Mode, bool), Failure> {
+    let rest: Vec<String> = args.iter().filter(|a| *a != "--restart").cloned().collect();
+    let restart = match args.len() - rest.len() {
+        0 => false,
+        1 => true,
+        _ => return Err(usage("repeated argument --restart")),
+    };
+    let mode = mode_of(&Flags::parse(&rest, &["--mode"])?)?;
+    Ok((mode, restart))
+}
+
+/// What `start` takes from its stdin, to redact with.
+fn start_secrets(mode: Mode, text: &str) -> Result<Secrets, Failure> {
+    let secrets = Secrets::from_caller(text).map_err(|e| refused(&e))?;
+    if mode == Mode::Opencode {
+        secrets.require_both().map_err(|e| refused(&e))?;
+    }
+    Ok(secrets)
+}
+
+fn start_serve(args: &[String]) -> Result<u8, Failure> {
+    let (mode, restart) = start_arguments(args)?;
+    let secrets = start_secrets(mode, &read_stdin()?)?;
+    let redactor = Redactor::new(&secrets).map_err(|e| refused(&e))?;
+    Ok(start::run(
+        mode,
+        restart,
+        &redactor,
+        &mut io::stdout().lock(),
+    ))
+}
+
+fn stop_serve(args: &[String]) -> Result<u8, Failure> {
+    Flags::parse(args, &[])?;
+    Ok(stop::run(&mut io::stdout().lock()))
+}
+
+fn egress_arguments(args: &[String]) -> Result<(Mode, u64), Failure> {
+    let flags = Flags::parse(args, &["--mode", "--limit"])?;
+    let mode = mode_of(&flags)?;
+    let limit = flags.require("--limit")?;
+    let seconds = limit
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| limit.parse().ok())
+        .flatten()
+        .ok_or_else(|| usage("--limit must be a number of seconds"))?;
+    Ok((mode, seconds))
+}
+
+fn wait_egress(args: &[String]) -> Result<u8, Failure> {
+    let (mode, limit) = egress_arguments(args)?;
+    let secrets = Secrets::from_caller(&read_stdin()?).map_err(|e| refused(&e))?;
+    let redactor = Redactor::new(&secrets).map_err(|e| refused(&e))?;
+    let (url, label) = egress::target(mode, &secrets).map_err(|e| refused(&e))?;
+    Ok(egress::run(
+        limit,
+        &url,
+        &label,
+        &redactor,
+        &mut io::stdout().lock(),
+    ))
+}
+
+fn render_config(args: &[String]) -> Result<u8, Failure> {
+    let flags = Flags::parse(args, &["--model"])?;
+    let model = flags.require("--model")?;
+    let mut input = String::new();
+    io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|e| refused(&format!("cannot read stdin: {e}")))?;
+    print!("{}", render(&input, model).map_err(|e| refused(&e))?);
+    Ok(0)
+}
+
+fn systempaths(args: &[String]) -> Result<Systempaths, Failure> {
+    let flags = Flags::parse(args, &["--systempaths"])?;
+    Systempaths::parse(flags.require("--systempaths")?)
+        .ok_or_else(|| usage("--systempaths must be unconfined or masked"))
+}
+
+/// The hidden parts of the setup commands.
+fn hidden_setup(command: &str, args: &[String]) -> Option<Result<u8, Failure>> {
+    let done = |result: io::Result<()>| result.map(|()| 0).map_err(|e| refused(&e));
+    Some(match command {
+        start::INNER => start_arguments(args).map(|(mode, restart)| start::inner(mode, restart)),
+        start::MKDIR => done(start::mkdir(args)),
+        start::TOKEN => done(start::token(args)),
+        start::SERVE_LOG => Err(refused(&start::serve_log(args))),
+        stop::INNER => Ok(stop::inner()),
+        isolation::INNER => systempaths(args).map(isolation::inner),
+        isolation::PROC => isolation::proc_line(std::path::Path::new("/proc"))
+            .map(|line| {
+                println!("{line}");
+                0
+            })
+            .map_err(|e| refused(&e)),
+        _ => return None,
+    })
 }
 
 fn run(args: &[String]) -> Result<u8, Failure> {
@@ -281,11 +389,22 @@ fn kill_group(args: &[String]) -> Result<u8, Failure> {
 }
 
 fn dispatch(args: &[String]) -> Result<u8, Failure> {
-    let (command, rest) = args
-        .split_first()
-        .ok_or_else(|| usage("usage: workcell-live-checks run|check|bwrap-gate ..."))?;
+    let (command, rest) = args.split_first().ok_or_else(|| {
+        usage(
+            "usage: workcell-live-checks \
+             run|check|bwrap-gate|start|stop|egress|render-config|isolation-probe ...",
+        )
+    })?;
+    if let Some(done) = hidden_setup(command, rest) {
+        return done;
+    }
     match command.as_str() {
         "run" => run(rest),
+        "start" => start_serve(rest),
+        "stop" => stop_serve(rest),
+        "egress" => wait_egress(rest),
+        "render-config" => render_config(rest),
+        "isolation-probe" => Ok(isolation::run(systempaths(rest)?, &mut io::stdout().lock())),
         "check" => check(rest),
         "bwrap-gate" => bwrap_gate(rest),
         // Hidden: parts of check 3 the program runs under another uid or inside srt.
@@ -385,7 +504,7 @@ mod tests {
     #[test]
     fn the_control_url_is_a_stdin_line_and_not_a_flag() {
         for mode in [Mode::Claude, Mode::Opencode] {
-            let text = "upstream=http://models.example.com/v1\nkey-pattern=[k]\n\
+            let text = "upstream=http://models.example.com/v1\nkey=k\n\
                         control-url=https://control.test\n";
             let secrets = run_secrets(mode, text).ok().unwrap();
             assert_eq!(secrets.control_url.as_deref(), Some("https://control.test"));
@@ -418,6 +537,42 @@ mod tests {
             let failure = Flags::parse(&args(line), &["--bed"]).err().unwrap();
             assert!(failure.message.contains("--key"));
             assert!(!failure.message.contains("hidden"), "{}", failure.message);
+        }
+    }
+
+    #[test]
+    fn setup_command_arguments() {
+        let code = |line: &str| main(&args(line));
+        for line in [
+            "start",
+            "start --mode other",
+            "start --mode claude --restart --restart",
+            "start --mode claude --now x",
+            "stop now",
+            "egress --mode claude",
+            "egress --mode claude --limit -1",
+            "egress --mode claude --limit +1",
+            "egress --mode claude --limit x",
+            "egress --limit 1",
+            "render-config",
+            "render-config --model",
+            "isolation-probe",
+            "isolation-probe --systempaths open",
+        ] {
+            assert_eq!(code(line), USAGE, "{line}");
+        }
+        assert_eq!(
+            start_arguments(&args("--restart --mode claude")).ok(),
+            Some((Mode::Claude, true))
+        );
+        assert_eq!(
+            egress_arguments(&args("--mode opencode --limit 0")).ok(),
+            Some((Mode::Opencode, 0))
+        );
+        assert!(start_secrets(Mode::Claude, "").is_ok());
+        for text in ["", "key=k", "upstream=http://m.example.com/v1"] {
+            let failure = start_secrets(Mode::Opencode, text).err().unwrap();
+            assert_eq!(failure.code, REFUSED, "{text}");
         }
     }
 

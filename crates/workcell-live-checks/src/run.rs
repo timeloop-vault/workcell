@@ -53,20 +53,24 @@ pub trait Children {
 }
 
 /// The one way out: every line is redacted here.
-struct Output<'a> {
+pub(crate) struct Output<'a> {
     redactor: &'a Redactor,
     out: &'a mut dyn Write,
 }
 
-impl Output<'_> {
-    fn emit(&mut self, line: &[u8]) {
+impl<'a> Output<'a> {
+    pub(crate) fn new(redactor: &'a Redactor, out: &'a mut dyn Write) -> Self {
+        Self { redactor, out }
+    }
+
+    pub(crate) fn emit(&mut self, line: &[u8]) {
         let mut line = self.redactor.line(line);
         line.push(b'\n');
         // A reader that went away changes no verdict; the exit code still tells.
         let _ = self.out.write_all(&line).and_then(|()| self.out.flush());
     }
 
-    fn text(&mut self, line: &str) {
+    pub(crate) fn text(&mut self, line: &str) {
         self.emit(line.as_bytes());
     }
 }
@@ -272,11 +276,12 @@ mod tests {
         };
         let secrets = match mode {
             Mode::Claude => Secrets::default(),
-            Mode::Opencode => Secrets {
-                upstream: Some("http://models.example.com/v1".into()),
-                key_pattern: Some("[k][e][y][1]".into()),
-                control_url: Some("https://control.test".into()),
-            },
+            // As `run` reads it: the raw key comes in, and only its pattern goes on.
+            Mode::Opencode => Secrets::from_caller(
+                "upstream=http://models.example.com/v1\nkey=key1\n\
+                 control-url=https://control.test\n",
+            )
+            .unwrap(),
         };
         let redactor = Redactor::new(&secrets).unwrap();
         let mut out = Vec::new();
@@ -308,6 +313,7 @@ mod tests {
             );
             assert_eq!(stdin.starts_with("upstream="), *n == 1);
             assert_eq!(stdin.starts_with("key-pattern="), *n == 2);
+            assert!(!stdin.contains("key1") && !args.join(" ").contains("key1"));
             assert_eq!(stdin.starts_with("control-url="), *n == 8);
             assert!(!args.join(" ").contains("control.test"));
             assert_eq!(stdin.is_empty(), ![1, 2, 8].contains(n));

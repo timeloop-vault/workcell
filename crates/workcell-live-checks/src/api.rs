@@ -132,6 +132,17 @@ impl Api {
         }
     }
 
+    /// The status of `GET /v1/runs`, the sign that serve answers. A connection not made within
+    /// `connect_seconds` is no answer.
+    ///
+    /// # Errors
+    ///
+    /// When there is no answer.
+    pub fn list_status(&self, connect_seconds: u32) -> Result<u16, ApiError> {
+        let request = self.request("GET", self.base.clone(), None);
+        Ok(http::send_with_connect_timeout(&request, connect_seconds)?.status)
+    }
+
     fn start_request(&self, workflow: &str, run_id: &str, input: Option<&Value>) -> Request {
         let mut body = json!({"workflow": workflow, "run_id": run_id});
         if let Some(input) = input {
