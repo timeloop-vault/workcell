@@ -1,6 +1,6 @@
 # 0032. REST API authentication: a bearer token read from a file
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context

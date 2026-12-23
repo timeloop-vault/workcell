@@ -23,7 +23,7 @@ process as the engine. It loads the engine config and the workflows (by `documen
 directory), then serves `POST /v1/runs` (start, answers 202), `GET /v1/runs/{run_id}` (status),
 `GET /v1/runs` (list) and `GET /openapi.json`. Every request needs a bearer token, which `serve`
 reads from a file at start-up
-([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed; Figure 13). It listens on
+([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted; Figure 13). It listens on
 `127.0.0.1:8080` by default, speaks plain HTTP, and refuses a non-loopback address unless
 `--allow-non-loopback` is given. A2A and MCP, cancel and the approval API are not built. Figure 8
 shows one run.
@@ -391,7 +391,7 @@ nothing outside.*
     and shuts down if it dies (dashed: lifecycle, not a call path; Figure 10,
     [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted).
 11. `serve` reads the API token from a file that the deployment stages, once at start-up (dashed:
-    a read, [ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed).
+    a read, [ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted).
 12. For a `run: shell` step the engine runs the script in its own srt sandbox, with no harness, no
     secrets. It has no network unless `command_allowed_domains` lists hosts (Figure 14).
 
@@ -1458,7 +1458,7 @@ authoritative.
   change to the AppArmor or seccomp profiles (Figure 7).
   Threat modelling and logging are not yet written down.
 - Every request to the REST API needs `Authorization: Bearer <token>`, on loopback too, with no
-  open route ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed; Figure 13).
+  open route ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted; Figure 13).
   A valid token may start runs and read their status, which includes run output. `serve` reads the
   token from a file that the deployment keeps readable by the control-plane uid only; on Unix
   `serve` refuses a file that group or others can access, but it does not check the owner. `serve`
@@ -1523,7 +1523,7 @@ it is routed. A sandboxed harness does not reach the port at all, and cannot rea
 
 Renders: "Security model in brief" in this document, `crates/workcell/src/api/auth.rs` and, for the
 read deny-list, `crates/workcell/src/serve.rs` (`deny_token_file`)
-([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Non-normative: the text
+([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted). Non-normative: the text
 is authoritative.
 
 ## Figure 14: a command step next to an agent step
@@ -1721,7 +1721,7 @@ policy (ADR-0013).
   one it owns; the engine refuses it (`ForeignOwner`) and does not repair it. A harness that
   cannot be stopped is reported (`HarnessStuck`) and left running. A harness-uid process outside
   srt can reach the REST API port, but needs the bearer token
-  ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Inside a one-task
+  ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted). Inside a one-task
   cell, "harness uid per run" is moot (ADR-0024, Accepted, not built).
 - **Who holds the session key.** Answered by
   [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md) (Accepted): `serve` generates a

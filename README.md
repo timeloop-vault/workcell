@@ -22,7 +22,7 @@ workcell serve --config <engine.json> --workflows <dir> --db <file> \
 ```
 
 Every request needs `Authorization: Bearer <token>`
-([ADR-0032](docs/adr/0032-rest-api-bearer-token-authentication.md), proposed). `serve` reads the
+([ADR-0032](docs/adr/0032-rest-api-bearer-token-authentication.md), accepted). `serve` reads the
 token from the file: 32 to 512 visible ASCII characters, and on Unix no access for group or others.
 It listens on `127.0.0.1:8080` by default. A non-loopback address is refused unless you pass
 `--allow-non-loopback`. `serve` speaks plain HTTP, so put TLS in front of it for any use beyond

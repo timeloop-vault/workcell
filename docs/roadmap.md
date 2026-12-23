@@ -54,7 +54,7 @@ the design is in [`architecture.md`](architecture.md).
     of one run id, auto-resume of interrupted runs, and an event log in WAL mode. Loopback by
     default ([ADR-0019](adr/0019-control-plane-rest-api.md)).
   - REST authentication: a bearer token read from a file, required on every request
-    ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Covered by tests.
+    ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted). Covered by tests.
     One live container run passed the authentication checks; srt could not start there, so the
     sandbox checks failed, and pod mode was not run. Both are resolved since: see the bubblewrap
     0.12.0 entry below, where both modes passed.
@@ -154,7 +154,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     Residual: `serve` keeps SETUID and SETGID for its whole life. Open: whether `serve` removes
     the session directory of a run killed by stopping it (see the clean-up item below).
     A harness-uid process outside srt can still reach the REST API port; the bearer token
-    stops it (ADR-0032, Proposed).
+    stops it (ADR-0032, Accepted).
   - A harness uid per run, or another way to isolate runs outside srt, so one run's harness cannot
     touch another run's `home` and `tmp` (ADR-0022), or list run ids (ADR-0035). Not decided. Moot
     inside a one-task cell (ADR-0024).

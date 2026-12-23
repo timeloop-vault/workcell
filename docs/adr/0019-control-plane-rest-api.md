@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-19
-- Amended: 2026-12-23 (ADR-0032, Proposed: a bearer token on every request; changes "Binding and
+- Amended: 2026-12-23 (ADR-0032, Accepted: a bearer token on every request; changes "Binding and
   authentication" and the open question on authentication)
 
 ## Context

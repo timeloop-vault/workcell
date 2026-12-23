@@ -418,7 +418,7 @@ the roadmap yet.
   such as A2A is one option.
 - The whole run needs a schedule and event trigger, state, an overlap policy and REST auth. Today
   there is no cancel. REST auth is one bearer token over plain HTTP
-  ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed).
+  ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted).
 
 Needed from the N list, in order: N2; N3 and N4 are done; N5 generalised from forge routes to
 service routes (`ha-read`, `ha-act`); the `Waiting` outcome and approval API; N7 (A2A) as one
@@ -447,7 +447,7 @@ New items. All but M5 look architectural.
   actions}`. Today only the `classify` allowlist limits what runs. Not architectural; it follows
   input schemas.
 - **M6. REST auth for a launcher over the network.** Partly answered: every request needs a
-  bearer token ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Still
+  bearer token ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted). Still
   open: TLS in front, which is the deployment's job. Architectural.
 
 ### Open questions
@@ -457,7 +457,7 @@ These look architectural. They need decisions before any ADR; none is written he
 1. Who owns the schedule and the state: the launcher (M1, M2), and which of options A to E.
 2. Overlap across cells (M3).
 3. What an approval timeout does (M4).
-4. TLS for a launcher over a network (M6; the bearer token is ADR-0032, Proposed).
+4. TLS for a launcher over a network (M6; the bearer token is ADR-0032, Accepted).
 5. REST only, or MCP for the agent, and OAuth or a gateway-held token.
 6. Pre-check in the launcher or in the workflow (cost).
 7. One act profile or two.
