@@ -4,21 +4,26 @@
 //! Every server these tests start listens on loopback only. The non-loopback rule is checked
 //! with a start-up that fails before it can listen. Each child is held by a guard that kills it
 //! when the test ends, also on panic.
+//!
+//! The tests set no time limits. They wait for a line, a file, an HTTP answer or the exit of a
+//! process, and a wait also ends when `serve` exits. A hang is stopped by the CI job timeout.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use workcell_engine::{EventKind, EventLog, NewEvent, parse_workflow};
 
-/// How long a test waits for something that must happen.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// The pause between two looks at something a test waits for. It cannot change a result.
+const POLL: Duration = Duration::from_millis(10);
+
+/// The fake gateway's behaviour file in a world's directory. The fake exits once it is gone.
+const GATEWAY_BEHAVIOUR: &str = "gateway-behaviour.json";
 
 const WORKFLOW_NAME: &str = "demo";
 
@@ -76,6 +81,46 @@ fn engine_fake(name: &str) -> PathBuf {
 
 fn json_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string is valid JSON")
+}
+
+/// Read-held while a test spawns a process, write-held while one briefly listens on a readiness
+/// address. On Unix a child forked in between has a copy of the listener until it execs, so the
+/// address would still answer after the test dropped it. Every spawn in this file goes through
+/// `spawn`. The same rule is in the unit tests of `src/serve/gateway.rs`.
+static SPAWN_OR_LISTEN: RwLock<()> = RwLock::new(());
+
+fn spawn(command: &mut Command) -> Child {
+    let _no_listener = SPAWN_OR_LISTEN
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    command.spawn().expect("spawn a child process")
+}
+
+/// `Command::output`, with the spawn under the lock.
+fn output(command: &mut Command) -> Output {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn(command)
+        .wait_with_output()
+        .expect("wait for the child")
+}
+
+/// Sends SIGTERM to the process.
+#[cfg(unix)]
+fn terminate(pid: u32) -> std::process::ExitStatus {
+    spawn(Command::new("kill").args(["-TERM", &pid.to_string()]))
+        .wait()
+        .expect("run kill")
+}
+
+/// Listens on `addr` and stops again. Works only when no process has the address.
+fn listen_briefly(addr: SocketAddr) -> std::io::Result<()> {
+    let _no_spawn = SPAWN_OR_LISTEN
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    std::net::TcpListener::bind(addr).map(drop)
 }
 
 /// A world for one test: an engine config for the fake agent, one workflow `demo` with one
@@ -140,7 +185,14 @@ impl World {
 
     /// Start `serve` on `127.0.0.1:0` with this world's files.
     fn serve(&self) -> Server {
-        Server::start(&[
+        let mut server = self.spawn_serve();
+        server.await_listening();
+        server
+    }
+
+    /// Like `serve`, but does not wait for the listening line.
+    fn spawn_serve(&self) -> Server {
+        let mut server = Server::spawn(&[
             "--config",
             &self.config().to_string_lossy(),
             "--workflows",
@@ -151,7 +203,9 @@ impl World {
             &self.token_file().to_string_lossy(),
             "--listen",
             "127.0.0.1:0",
-        ])
+        ]);
+        server.gateway_behaviour = Some(self.dir.path(GATEWAY_BEHAVIOUR));
+        server
     }
 
     /// How many times the fake agent was launched, from its journal.
@@ -175,30 +229,19 @@ fn workflow_text(dir: &TempDir) -> String {
     )
 }
 
-/// Lines a child wrote to stderr, with a way to wait for one.
-#[derive(Default)]
-struct Lines {
-    lines: Mutex<Vec<String>>,
-    changed: Condvar,
-}
+/// The lines a child wrote to one of its pipes.
+type Lines = Arc<Mutex<Vec<String>>>;
 
-impl Lines {
-    fn snapshot(&self) -> Vec<String> {
-        self.lines.lock().unwrap().clone()
-    }
-
-    /// Wait until a line contains `needle`.
-    fn wait_for(&self, needle: &str) -> bool {
-        let guard = self.lines.lock().unwrap();
-        let (guard, result) = self
-            .changed
-            .wait_timeout_while(guard, PATIENCE, |lines| {
-                !lines.iter().any(|line| line.contains(needle))
-            })
-            .unwrap();
-        drop(guard);
-        !result.timed_out()
-    }
+/// Collects the lines of `pipe` until it closes.
+fn capture(pipe: impl Read + Send + 'static) -> (Lines, std::thread::JoinHandle<()>) {
+    let lines = Lines::default();
+    let sink = Arc::clone(&lines);
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+            sink.lock().unwrap().push(line);
+        }
+    });
+    (lines, reader)
 }
 
 /// A running `workcell serve`, killed when dropped.
@@ -206,96 +249,110 @@ struct Server {
     child: Child,
     port: u16,
     addr: SocketAddr,
-    stdout: Arc<Lines>,
-    stderr: Arc<Lines>,
-    /// The threads reading the two pipes; they end when the child is gone.
+    stdout: Lines,
+    stderr: Lines,
+    /// The threads reading the two pipes.
     readers: Vec<std::thread::JoinHandle<()>>,
+    /// The behaviour file of the fake gateway this server may have started.
+    gateway_behaviour: Option<PathBuf>,
 }
 
 impl Server {
-    /// Spawn `workcell serve <args>` and wait for its `listening on` line.
-    fn start(args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_workcell"))
-            .arg("serve")
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn workcell serve");
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr_pipe = child.stderr.take().expect("piped stderr");
-        let stderr = Arc::new(Lines::default());
-        let sink = Arc::clone(&stderr);
-        let stderr_reader = std::thread::spawn(move || {
-            for line in BufReader::new(stderr_pipe).lines().map_while(Result::ok) {
-                sink.lines.lock().unwrap().push(line);
-                sink.changed.notify_all();
-            }
-        });
-        let (sender, lines) = mpsc::channel();
-        let captured = Arc::new(Lines::default());
-        let sink = Arc::clone(&captured);
-        let stdout_reader = std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                sink.lines.lock().unwrap().push(line.clone());
-                // Only the first line is waited for; later ones have no receiver.
-                let _ = sender.send(line);
-            }
-        });
+    /// Spawn `workcell serve <args>`.
+    fn spawn(args: &[&str]) -> Self {
+        let mut child = spawn(
+            Command::new(env!("CARGO_BIN_EXE_workcell"))
+                .arg("serve")
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        );
+        let (stdout, stdout_reader) = capture(child.stdout.take().expect("piped stdout"));
+        let (stderr, stderr_reader) = capture(child.stderr.take().expect("piped stderr"));
         // The guard exists from here on, so a panic below still kills the child.
-        let mut server = Self {
+        Self {
             child,
             port: 0,
             addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-            stdout: captured,
+            stdout,
             stderr,
-            readers: vec![stderr_reader, stdout_reader],
-        };
-        let line = match lines.recv_timeout(PATIENCE) {
-            Ok(line) => line,
-            Err(RecvTimeoutError::Timeout) => {
-                panic!(
-                    "no listening line in time; stderr: {:?}",
-                    server.stderr_lines()
-                )
+            readers: vec![stdout_reader, stderr_reader],
+            gateway_behaviour: None,
+        }
+    }
+
+    /// Wait for the `listening on` line and take the address from it. Panics when the server
+    /// exits instead.
+    fn await_listening(&mut self) {
+        let line = loop {
+            if let Some(line) = self.stdout.lock().unwrap().first() {
+                break line.clone();
             }
-            Err(RecvTimeoutError::Disconnected) => {
-                // The child closed its stdout; give the stderr reader a moment to catch up.
-                let status = server.child.wait().expect("wait for the child");
-                server.stderr.wait_for("error");
+            if let Some(status) = self.exited() {
+                let (stdout, stderr) = self.drain();
                 panic!(
-                    "the server exited ({status}); stderr: {:?}",
-                    server.stderr_lines()
-                )
+                    "the server exited ({status}) before the test saw it listen; stdout: \
+                     {stdout}; stderr: {stderr}"
+                );
             }
+            std::thread::sleep(POLL);
         };
         let url = line
             .strip_prefix("listening on http://")
             .unwrap_or_else(|| panic!("unexpected first line {line:?}"));
-        server.addr = url.parse().expect("the listening address parses");
-        server.port = server.addr.port();
-        server
+        self.addr = url.parse().expect("the listening address parses");
+        self.port = self.addr.port();
+    }
+
+    /// Wait until the fake gateway has refused `count` readiness probes. Panics when the server
+    /// listens or exits instead.
+    fn await_refused_probes(&mut self, log: &Path, count: usize) {
+        loop {
+            let refused = std::fs::read_to_string(log).map_or(0, |text| text.lines().count());
+            assert!(
+                self.stdout.lock().unwrap().is_empty(),
+                "listening before the gateway is ready"
+            );
+            if refused >= count {
+                return;
+            }
+            assert!(
+                self.exited().is_none(),
+                "serve exited; stderr {:?}",
+                self.stderr_lines()
+            );
+            std::thread::sleep(POLL);
+        }
     }
 
     fn stderr_lines(&self) -> Vec<String> {
-        self.stderr.snapshot()
+        self.stderr.lock().unwrap().clone()
+    }
+
+    fn exited(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().expect("poll the child")
     }
 
     /// Wait for the child to end by itself.
-    fn wait_exit(&mut self, patience: Duration) -> std::process::ExitStatus {
-        let deadline = Instant::now() + patience;
-        loop {
-            if let Some(status) = self.child.try_wait().expect("poll the child") {
-                return status;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "serve did not exit; stderr {:?}",
-                self.stderr_lines()
-            );
-            std::thread::sleep(Duration::from_millis(50));
+    fn wait_exit(&mut self) -> ExitStatus {
+        self.child.wait().expect("wait for the child")
+    }
+
+    /// Everything the ended child wrote to stdout and stderr.
+    fn drain(&mut self) -> (String, String) {
+        // On Windows a fake gateway that outlived serve also holds serve's pipes: end it, or
+        // they never close.
+        if let Some(behaviour) = &self.gateway_behaviour {
+            let _ = std::fs::remove_file(behaviour);
         }
+        for reader in std::mem::take(&mut self.readers) {
+            reader.join().expect("the reader thread ends");
+        }
+        (
+            self.stdout.lock().unwrap().join("\n"),
+            self.stderr.lock().unwrap().join("\n"),
+        )
     }
 
     /// Kill exactly this child and wait for it.
@@ -303,33 +360,14 @@ impl Server {
         self.kill();
     }
 
-    /// Stop the child and return everything it wrote to stdout and stderr. Only for a server
-    /// without a gateway, which could keep the pipes open.
+    /// Stop the child and return everything it wrote to stdout and stderr.
     fn stop_and_capture(mut self) -> (String, String) {
         self.kill();
-        for reader in std::mem::take(&mut self.readers) {
-            reader.join().expect("the reader thread ends");
-        }
-        (
-            self.stdout.snapshot().join("\n"),
-            self.stderr.snapshot().join("\n"),
-        )
+        self.drain()
     }
 
+    /// A gateway it leaves behind is ended by the drop of its `Gw`.
     fn kill(&mut self) {
-        // Ask serve to stop first (unix): it stops its gateway before it exits, so no fake
-        // outlives the test holding its readiness port. SIGKILL alone orphaned the fake for up to
-        // its lifetime limit.
-        #[cfg(unix)]
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = Command::new("kill")
-                .args(["-TERM", &self.child.id().to_string()])
-                .status();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -352,7 +390,6 @@ impl Server {
             .map(|value| ["Authorization: ", value, "\r\n"].concat())
             .collect();
         let mut stream = TcpStream::connect(self.addr).expect("connect to the server");
-        stream.set_read_timeout(Some(PATIENCE)).unwrap();
         let body = body.unwrap_or_default();
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
@@ -375,26 +412,47 @@ impl Server {
         self.request("POST", "/v1/runs", Some(&body.to_string()))
     }
 
-    /// Poll the run until its state is one of `wanted`.
-    fn wait_state(&self, run_id: &str, wanted: &[&str]) -> Value {
-        let deadline = Instant::now() + PATIENCE;
+    /// Poll the run until its first step, the agent session, has completed. Panics when the run
+    /// stops running before that.
+    fn wait_agent_step(&self, run_id: &str) -> Value {
         loop {
-            let reply = self.get(&format!("/v1/runs/{run_id}"));
-            if reply.status == 200 {
-                let body = reply.json();
-                if wanted.iter().any(|w| body["state"] == *w) {
-                    return body;
-                }
+            let run = self.get(&format!("/v1/runs/{run_id}")).json();
+            if run["steps"][0]["state"] == "completed" {
+                return run;
             }
             assert!(
-                Instant::now() < deadline,
-                "run {run_id} did not reach {wanted:?}; last reply {} {}; stderr {:?}",
-                reply.status,
-                reply.body,
+                run["state"] == "running",
+                "the agent step did not complete: {run}; stderr {:?}",
                 self.stderr_lines()
             );
             // The API has no event to wait on; poll.
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Poll the run until its state is one of `wanted`. Panics when it is neither that nor still
+    /// running.
+    fn wait_state(&self, run_id: &str, wanted: &[&str]) -> Value {
+        loop {
+            let reply = self.get(&format!("/v1/runs/{run_id}"));
+            assert_eq!(
+                reply.status,
+                200,
+                "run {run_id}: {}; stderr {:?}",
+                reply.body,
+                self.stderr_lines()
+            );
+            let body = reply.json();
+            if wanted.iter().any(|w| body["state"] == *w) {
+                return body;
+            }
+            assert!(
+                body["state"] == "running",
+                "run {run_id} will not reach {wanted:?}: {body}; stderr {:?}",
+                self.stderr_lines()
+            );
+            // The API has no event to wait on; poll.
+            std::thread::sleep(POLL);
         }
     }
 }
@@ -555,21 +613,28 @@ fn a_generated_run_id_is_used_for_status() {
 
 #[test]
 fn a_second_start_of_a_running_id_gets_409() {
-    // The fake agent cannot hold a turn open, so the run may already be over at the second
-    // start. Both cases are refused the same way: the id is active or already in the log.
     let world = World::new("twice", &hello());
+    // A long wait after the agent step keeps the run going until the server is stopped; nothing
+    // waits for it to end.
+    let workflow = workflow_text(&world.dir) + "  - hold:\n      wait: PT24H\n";
+    std::fs::write(world.workflows().join("demo.yaml"), workflow).unwrap();
     let server = world.serve();
     let body = json!({"workflow": WORKFLOW_NAME, "run_id": "same"});
     let first = server.post_run(&body);
-    let second = server.post_run(&body);
     assert_eq!(first.status, 202, "{}", first.body);
+    let running = server.wait_agent_step("same");
+    assert_eq!(running["state"], "running", "{running}");
+    let second = server.post_run(&body);
     assert_eq!(second.status, 409, "{}", second.body);
     assert_eq!(second.json()["error"]["code"], "run_exists");
-    assert_eq!(
-        server.wait_state("same", &["completed", "failed"])["state"],
-        "completed"
-    );
+    assert_eq!(server.get("/v1/runs/same").json()["state"], "running");
+    server.stop();
     assert_eq!(world.launches(), 1);
+    let started = kinds(&world.db(), "same")
+        .into_iter()
+        .filter(|kind| *kind == EventKind::RunStarted)
+        .count();
+    assert_eq!(started, 1);
 }
 
 #[test]
@@ -604,12 +669,6 @@ fn an_interrupted_run_is_resumed_at_the_next_start() {
     drop(log);
 
     let server = world.serve();
-    // The line is written before the listening line, but the reader thread may lag.
-    assert!(
-        server.stderr.wait_for("resumed run seeded"),
-        "stderr: {:?}",
-        server.stderr_lines()
-    );
     let done = server.wait_state("seeded", &["completed", "failed"]);
     assert_eq!(done["state"], "completed", "{done}");
     assert_eq!(done["output"]["text"], "Hello");
@@ -620,7 +679,8 @@ fn an_interrupted_run_is_resumed_at_the_next_start() {
         &json!({"workflow": WORKFLOW_NAME, "run_id": "seeded", "input": {"task": "demo"}}),
     );
     assert_eq!(again.status, 409);
-    server.stop();
+    let (_, stderr) = server.stop_and_capture();
+    assert!(stderr.contains("resumed run seeded"), "stderr: {stderr}");
 
     let all = kinds(&world.db(), "seeded");
     assert_eq!(
@@ -633,14 +693,9 @@ fn an_interrupted_run_is_resumed_at_the_next_start() {
     let third = world.serve();
     let status = third.get("/v1/runs/seeded");
     assert_eq!(status.json()["state"], "completed");
-    assert!(
-        !third
-            .stderr_lines()
-            .iter()
-            .any(|l| l.contains("resumed run")),
-        "stderr: {:?}",
-        third.stderr_lines()
-    );
+    // The whole of stderr, read after the server is gone.
+    let (_, stderr) = third.stop_and_capture();
+    assert!(!stderr.contains("resumed run"), "stderr: {stderr}");
     assert_eq!(world.launches(), 1, "a completed run must not run again");
 }
 
@@ -662,11 +717,6 @@ fn a_run_of_a_changed_workflow_is_failed_not_resumed() {
     drop(log);
 
     let server = world.serve();
-    assert!(
-        server.stderr.wait_for("could not resume run old"),
-        "stderr: {:?}",
-        server.stderr_lines()
-    );
     let status = server.get("/v1/runs/old").json();
     assert_eq!(status["state"], "failed");
     assert!(
@@ -676,24 +726,28 @@ fn a_run_of_a_changed_workflow_is_failed_not_resumed() {
             .contains("changed")
     );
     assert_eq!(world.launches(), 0);
+    let (_, stderr) = server.stop_and_capture();
+    assert!(
+        stderr.contains("could not resume run old"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
 fn a_missing_config_file_fails_at_start_up() {
     let world = World::new("noconfig", &hello());
-    let output = Command::new(env!("CARGO_BIN_EXE_workcell"))
-        .args(["serve", "--config"])
-        .arg(world.dir.path("no-such-engine.json"))
-        .arg("--workflows")
-        .arg(world.workflows())
-        .arg("--db")
-        .arg(world.db())
-        .arg("--auth-token-file")
-        .arg(world.token_file())
-        .args(["--listen", "127.0.0.1:0"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let output = output(
+        Command::new(env!("CARGO_BIN_EXE_workcell"))
+            .args(["serve", "--config"])
+            .arg(world.dir.path("no-such-engine.json"))
+            .arg("--workflows")
+            .arg(world.workflows())
+            .arg("--db")
+            .arg(world.db())
+            .arg("--auth-token-file")
+            .arg(world.token_file())
+            .args(["--listen", "127.0.0.1:0"]),
+    );
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty(), "nothing is listening");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -705,19 +759,18 @@ fn an_unusable_workflows_directory_fails_at_start_up() {
     let world = World::new("badworkflows", &hello());
     std::fs::write(world.workflows().join("broken.yaml"), "document: [oops\n").unwrap();
     let run = |workflows: PathBuf| {
-        Command::new(env!("CARGO_BIN_EXE_workcell"))
-            .args(["serve", "--config"])
-            .arg(world.config())
-            .arg("--workflows")
-            .arg(workflows)
-            .arg("--db")
-            .arg(world.db())
-            .arg("--auth-token-file")
-            .arg(world.token_file())
-            .args(["--listen", "127.0.0.1:0"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+        output(
+            Command::new(env!("CARGO_BIN_EXE_workcell"))
+                .args(["serve", "--config"])
+                .arg(world.config())
+                .arg("--workflows")
+                .arg(workflows)
+                .arg("--db")
+                .arg(world.db())
+                .arg("--auth-token-file")
+                .arg(world.token_file())
+                .args(["--listen", "127.0.0.1:0"]),
+        )
     };
     let broken = run(world.workflows());
     assert_eq!(broken.status.code(), Some(1));
@@ -735,18 +788,17 @@ fn a_non_loopback_address_without_the_override_exits_before_listening() {
     // The config path is deliberately missing: if the loopback check ever stopped running first,
     // start-up would still fail before a socket is opened, and the message below would differ.
     let dir = TempDir::new("nonloopback");
-    let output = Command::new(env!("CARGO_BIN_EXE_workcell"))
-        .args(["serve", "--listen", "0.0.0.0:0", "--config"])
-        .arg(dir.path("no-such-engine.json"))
-        .arg("--workflows")
-        .arg(dir.path("no-such-dir"))
-        .arg("--db")
-        .arg(dir.path("log.sqlite3"))
-        .arg("--auth-token-file")
-        .arg(dir.path("no-such-token"))
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let output = output(
+        Command::new(env!("CARGO_BIN_EXE_workcell"))
+            .args(["serve", "--listen", "0.0.0.0:0", "--config"])
+            .arg(dir.path("no-such-engine.json"))
+            .arg("--workflows")
+            .arg(dir.path("no-such-dir"))
+            .arg("--db")
+            .arg(dir.path("log.sqlite3"))
+            .arg("--auth-token-file")
+            .arg(dir.path("no-such-token")),
+    );
     assert!(!output.status.success());
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty(), "it must not report listening");
@@ -769,31 +821,32 @@ struct Gw {
     dump: PathBuf,
     /// The readiness address; it is free again only when the fake process is gone.
     readiness: SocketAddr,
-    /// Held for the test's duration: fake-gateway tests run one at a time. Declared last in the
-    /// tests' locals' order so it is released after the `Server` that uses the fake is stopped.
-    _serial: std::sync::MutexGuard<'static, ()>,
+    /// The fake's behaviour file; removing it ends the fake.
+    behaviour: PathBuf,
+    /// Listens on the port below `readiness`. Whoever holds it owns the pair. Declare the `Gw`
+    /// before the `Server` that uses the fake, so that the server is stopped first.
+    _claim: std::net::TcpListener,
 }
 
-/// Why the fake-gateway tests are serialized and pick ports from a fixed range: serve refuses to
-/// start when the readiness address already answers, and the old way (bind `127.0.0.1:0`, drop,
-/// hand the port to the fake) raced with every other `127.0.0.1:0` bind in this binary (serve's
-/// own listener, other tests' probes) and with a fake still alive from an earlier test. Ports here
-/// come from below the OS ephemeral ranges, so `:0` binds never take them.
-static GATEWAY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn free_readiness_port() -> SocketAddr {
-    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-    // Spread processes (concurrent test runs) over the range, then walk until a bind works.
-    let start = 20_000 + (std::process::id() % 8_000) as u16;
-    loop {
-        let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let offset = (u32::from(start - 20_000) + u32::from(step)) % 10_000;
-        let port = 20_000 + u16::try_from(offset).unwrap_or(0);
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-        if std::net::TcpListener::bind(addr).is_ok() {
-            return addr;
-        }
-    }
+/// Claims a readiness address: the listener, and the address one port above it. The test cannot
+/// listen on the address itself, because the fake must, so the claim is held on the neighbouring
+/// port. A port that is only tried and dropped is not reserved, and a concurrent test run would
+/// pick it too. The same scheme as `claim_ready_addr` in the unit tests of `src/serve/gateway.rs`,
+/// which uses the range below this one. Both lie below the ephemeral ranges, so `:0` binds never
+/// take these ports.
+fn claim_ready_addr() -> (std::net::TcpListener, SocketAddr) {
+    let at = |port: u16| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    (20_000..30_000)
+        .step_by(2)
+        .find_map(|port| {
+            let claim = std::net::TcpListener::bind(at(port)).ok()?;
+            // Skip a pair whose second port is in use, for example by a stray fake. Windows lets
+            // a test listen beside a program on 0.0.0.0, so look for an answer too.
+            let addr = at(port + 1);
+            listen_briefly(addr).ok()?;
+            TcpStream::connect(addr).is_err().then_some((claim, addr))
+        })
+        .expect("a free pair of ports")
 }
 
 impl Gw {
@@ -802,7 +855,18 @@ impl Gw {
     }
 
     fn assert_gone(&self) {
-        std::net::TcpListener::bind(self.readiness).expect("the gateway process is gone");
+        listen_briefly(self.readiness).expect("the gateway process is gone");
+    }
+}
+
+impl Drop for Gw {
+    /// Ends a fake that `serve` did not stop, and waits until it has given up its address. One
+    /// that has not bound it yet finds no behaviour file and ends by itself.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.behaviour);
+        while listen_briefly(self.readiness).is_err() {
+            std::thread::sleep(POLL);
+        }
     }
 }
 
@@ -811,21 +875,16 @@ fn add_gateway(world: &World, proxy_host: &str) -> Gw {
 }
 
 /// Adds a `gateway` section for the fake gateway to the world's engine config and writes its
-/// behaviour file, with `extra` keys laid over the defaults. A stray fake from a killed `serve`
-/// ends by itself after thirty seconds.
+/// behaviour file, with `extra` keys laid over the defaults.
 fn add_gateway_with(world: &World, proxy_host: &str, extra: &Value) -> Gw {
-    let serial = GATEWAY_TESTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let ready_addr = free_readiness_port();
+    let (claim, ready_addr) = claim_ready_addr();
     let readiness = ready_addr.to_string();
     let dump = world.dir.path("gateway-env.json");
-    let behaviour = world.dir.path("gateway-behaviour.json");
+    let behaviour = world.dir.path(GATEWAY_BEHAVIOUR);
     let mut body = json!({
         "readiness": readiness,
         "ready_after_ms": 300,
         "env_dump": dump.to_string_lossy(),
-        "max_lifetime_ms": 30_000,
     });
     for (key, value) in extra.as_object().unwrap() {
         body[key] = value.clone();
@@ -844,26 +903,41 @@ fn add_gateway_with(world: &World, proxy_host: &str, extra: &Value) -> Gw {
     Gw {
         dump,
         readiness: ready_addr,
-        _serial: serial,
+        behaviour,
+        _claim: claim,
     }
 }
 
-/// Runs `serve` for this world to its end and returns what it printed. For starts that fail, and
-/// for a gateway that dies while serving; the fake's lifetime limit bounds a hang.
-fn run_serve(world: &World) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_workcell"))
-        .args(["serve", "--config"])
-        .arg(world.config())
-        .arg("--workflows")
-        .arg(world.workflows())
-        .arg("--db")
-        .arg(world.db())
-        .arg("--auth-token-file")
-        .arg(world.token_file())
-        .args(["--listen", "127.0.0.1:0"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+/// For tests where `serve` must refuse before it launches the gateway: points the gateway command
+/// at a file that does not exist, so that a launch is a spawn error with another message. The fake
+/// itself could end before it wrote its dump, because its behaviour file is removed.
+fn make_gateway_unlaunchable(world: &World) {
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
+    config["gateway"]["command"] = json!(world.dir.path("no-such-agentgateway").to_string_lossy());
+    std::fs::write(world.config(), config.to_string()).unwrap();
+}
+
+/// Runs `serve` for this world to its end and returns what it printed. For starts that must fail:
+/// a server that listens instead is killed, and the caller sees its listening line.
+fn run_serve(world: &World) -> Output {
+    let mut server = world.spawn_serve();
+    let status = loop {
+        if let Some(status) = server.exited() {
+            break status;
+        }
+        if !server.stdout.lock().unwrap().is_empty() {
+            server.kill();
+            break server.wait_exit();
+        }
+        std::thread::sleep(POLL);
+    };
+    let (stdout, stderr) = server.drain();
+    Output {
+        status,
+        stdout: stdout.into_bytes(),
+        stderr: stderr.into_bytes(),
+    }
 }
 
 fn is_hex_key(key: &str) -> bool {
@@ -938,16 +1012,27 @@ fn the_session_key_does_not_reach_the_harness() {
 #[test]
 fn serve_listens_only_once_the_gateway_is_ready() {
     let world = World::new("gatewayready", &hello());
-    let gateway = add_gateway_with(&world, "127.0.0.1", &json!({"ready_after_ms": 1500}));
-    let spawned = Instant::now();
-    let server = world.serve();
-    // The fake starts after serve does, so its 1.5 s of not-ready begin after `spawned`. A serve
-    // that did not wait for it would be listening long before.
-    assert!(
-        spawned.elapsed() >= Duration::from_millis(1500),
-        "listening after only {:?}",
-        spawned.elapsed()
+    let go = world.dir.path("gateway-go");
+    let refused = world.dir.path("gateway-refused");
+    let ready = world.dir.path("gateway-ready");
+    let gateway = add_gateway_with(
+        &world,
+        "127.0.0.1",
+        &json!({
+            "ready_after_ms": 0,
+            "ready_when_exists": go.to_string_lossy(),
+            "refused_log": refused.to_string_lossy(),
+            "ready_marker": ready.to_string_lossy(),
+        }),
     );
+    let mut server = world.spawn_serve();
+    // The gateway is not ready until `go` exists. A second refused probe shows that serve got the
+    // first answer and went on waiting. A serve that does not wait prints its line instead.
+    server.await_refused_probes(&refused, 2);
+    assert!(!ready.exists());
+    std::fs::write(&go, "").unwrap();
+    server.await_listening();
+    assert!(ready.exists(), "listening without a 200 from the gateway");
     assert!(gateway.dump.exists());
     assert_eq!(server.get("/v1/runs").status, 200);
 }
@@ -955,17 +1040,23 @@ fn serve_listens_only_once_the_gateway_is_ready() {
 #[test]
 fn a_gateway_that_exits_before_it_is_ready_stops_serve_before_listening() {
     let world = World::new("gatewayearly", &hello());
+    // Never ready: nothing creates the file.
+    let never = world.dir.path("gateway-go");
     let gateway = add_gateway_with(
         &world,
         "127.0.0.1",
-        &json!({"ready_after_ms": 60_000, "exit_after_ms": 300}),
+        &json!({"ready_when_exists": never.to_string_lossy(), "exit_after_ms": 300}),
     );
     let output = run_serve(&world);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty(), "nothing is listening");
     let stderr = String::from_utf8_lossy(&output.stderr);
+    // Status 3 is the scripted exit. A fake that could not bind its port exits with another.
     assert!(
-        stderr.contains("the gateway exited before it was ready"),
+        stderr.lines().any(
+            |line| line.contains("the gateway exited before it was ready")
+                && line.ends_with(": 3)")
+        ),
         "{stderr}"
     );
     gateway.assert_gone();
@@ -974,24 +1065,25 @@ fn a_gateway_that_exits_before_it_is_ready_stops_serve_before_listening() {
 #[test]
 fn a_gateway_that_dies_while_serving_stops_serve_with_status_1() {
     let world = World::new("gatewaydies", &hello());
-    // Ready at once, then a crash a few seconds in: well after serve is up, with room for a slow
-    // machine to get ready first.
+    let crash = world.dir.path("gateway-crash");
+    // Ready at once; crashes when the test says so.
     let gateway = add_gateway_with(
         &world,
         "127.0.0.1",
-        &json!({"ready_after_ms": 0, "exit_after_ms": 4000}),
+        &json!({"ready_after_ms": 0, "exit_when_exists": crash.to_string_lossy()}),
     );
     let mut server = world.serve();
     assert_eq!(server.get("/v1/runs").status, 200);
+    std::fs::write(&crash, "").unwrap();
     // Nothing signals serve: it must end by itself.
-    let status = server.wait_exit(PATIENCE);
+    let status = server.wait_exit();
     assert_eq!(status.code(), Some(1));
-    assert!(
-        server.stderr.wait_for("the gateway exited while serving"),
-        "stderr: {:?}",
-        server.stderr_lines()
-    );
     gateway.assert_gone();
+    let (_, stderr) = server.stop_and_capture();
+    assert!(
+        stderr.contains("the gateway exited while serving"),
+        "stderr: {stderr}"
+    );
 }
 
 #[cfg(unix)]
@@ -1000,13 +1092,8 @@ fn a_terminated_serve_stops_the_gateway_and_exits_cleanly() {
     let world = World::new("gatewayterm", &hello());
     let gateway = add_gateway(&world, "127.0.0.1");
     let mut server = world.serve();
-    let pid = server.child.id().to_string();
-    let sent = Command::new("kill")
-        .args(["-TERM", &pid])
-        .status()
-        .expect("run kill");
-    assert!(sent.success());
-    let status = server.wait_exit(PATIENCE);
+    assert!(terminate(server.child.id()).success());
+    let status = server.wait_exit();
     assert_eq!(status.code(), Some(0), "{:?}", server.stderr_lines());
     // Serve returned only after it stopped the gateway.
     gateway.assert_gone();
@@ -1019,52 +1106,33 @@ fn a_terminated_serve_stops_the_gateway_and_exits_cleanly() {
 #[test]
 fn a_terminated_serve_that_is_still_waiting_for_the_gateway_stops_it_and_exits_cleanly() {
     let world = World::new("gatewaytermearly", &hello());
-    let gateway = add_gateway_with(&world, "127.0.0.1", &json!({"ready_after_ms": 25_000}));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_workcell"))
-        .args(["serve", "--config"])
-        .arg(world.config())
-        .arg("--workflows")
-        .arg(world.workflows())
-        .arg("--db")
-        .arg(world.db())
-        .arg("--auth-token-file")
-        .arg(world.token_file())
-        .args(["--listen", "127.0.0.1:0"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn workcell serve");
-    // The fake writes its dump first thing: it is running, and not ready for 25 s.
-    let deadline = Instant::now() + PATIENCE;
-    while !gateway.dump.exists() {
-        assert!(Instant::now() < deadline, "the gateway never started");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let sent = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()
-        .expect("run kill");
-    assert!(sent.success());
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("poll serve") {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("serve did not exit after SIGTERM");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(status.code(), Some(0));
+    // Never ready: nothing creates the file.
+    let never = world.dir.path("gateway-go");
+    let refused = world.dir.path("gateway-refused");
+    let gateway = add_gateway_with(
+        &world,
+        "127.0.0.1",
+        &json!({
+            "ready_when_exists": never.to_string_lossy(),
+            "refused_log": refused.to_string_lossy(),
+        }),
+    );
+    let mut server = world.spawn_serve();
+    // A refused probe: serve has started the gateway and is waiting for it.
+    server.await_refused_probes(&refused, 1);
+    assert!(terminate(server.child.id()).success());
+    let status = server.wait_exit();
+    assert_eq!(status.code(), Some(0), "{:?}", server.stderr_lines());
     gateway.assert_gone();
+    let (stdout, _) = server.stop_and_capture();
+    assert!(stdout.is_empty(), "it never listened: {stdout}");
 }
 
 #[test]
 fn something_already_on_the_readiness_address_refuses_to_start() {
     let world = World::new("gatewayinuse", &hello());
     let gateway = add_gateway(&world, "127.0.0.1");
+    make_gateway_unlaunchable(&world);
     // A stale listener, such as a gateway of an earlier serve, holds the readiness port.
     let _stale = std::net::TcpListener::bind(gateway.readiness).expect("occupy the port");
     let output = run_serve(&world);
@@ -1083,45 +1151,38 @@ fn without_a_gateway_section_serve_starts_no_gateway() {
     let world = World::new("nogateway", &hello());
     let server = world.serve();
     assert_eq!(server.get("/v1/runs").status, 200);
-    assert!(
-        !server
-            .stderr_lines()
-            .iter()
-            .any(|line| line.contains("gateway")),
-        "stderr: {:?}",
-        server.stderr_lines()
-    );
+    // The whole of stderr, read after the server is gone.
+    let (_, stderr) = server.stop_and_capture();
+    assert!(!stderr.contains("gateway"), "stderr: {stderr}");
 }
 
 #[test]
 fn a_proxy_host_that_does_not_resolve_to_loopback_refuses_to_start() {
     let world = World::new("gatewayhost", &hello());
-    let dump = add_gateway(&world, "workcell-test.invalid").dump;
-    let output = Command::new(env!("CARGO_BIN_EXE_workcell"))
-        .args(["serve", "--config"])
-        .arg(world.config())
-        .arg("--workflows")
-        .arg(world.workflows())
-        .arg("--db")
-        .arg(world.db())
-        .arg("--auth-token-file")
-        .arg(world.token_file())
-        .args(["--listen", "127.0.0.1:0"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let gateway = add_gateway(&world, "workcell-test.invalid");
+    make_gateway_unlaunchable(&world);
+    let output = run_serve(&world);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty(), "nothing is listening");
-    assert!(!dump.exists(), "the gateway must not have been started");
+    // A failed lookup and an answer that is not loopback both name the host.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the model proxy host workcell-test.invalid"),
+        "{stderr}"
+    );
+    assert!(
+        !gateway.dump.exists(),
+        "the gateway must not have been started"
+    );
 }
 
 #[test]
 fn a_bad_command_line_exits_with_usage() {
-    let output = Command::new(env!("CARGO_BIN_EXE_workcell"))
-        .args(["serve", "--config", "only-this"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let output = output(Command::new(env!("CARGO_BIN_EXE_workcell")).args([
+        "serve",
+        "--config",
+        "only-this",
+    ]));
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage: workcell serve"));
 }
@@ -1258,11 +1319,6 @@ fn neither_the_token_nor_a_wrong_candidate_shows_in_the_output_or_in_a_refusal()
     let reply = server.get("/v1/runs/corrupt");
     assert_eq!(reply.status, 500, "{}", reply.body);
     replies.push(reply);
-    assert!(
-        server.stderr.wait_for("internal error"),
-        "stderr: {:?}",
-        server.stderr_lines()
-    );
 
     for reply in &replies {
         let response = format!("{:?}\n{}", reply.headers, reply.body);
@@ -1353,26 +1409,13 @@ fn under_srt_the_token_file_is_denied_to_the_harness() {
     std::fs::write(world.config(), config.to_string()).unwrap();
     // The session directory, with the record in it, is removed when the run ends, so a wait after
     // the agent step keeps the run going while the record is read.
-    let workflow = workflow_text(&world.dir) + "  - hold:\n      wait: PT600S\n";
+    let workflow = workflow_text(&world.dir) + "  - hold:\n      wait: PT24H\n";
     std::fs::write(world.workflows().join("demo.yaml"), workflow).unwrap();
 
     let server = world.serve();
     let started = server.post_run(&json!({"workflow": WORKFLOW_NAME, "run_id": "r"}));
     assert_eq!(started.status, 202, "{}", started.body);
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let run = server.get("/v1/runs/r").json();
-        if run["steps"][0]["state"] == "completed" {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline && run["state"] != "failed",
-            "the agent step did not complete: {run}; stderr {:?}",
-            server.stderr_lines()
-        );
-        // The API has no event to wait on; poll.
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    server.wait_agent_step("r");
 
     let absolute = std::path::absolute(world.token_file()).unwrap();
     let canonical = std::fs::canonicalize(world.token_file()).unwrap();

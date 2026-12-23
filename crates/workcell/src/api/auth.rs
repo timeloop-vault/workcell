@@ -376,19 +376,21 @@ mod tests {
     fn a_fifo_is_refused_without_waiting_for_a_writer() {
         let dir = TempDir::new("fifo");
         let path = dir.0.join("token");
-        let made = std::process::Command::new("mkfifo")
-            .args(["-m", "600"])
-            .arg(&path)
-            .status()
-            .unwrap();
+        let made = {
+            // No spawn while another test listens briefly on a readiness address.
+            let _no_listener = crate::SPAWN_OR_LISTEN
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::process::Command::new("mkfifo")
+                .args(["-m", "600"])
+                .arg(&path)
+                .status()
+                .unwrap()
+        };
         assert!(made.success(), "mkfifo failed");
-        // On its own thread, so that a blocking open fails the test instead of hanging it.
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || sender.send(ApiToken::from_file(&path)));
-        let error = receiver
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the loader must not block on a FIFO")
-            .unwrap_err();
+        // No writer ever opens the FIFO, so returning at all shows that the loader did not wait
+        // for one. A blocking open would hang here, and `cargo test` names the hanging test.
+        let error = ApiToken::from_file(&path).unwrap_err();
         assert!(matches!(error, TokenError::NotRegular { .. }), "{error}");
     }
 

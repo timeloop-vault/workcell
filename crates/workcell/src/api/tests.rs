@@ -3,7 +3,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -56,11 +55,6 @@ impl Default for StubInner {
 }
 
 impl Stub {
-    /// Wait until one `block` step has started.
-    async fn entered(&self) {
-        within(self.inner.entered.acquire()).await.unwrap().forget();
-    }
-
     /// Let every `block` step through, now and later.
     fn release(&self) {
         self.inner.gate.add_permits(1_000);
@@ -98,13 +92,6 @@ impl StepExecutor for Stub {
             output: json!(format!("out:{}", request.name)),
         })
     }
-}
-
-/// Fail a test that would otherwise hang.
-async fn within<F: std::future::Future>(future: F) -> F::Output {
-    tokio::time::timeout(Duration::from_secs(30), future)
-        .await
-        .expect("timed out")
 }
 
 fn workflow(name: &str, steps: &[&str]) -> Workflow {
@@ -242,9 +229,19 @@ impl Rig {
         assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.text);
     }
 
+    /// Wait until one `block` step of the run `run_id` has started. Fails when the run ends
+    /// first.
+    async fn entered(&self, run_id: &str) {
+        tokio::select! {
+            biased;
+            permit = self.stub.inner.entered.acquire() => permit.unwrap().forget(),
+            () = self.registry.wait(run_id) => panic!("{run_id} ended without a blocked step"),
+        }
+    }
+
     /// Wait until the run is no longer active, then read its status over the API.
     async fn finished(&self, run_id: &str) -> Value {
-        within(self.registry.wait(run_id)).await;
+        self.registry.wait(run_id).await;
         let reply = self.get(&format!("/v1/runs/{run_id}")).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
         reply.json()
@@ -291,7 +288,7 @@ async fn start_answers_202_with_location_and_the_run() {
     assert_eq!(body["run_id"], "my-run");
     assert_eq!(body["state"], "running");
     assert!(body["output"].is_null() && body["error"].is_null());
-    rig.stub.entered().await;
+    rig.entered("my-run").await;
     rig.stub.release();
     assert_eq!(rig.finished("my-run").await["state"], "completed");
 }
@@ -324,10 +321,10 @@ async fn a_supplied_run_id_is_used() {
 async fn input_defaults_to_null_and_is_passed_to_the_run() {
     let rig = Rig::new();
     rig.post(r#"{"workflow":"slow","run_id":"no-input"}"#).await;
-    rig.stub.entered().await;
+    rig.entered("no-input").await;
     rig.post(r#"{"workflow":"slow","run_id":"with-input","input":{"n":[1,2]}}"#)
         .await;
-    rig.stub.entered().await;
+    rig.entered("with-input").await;
     rig.stub.release();
     rig.finished("no-input").await;
     rig.finished("with-input").await;
@@ -408,7 +405,7 @@ async fn a_workflow_the_engine_cannot_run_is_422_and_starts_nothing() {
 async fn the_same_run_id_is_409_while_running_and_after_it_finished() {
     let rig = Rig::new();
     rig.start("slow", "r").await;
-    rig.stub.entered().await;
+    rig.entered("r").await;
     let again = rig.post(r#"{"workflow":"slow","run_id":"r"}"#).await;
     again.assert_error(StatusCode::CONFLICT, "run_exists");
 
@@ -479,7 +476,7 @@ async fn bad_request_bodies_are_400_invalid_request() {
 async fn status_shows_running_then_completed_with_steps_and_output() {
     let rig = Rig::new();
     rig.start("slow", "r").await;
-    rig.stub.entered().await;
+    rig.entered("r").await;
     let running = rig.get("/v1/runs/r").await.json();
     assert_eq!(running["state"], "running");
     assert_eq!(running["workflow"], "slow");
@@ -657,7 +654,7 @@ async fn list_returns_every_run_oldest_first() {
     rig.start("broken", "second").await;
     rig.finished("second").await;
     rig.start("slow", "third").await;
-    rig.stub.entered().await;
+    rig.entered("third").await;
 
     let reply = rig.get("/v1/runs").await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -825,7 +822,7 @@ async fn the_right_token_gives_each_route_its_normal_answer_in_any_case_of_the_s
             assert_eq!(reply.status, expected, "{scheme}: {method} {uri}");
             assert!(!reply.headers.contains_key(header::WWW_AUTHENTICATE));
             if method == "POST" {
-                within(rig.registry.wait("r")).await;
+                rig.registry.wait("r").await;
             }
         }
     }

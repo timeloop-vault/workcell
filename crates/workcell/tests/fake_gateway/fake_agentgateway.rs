@@ -7,20 +7,29 @@
 //!   "readiness": "127.0.0.1:15021",
 //!   "ready_after_ms": 0,
 //!   "exit_after_ms": null,
+//!   "exit_when_exists": null,
+//!   "ready_when_exists": null,
+//!   "refused_log": null,
+//!   "ready_marker": null,
 //!   "env_dump": "/path/to/dump.json",
-//!   "max_lifetime_ms": 120000
+//!   "max_lifetime_ms": null
 //! }
 //! ```
 //!
-//! `readiness` is where it serves `GET /healthz/ready` (503 until `ready_after_ms` has passed,
-//! then 200). `exit_after_ms`, when set, makes it exit with status 3 after that long, to simulate
-//! a crash. `env_dump`, when set, is written first: the names and values of its environment
+//! `readiness` is where it serves `GET /healthz/ready` (503 until `ready_after_ms` has passed
+//! and, when `ready_when_exists` is set, that file exists; then 200). Each 503 appends a line to
+//! `refused_log`, and each 200 writes `ready_marker`, both before the answer is sent.
+//! `exit_after_ms`, when set, makes it exit with status 3 after that long, to simulate a crash;
+//! `exit_when_exists` does the same once that file exists. `env_dump`, when set, is written first: the names and values of its environment
 //! variables and its arguments (test values only), the `SESSION_KEY` value and its length.
-//! `max_lifetime_ms` (default two
-//! minutes) stops a stray fake from outliving a killed test.
+//!
+//! The fake exits once its behaviour file is gone: removing the file is how a test ends a fake
+//! that nothing else stopped. `max_lifetime_ms` (default twelve hours) is only a leak guard for a
+//! test process that was itself killed and removed nothing; no test outcome depends on it.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -60,15 +69,20 @@ fn main() {
         .expect("non-blocking listener");
     let ready_after = millis("ready_after_ms").unwrap_or_default();
     let exit_after = millis("exit_after_ms");
-    let lifetime = millis("max_lifetime_ms").unwrap_or(Duration::from_secs(120));
+    let file = |key: &str| behaviour[key].as_str().map(Path::new);
+    let exit_when = file("exit_when_exists");
+    let ready_when = file("ready_when_exists");
+    let refused_log = file("refused_log");
+    let ready_marker = file("ready_marker");
+    let lifetime = millis("max_lifetime_ms").unwrap_or(Duration::from_hours(12));
     eprintln!("fake-agentgateway: started");
     loop {
         let age = started.elapsed();
-        if exit_after.is_some_and(|limit| age >= limit) {
+        if exit_after.is_some_and(|limit| age >= limit) || exit_when.is_some_and(Path::exists) {
             eprintln!("fake-agentgateway: crashing as scripted");
             std::process::exit(3);
         }
-        if age >= lifetime {
+        if age >= lifetime || !Path::new(path).exists() {
             std::process::exit(0);
         }
         match listener.accept() {
@@ -77,9 +91,21 @@ fn main() {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
                 let mut buffer = [0u8; 1024];
                 let _ = stream.read(&mut buffer);
-                let status = if age >= ready_after {
+                let ready = age >= ready_after && ready_when.is_none_or(Path::exists);
+                let status = if ready {
+                    if let Some(marker) = ready_marker {
+                        std::fs::write(marker, "").expect("write the ready marker");
+                    }
                     "200 OK"
                 } else {
+                    if let Some(log) = refused_log {
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(log)
+                            .and_then(|mut log| log.write_all(b"refused\n"))
+                            .expect("record the refused probe");
+                    }
                     "503 Service Unavailable"
                 };
                 let _ = write!(

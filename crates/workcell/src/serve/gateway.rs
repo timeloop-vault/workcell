@@ -36,6 +36,8 @@ const WATCH_POLL: Duration = Duration::from_millis(100);
 /// How long the gateway gets after TERM before KILL, and again after KILL before giving up.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const STOP_POLL: Duration = Duration::from_millis(50);
+/// How long the check for a listener already on the readiness address may take.
+const IN_USE_LIMIT: Duration = Duration::from_secs(1);
 /// How long resolving the model proxy host may take.
 const RESOLVE_LIMIT: Duration = Duration::from_secs(10);
 /// The longest forwarded gateway output line, in bytes; the rest of a longer line is dropped.
@@ -323,7 +325,7 @@ impl Drop for Shared {
             self.signal(false);
             // A bounded poll, not `wait()`: after a failed KILL the child may be stuck (for
             // example in uninterruptible sleep) and an unbounded wait would hang the drop.
-            wait_finished(self);
+            wait_finished(self, STOP_GRACE);
         }
     }
 }
@@ -339,8 +341,17 @@ impl Gateway {
     /// Launches the gateway without waiting for it. Refuses when something already listens on the
     /// readiness address: the probe would take that listener's answer for the new gateway's.
     pub fn spawn(config: &GatewayConfig) -> Result<Self, GatewayError> {
+        Self::spawn_checking_within(config, IN_USE_LIMIT)
+    }
+
+    /// [`Gateway::spawn`] with the time limit of the listener check as a parameter, so that a test
+    /// that needs the listener to be found does not depend on the machine's speed.
+    fn spawn_checking_within(
+        config: &GatewayConfig,
+        in_use_limit: Duration,
+    ) -> Result<Self, GatewayError> {
         let ready_addr = config.readiness_addr()?;
-        if StdTcpStream::connect_timeout(&ready_addr, Duration::from_secs(1)).is_ok() {
+        if StdTcpStream::connect_timeout(&ready_addr, in_use_limit).is_ok() {
             return Err(GatewayError::ReadinessInUse(ready_addr));
         }
         let (program, args) = launch_command(config);
@@ -443,12 +454,18 @@ impl Gateway {
     /// Stops the gateway and reaps it: TERM to its group, up to five seconds, then KILL. Blocks;
     /// meant to run after the runtime is gone. Reports on stderr when it cannot end the process.
     pub fn stop(self) {
+        self.stop_within(STOP_GRACE);
+    }
+
+    /// [`Gateway::stop`] with the grace as a parameter, so that a test can see that it waits for
+    /// the exit without depending on the machine's speed.
+    fn stop_within(self, grace: Duration) {
         let shared = &self.shared;
         if shared.finished().is_some() {
             return;
         }
         shared.signal(true);
-        if wait_finished(shared) {
+        if wait_finished(shared, grace) {
             return;
         }
         let _ = writeln!(
@@ -456,7 +473,7 @@ impl Gateway {
             "workcell: the gateway ignored TERM, killing it"
         );
         shared.signal(false);
-        if !wait_finished(shared) {
+        if !wait_finished(shared, grace) {
             let _ = writeln!(
                 io::stderr(),
                 "workcell: the gateway (pid {}) did not exit after KILL",
@@ -466,9 +483,9 @@ impl Gateway {
     }
 }
 
-/// Polls for the exit of the gateway for up to [`STOP_GRACE`].
-fn wait_finished(shared: &Shared) -> bool {
-    let deadline = Instant::now() + STOP_GRACE;
+/// Polls for the exit of the gateway for up to `grace`.
+fn wait_finished(shared: &Shared, grace: Duration) -> bool {
+    let deadline = Instant::now() + grace;
     loop {
         if shared.finished().is_some() {
             return true;
@@ -483,6 +500,7 @@ fn wait_finished(shared: &Shared) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SPAWN_OR_LISTEN;
 
     fn config(user: Option<HarnessUser>) -> GatewayConfig {
         GatewayConfig {
@@ -560,11 +578,6 @@ mod tests {
             })
     }
 
-    /// Held while a test spawns a fake or briefly listens on a readiness address. On Unix a child
-    /// forked in between has a copy of the listener until it execs, so the address would still
-    /// answer after the test dropped it.
-    static SPAWN_OR_LISTEN: Mutex<()> = Mutex::new(());
-
     /// Listens on `addr` and stops again. Works only when no process has the address.
     fn listen_briefly(addr: SocketAddr) -> io::Result<()> {
         let _no_spawn = locked(&SPAWN_OR_LISTEN);
@@ -589,10 +602,12 @@ mod tests {
             .find_map(|port| {
                 let claim = std::net::TcpListener::bind(at(port)).ok()?;
                 // Skip a pair whose second port some other program uses. Windows lets a test
-                // listen beside a program on 0.0.0.0, so look for an answer too.
+                // listen beside a program on 0.0.0.0, so look for an answer too. The connect has no
+                // time limit of its own: on Windows a refused loopback connect takes about 2 s,
+                // which is slow, not wrong.
                 let addr = at(port + 1);
                 listen_briefly(addr).ok()?;
-                let answers = StdTcpStream::connect_timeout(&addr, Duration::from_millis(100));
+                let answers = StdTcpStream::connect(addr);
                 answers.is_err().then_some(ReadyAddr {
                     addr,
                     _claim: claim,
@@ -613,8 +628,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut behaviour = behaviour;
         behaviour["readiness"] = ready.addr.to_string().into();
-        // A stray fake from a failed test ends by itself.
-        behaviour["max_lifetime_ms"] = 20_000.into();
+        // Only against leaks: the tests end their fakes themselves, and `Gateway` kills its child
+        // on drop. This ends a fake whose test process was killed.
+        behaviour["max_lifetime_ms"] = (4 * 60 * 60 * 1000).into();
         let file = dir.join("behaviour.json");
         std::fs::write(&file, behaviour.to_string()).unwrap();
         let mut config = config(None);
@@ -622,6 +638,18 @@ mod tests {
         config.config = file.to_string_lossy().into_owned();
         config.readiness = ready.addr.to_string();
         (config, ready, dir)
+    }
+
+    /// A limit that cannot fire, for the starts and stops that must not depend on the machine's
+    /// speed.
+    const NO_LIMIT: Duration = Duration::from_hours(24);
+
+    /// Returns once no process has `addr`: the fake holds it for as long as it lives. A fake that
+    /// is never ended hangs the test.
+    fn wait_until_gone(addr: SocketAddr) {
+        while listen_briefly(addr).is_err() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Starts the gateway and returns once it answers 200 on its readiness endpoint. A gateway
@@ -653,7 +681,7 @@ mod tests {
         assert!(began.elapsed() >= Duration::from_secs(2));
         assert!(error.to_string().contains("not ready within 2 seconds"));
         // The fake held the readiness port; it can be bound again only once the child is gone.
-        listen_briefly(ready.addr).expect("the gateway process is gone");
+        wait_until_gone(ready.addr);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -661,13 +689,13 @@ mod tests {
     fn a_gateway_that_exits_before_it_is_ready_is_reported() {
         let (config, ready, dir) =
             fake_config(serde_json::json!({"ready_after_ms": 600_000, "exit_after_ms": 200}));
-        let error = start(&config, Duration::from_secs(20)).err().unwrap();
+        let error = start(&config, NO_LIMIT).err().unwrap();
         // Status 3 is the scripted exit. A fake that could not bind its port exits with another.
         assert!(
             matches!(&error, GatewayError::ExitedDuringStart(status) if status.ends_with(": 3")),
             "{error}"
         );
-        listen_briefly(ready.addr).expect("the gateway process is gone");
+        wait_until_gone(ready.addr);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -752,7 +780,10 @@ mod tests {
         config.readiness = listener.local_addr().unwrap().to_string();
         // The command does not exist: the refusal must come before any launch.
         config.command = "/nonexistent/agentgateway".to_owned();
-        let error = Gateway::spawn(&config).err().unwrap();
+        // A check that gives up early would miss the listener and go on to the launch.
+        let error = Gateway::spawn_checking_within(&config, NO_LIMIT)
+            .err()
+            .unwrap();
         assert!(matches!(error, GatewayError::ReadinessInUse(_)), "{error}");
         assert!(error.to_string().contains("already listens"), "{error}");
     }
@@ -760,14 +791,15 @@ mod tests {
     #[test]
     fn dropping_a_running_gateway_kills_it_and_a_stopped_one_is_left_alone() {
         let (config, ready, dir) = fake_config(serde_json::json!({"ready_after_ms": 0}));
-        let gateway = start(&config, Duration::from_secs(20)).unwrap();
+        let gateway = start(&config, NO_LIMIT).unwrap();
         drop(gateway);
-        listen_briefly(ready.addr).expect("the dropped gateway process is gone");
+        wait_until_gone(ready.addr);
         // After a normal stop the child is reaped: dropping afterwards signals nothing.
-        let gateway = start(&config, Duration::from_secs(20)).unwrap();
+        let gateway = start(&config, NO_LIMIT).unwrap();
         let shared = Arc::clone(&gateway.shared);
-        gateway.stop();
-        assert!(shared.finished().is_some());
+        // With a grace that cannot fire, `stop` returns only once the child has ended.
+        gateway.stop_within(NO_LIMIT);
+        assert!(shared.finished().is_some(), "stop returned before the exit");
         drop(shared);
         let _ = std::fs::remove_dir_all(dir);
     }
