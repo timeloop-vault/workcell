@@ -44,7 +44,7 @@ docs/roadmap.md
 docs/adr/README.md        index + how to add an ADR
 docs/adr/template.md
 docs/adr/NNNN-title.md
-spikes/<name>/            throwaway; each ends with a proposed ADR (seven done, see Spikes)
+spikes/<name>/            throwaway; each ends with a proposed ADR (eight done, see Spikes)
 scripts/live-e2e/         live end-to-end bed: a colima/k3s pod (run.sh) or a plain Docker
                           container (container.sh), eight live checks, README
 ```
@@ -216,6 +216,8 @@ Completed spikes:
   [ADR-0026](docs/adr/0026-forge-token-only-in-agentgateway.md).
 - `spikes/visual-editor/`: a visual canvas editor over the workflow YAML.
   [ADR-0029](docs/adr/0029-visual-workflow-editor.md).
+- `spikes/remote-tools/`: a game built and run on a Windows machine with a GPU from a Linux cell,
+  in two ways. [ADR proposal](spikes/remote-tools/ADR-proposal.md).
 
 ## Docs and diagrams
 

@@ -1,0 +1,42 @@
+# Example configuration for `rt-server --config <path.toml>`. Placeholder values only.
+# Keep the real config and the token outside the repository, or under `local/` (ignored).
+# Unknown keys are an error. Top-level keys must stand above the first table.
+
+# Address to listen on. The MCP endpoint is http://<listen>/mcp.
+listen = "192.0.2.10:8700"
+# File holding the bearer token every request must present.
+token_file = 'C:\spike-work\token'
+# Holds `checkout/` and `jobs/<job_id>/`.
+work_dir = 'C:\spike-work'
+repo_url = "git@example.com:org/project.git"
+
+# A job ends as `lease_expired` if no `job_status` arrives for this long.
+lease_seconds = 120
+job_timeout_seconds = 900
+# Lines of the job log returned by `job_result`.
+log_tail_lines = 100
+
+# Optional extra environment for git only.
+# [git_env]
+# GIT_SSH_COMMAND = "ssh -i C:/spike-work/deploy_key -o IdentitiesOnly=yes"
+
+# Steps run in order. `cwd` is "checkout" or "work_dir". `{checkout}` and `{job_dir}` are
+# replaced in `argv`, in `env` values and in the screenshot `dir`.
+[[steps]]
+name = "build"
+argv = ["cmd", "/c", "echo", "hello"]
+timeout_seconds = 600
+cwd = "checkout"
+
+[[steps]]
+name = "run"
+argv = ["cmd", "/c", "echo", "{job_dir}"]
+timeout_seconds = 120
+cwd = "work_dir"
+env = { OUTPUT_DIR = "{job_dir}" }
+
+# Optional. After the steps, the newest file in `dir` whose name matches `glob`, written during
+# this job, is returned as the screenshot (PNG).
+[screenshot]
+dir = "{job_dir}"
+glob = "*.png"

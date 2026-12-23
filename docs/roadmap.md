@@ -310,26 +310,14 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     API.
 - Platforms and hardware: work that needs Windows, macOS or particular hardware. The design is in
   [`platforms-and-hardware.md`](platforms-and-hardware.md), with the decision in
-  [ADR-0033](adr/0033-linux-cells-and-named-external-environments.md). Nothing is built. Stages 1
-  and 2 are independent of each other.
+  [ADR-0033](adr/0033-linux-cells-and-named-external-environments.md). Nothing is built in the
+  product. Stages 1 and 2 are independent of each other.
   - Stage 0, done: the design, ADR-0033 (accepted) and the platform-support statement in the
     README.
-  - Stage 1, spike `spikes/remote-tools/`: a game project is developed in the cell and must run
-    on a Windows machine with a GPU. Which machine is the target, a throwaway VM or a dedicated
-    one, is decided when the spike is set up. The spike sends the work there, runs the game for a
-    short scripted
-    session, and brings back the log and a screenshot. It does this in two ways: a pushed commit
-    with a tool server in the environment, and SSH from the cell with a direct transfer of the
-    workspace. For each it reports what had to be installed on the target, the time a change takes
-    to arrive (a thing to measure), whether job code can read a credential and what the sandbox
-    allow-list needed. It also looks at agentgateway carrying the session with an injected
-    credential, at a job that is started, leased and asked about, at a timeout and an explicit
-    cancel, and at whether one build per loop pass is usable. It needs no unbuilt engine code. It
-    makes the commit, the push, the MCP route and the cell-side server by hand or as spike code,
-    because the route is undecided in
-    [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) and
-    [ADR-0024](adr/0024-a-workcell-runs-one-task.md). It is the smallest useful first step: it
-    tests the main mechanism before anything is built, and stage 3 needs it.
+  - Stage 1, done: a game was built and run on a Windows machine with a GPU, in two ways. Both
+    work, one added loopback entry suffices, and the tool server in the environment is proposed
+    first. See the [spike](../spikes/remote-tools/README.md) and the
+    [ADR proposal](../spikes/remote-tools/ADR-proposal.md).
   - Stage 2, CI over HTTP: an HTTP step starts a run in an existing CI system on a pushed commit,
     records the run id, polls and cancels. Starting a run has its own endpoint credential in the
     gateway, not a wider forge token. For a run that holds secrets, the CI definition is outside

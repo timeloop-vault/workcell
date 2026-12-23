@@ -1,0 +1,41 @@
+# Example configuration for `rt-bridge --config <path.toml>`. Placeholder values only.
+# Keep the real config, the key and the token outside the repository, or under `local/` (ignored).
+# Unknown keys are an error. Top-level keys must stand above the first table.
+
+# Address to listen on; loopback only. The MCP endpoint is http://<listen>/mcp.
+listen = "127.0.0.1:8701"
+# Optional: a file holding the bearer token every request must present. Without it, no check.
+# token_file = "/home/user/rt-bridge/token"
+# Local directory for per-job logs and fetched files.
+job_root = "/home/user/rt-bridge/jobs"
+# A job ends as `lease_expired` if no `job_status` arrives for this long.
+lease_seconds = 120
+job_timeout_seconds = 900
+# Lines of the job log returned by `job_result`.
+log_tail_lines = 100
+# Local directory that is sent to the target.
+workspace_dir = "/home/user/project"
+# Tar exclude patterns. This is the default.
+exclude = ["./.git", "./.godot"]
+# The ssh command up to the destination; the remote command line is added as one more argument.
+# No shell runs it, so write full paths, not `~`.
+ssh = ["ssh", "-i", "/home/user/rt-bridge/key", "-o", "BatchMode=yes", "user@192.0.2.10"]
+# Directory on the target; each job gets `<remote_root>\<job_id>\`.
+remote_root = 'C:\spike-work\bridge'
+# true: always send into `<remote_root>\ws` (old files stay). false: a fresh `ws` per job.
+reuse_remote_dir = false
+# Optional: a remote file fetched after the steps. Keep it under `{job}`, so an old one is never
+# taken for this job's.
+screenshot_remote = '{job}\shot.png'
+
+# Steps run in order, each a cmd.exe command line on the target. `{ws}` is the remote workspace
+# directory and `{job}` the remote per-job directory.
+[[remote_steps]]
+name = "build"
+command = 'cd /d "{ws}" && echo build'
+timeout_seconds = 600
+
+[[remote_steps]]
+name = "run"
+command = 'echo run > "{job}\run.txt"'
+timeout_seconds = 120

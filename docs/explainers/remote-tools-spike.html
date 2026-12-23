@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sending a cell's work to a Windows GPU machine</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfaf7;
+    --fg: #1f2328;
+    --muted: #57606a;
+    --accent: #0b5fc4;
+    --accent-2: #b35900;
+    --accent-3: #1a7f37;
+    --surface: #ffffff;
+    --border: #c9ced6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c;
+      --fg: #e6e8eb;
+      --muted: #a3acb8;
+      --accent: #6cb0ff;
+      --accent-2: #ffb454;
+      --accent-3: #6fdc8c;
+      --surface: #1d2229;
+      --border: #3a424d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 2rem 1rem 4rem;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 1.125rem;
+    line-height: 1.6;
+    text-align: left;
+  }
+  main { max-width: 64rem; margin: 0 auto; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; }
+  h2 { font-size: 1.4rem; margin: 2.5rem 0 1rem; }
+  a { color: var(--accent); }
+  .lede { color: var(--muted); margin: 0 0 1rem; }
+  .scene {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+    align-items: start;
+  }
+  @media (min-width: 52rem) {
+    .scene { grid-template-columns: 3fr 2fr; }
+  }
+  figure {
+    margin: 0;
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+  }
+  figure svg { width: 100%; height: auto; display: block; color: var(--fg); }
+  figcaption { margin-top: .75rem; font-weight: 600; }
+  .source { margin: .5rem 0 0; font-size: .9rem; color: var(--muted); }
+  .risk { border-left: 4px solid var(--accent-2); padding-left: 1rem; }
+  ol.steps { margin: 0; padding-left: 1.75rem; }
+  ol.steps li { margin-bottom: .9rem; padding-left: .25rem; }
+  ol.steps li::marker { color: var(--accent); font-weight: 700; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; background: var(--surface); }
+  th, td { border: 1px solid var(--border); padding: .5rem .75rem; text-align: left; vertical-align: top; }
+
+  /* Box, badge and arrow styling: variables and currentColor only. */
+  .box { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
+  .zone { fill: none; stroke: var(--muted); stroke-width: 2; stroke-dasharray: 8 6; }
+  .wall { fill: none; stroke: var(--fg); stroke-width: 3; }
+  .door { fill: var(--surface); stroke: var(--fg); stroke-width: 2.5; }
+  .warn { fill: var(--surface); stroke: var(--accent-2); stroke-width: 2.5; }
+  .badge { fill: var(--fg); }
+  .badge-n { fill: var(--bg); font: 700 15px system-ui, sans-serif; text-anchor: middle; }
+  .label { fill: currentColor; font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+  .small { fill: currentColor; font: 400 13px system-ui, sans-serif; text-anchor: middle; }
+  .left { text-anchor: start; }
+  .right { text-anchor: end; }
+  .tag { fill: var(--muted); font: 600 14px system-ui, sans-serif; text-anchor: start; }
+  .tag.right { text-anchor: end; }
+  .key { fill: none; stroke: var(--accent-2); stroke-width: 2.5; }
+
+  /* Three line styles: they differ by dash pattern as well as colour. */
+  .code { fill: none; stroke: var(--accent); stroke-width: 3; }
+  .cred { fill: none; stroke: var(--accent-2); stroke-width: 3; stroke-dasharray: 10 6; }
+  .result { fill: none; stroke: var(--accent-3); stroke-width: 4; stroke-dasharray: 1 7; stroke-linecap: round; }
+  .head-code { fill: var(--accent); }
+  .head-cred { fill: var(--accent-2); }
+  .head-result { fill: var(--accent-3); }
+
+  /* Figure 3 bar segments. */
+  .s1 { fill: var(--accent); }
+  .s2 { fill: var(--accent-2); }
+  .s3 { fill: var(--accent-3); }
+  .s4 { fill: var(--muted); }
+  .run { fill: var(--surface); stroke: var(--fg); stroke-width: 2; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sending a cell's work to a Windows GPU machine</h1>
+  <p class="lede">A spike sent the game SpellClimb from a Linux cell side to a personal Windows 11
+  PC with an NVIDIA GPU (trust class <code>personal</code>). It ran a short scripted session
+  and brought back the log and a screenshot. Both ways work end to end.</p>
+  <p class="risk">Measured on 2026-12-23. Cell and target were the same physical machine, so network
+  times are a best case. The game runs used no container and no sandbox: client, gateway and
+  cell-side tool server ran as one user, so the client could have read the token and key files.
+  The figures show where each part belongs. The sandbox results come from a separate test with a
+  dummy job.</p>
+  <p class="source">Renders <a href="../../spikes/remote-tools/README.md">spikes/remote-tools/README.md</a>.
+  The text there is authoritative; this page is not normative.</p>
+
+  <h2>Way (a): push a commit, run it with a tool server on the target</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 700 745" role="img" aria-label="In way (a) the code goes as a pushed commit through the gateway to the forge, a tool server on the Windows target fetches it with a read-only key that job code can read, and the log and screenshot come back through the gateway.">
+          <defs>
+            <marker id="c1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path class="head-code" d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="k1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path class="head-cred" d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="r1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path class="head-result" d="M0 0 L10 5 L0 10 z"/></marker>
+            <g id="key1"><circle cx="0" cy="0" r="6"/><path d="M6 0 H23 M17 0 V7 M23 0 V7"/></g>
+          </defs>
+
+          <rect class="wall" x="10" y="10" width="420" height="330" rx="16"/>
+          <text class="tag" x="26" y="32">Cell side (Linux)</text>
+          <rect class="zone" x="25" y="44" width="180" height="110" rx="12"/>
+          <text class="tag" x="37" y="64">Sandbox</text>
+          <rect class="box" x="40" y="80" width="150" height="60" rx="10"/>
+          <text class="label" x="115" y="106">Client</text>
+          <text class="small" x="115" y="126">harness's place</text>
+          <rect class="box" x="235" y="70" width="180" height="70" rx="10"/>
+          <text class="label" x="325" y="100">git</text>
+          <text class="small" x="325" y="122">run by hand</text>
+          <rect class="door" x="25" y="230" width="390" height="100" rx="12"/>
+          <text class="label" x="300" y="256">Gateway (agentgateway)</text>
+          <use href="#key1" class="key" x="245" y="282"/>
+          <text class="small left" x="278" y="287">forge token</text>
+          <use href="#key1" class="key" x="245" y="308"/>
+          <text class="small left" x="278" y="313">bearer token</text>
+
+          <rect class="box" x="510" y="215" width="180" height="130" rx="10"/>
+          <text class="label" x="600" y="285">Forge</text>
+
+          <rect class="zone" x="10" y="460" width="680" height="230" rx="14"/>
+          <text class="tag right" x="676" y="482">Windows environment (target)</text>
+          <rect class="box" x="60" y="505" width="224" height="80" rx="10"/>
+          <text class="label" x="172" y="540">Tool server</text>
+          <text class="small" x="172" y="562">rt-server</text>
+          <rect class="box" x="470" y="505" width="200" height="80" rx="10"/>
+          <text class="label" x="570" y="540">Game</text>
+          <text class="small" x="570" y="562">SpellClimb on the GPU</text>
+          <rect class="warn" x="30" y="605" width="640" height="72" rx="10"/>
+          <text class="small left" x="48" y="630">Rest on the target. Job code CAN read both.</text>
+          <use href="#key1" class="key" x="58" y="655"/>
+          <text class="small left" x="91" y="660">bearer token file</text>
+          <use href="#key1" class="key" x="318" y="655"/>
+          <text class="small left" x="351" y="660">read-only forge deploy key</text>
+
+          <line class="code" x1="325" y1="140" x2="325" y2="226" marker-end="url(#c1)"/>
+          <line class="code" x1="415" y1="258" x2="506" y2="258" marker-end="url(#c1)"/>
+          <line class="cred" x1="415" y1="297" x2="506" y2="297" marker-end="url(#k1)"/>
+          <line class="code" x1="90" y1="140" x2="90" y2="226" marker-end="url(#c1)"/>
+          <line class="code" x1="100" y1="330" x2="100" y2="501" marker-end="url(#c1)"/>
+          <line class="cred" x1="135" y1="330" x2="135" y2="501" marker-end="url(#k1)"/>
+          <line class="code" x1="545" y1="345" x2="287" y2="511" marker-end="url(#c1)"/>
+          <line class="cred" x1="284" y1="542" x2="600" y2="348" marker-end="url(#k1)"/>
+          <line class="code" x1="284" y1="530" x2="466" y2="530" marker-end="url(#c1)"/>
+          <line class="result" x1="470" y1="567" x2="290" y2="567" marker-end="url(#r1)"/>
+          <line class="result" x1="200" y1="503" x2="200" y2="335" marker-end="url(#r1)"/>
+          <line class="result" x1="150" y1="228" x2="150" y2="145" marker-end="url(#r1)"/>
+
+          <circle class="badge" cx="325" cy="185" r="13"/><text class="badge-n" x="325" y="190">1</text>
+          <text class="small left" x="344" y="182">commit,</text>
+          <text class="small left" x="344" y="199">push</text>
+          <circle class="badge" cx="461" cy="277" r="13"/><text class="badge-n" x="461" y="282">2</text>
+          <circle class="badge" cx="90" cy="185" r="13"/><text class="badge-n" x="90" y="190">3</text>
+          <text class="small right" x="72" y="182">start</text>
+          <text class="small right" x="72" y="199">job</text>
+          <circle class="badge" cx="117" cy="395" r="13"/><text class="badge-n" x="117" y="400">4</text>
+          <text class="small right" x="84" y="392">call +</text>
+          <text class="small right" x="84" y="409">bearer</text>
+          <circle class="badge" cx="420" cy="441" r="13"/><text class="badge-n" x="420" y="446">5</text>
+          <text class="small right" x="452" y="392">fetch commit</text>
+          <text class="small left" x="530" y="426">with deploy key</text>
+          <circle class="badge" cx="360" cy="530" r="13"/><text class="badge-n" x="360" y="535">6</text>
+          <text class="small left" x="380" y="522">import, run</text>
+          <circle class="badge" cx="410" cy="567" r="13"/><text class="badge-n" x="410" y="572">7</text>
+          <text class="small right" x="392" y="590">log, frames</text>
+          <circle class="badge" cx="200" cy="430" r="13"/><text class="badge-n" x="200" y="435">8</text>
+          <circle class="badge" cx="150" cy="185" r="13"/><text class="badge-n" x="150" y="190">8</text>
+          <text class="small left" x="168" y="190">result</text>
+
+          <line class="code" x1="20" y1="722" x2="80" y2="722"/>
+          <text class="small left" x="90" y="727">code, or a call to run it</text>
+          <line class="cred" x1="300" y1="722" x2="360" y2="722"/>
+          <text class="small left" x="370" y="727">credential in use</text>
+          <line class="result" x1="520" y1="722" x2="580" y2="722"/>
+          <text class="small left" x="592" y="727">result</text>
+        </svg>
+        <figcaption>Figure 1: Way (a): a pushed commit and a tool server in the environment.</figcaption>
+      </figure>
+      <p class="source">Renders <code>spikes/remote-tools/README.md</code>, sections "What was run",
+      "Way (a)", "Jobs", "agentgateway carrying the MCP session" and "Done by hand"; the text there
+      is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li>The cell side commits and pushes. The push goes to the gateway. In the spike this was
+      plain <code>git</code>, run by hand; the engine cannot do it yet.</li>
+      <li>The gateway injects the forge token and passes the push to the forge.</li>
+      <li>The client (<code>rt-cell</code>) calls the tool through the gateway to start a job for
+      that commit. It holds no credential. It then polls the job, which also renews the lease.</li>
+      <li>The gateway injects the bearer token and forwards the call to <code>rt-server</code> on
+      the target.</li>
+      <li><code>rt-server</code> fetches the commit from the forge with a read-only deploy key.</li>
+      <li>It imports the project and runs the game.</li>
+      <li>The game writes its log and frames. Frame 299 is the screenshot.</li>
+      <li>The log tail and the screenshot go back through the gateway to the client.</li>
+    </ol>
+  </section>
+
+  <h2>Way (b): SSH from the cell side, send the workspace directly</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 700 695" role="img" aria-label="In way (b) a tool server on the cell side holds the SSH key, sends the workspace as a tar stream to the Windows target and fetches the results, so no forge is used and no credential of the cell rests on the target.">
+          <defs>
+            <marker id="c2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path class="head-code" d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="k2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path class="head-cred" d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="r2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path class="head-result" d="M0 0 L10 5 L0 10 z"/></marker>
+          </defs>
+
+          <rect class="wall" x="10" y="10" width="680" height="335" rx="16"/>
+          <text class="tag" x="26" y="32">Cell side (Linux)</text>
+          <rect class="zone" x="25" y="44" width="180" height="110" rx="12"/>
+          <text class="tag" x="37" y="64">Sandbox</text>
+          <rect class="box" x="40" y="80" width="150" height="60" rx="10"/>
+          <text class="label" x="115" y="106">Client</text>
+          <text class="small" x="115" y="126">harness's place</text>
+          <rect class="door" x="25" y="230" width="200" height="100" rx="12"/>
+          <text class="label" x="125" y="262">Gateway</text>
+          <use href="#key1" class="key" x="48" y="298"/>
+          <text class="small left" x="82" y="303">bearer token</text>
+          <rect class="box" x="435" y="230" width="240" height="100" rx="10"/>
+          <text class="label" x="555" y="254">Tool server (rt-bridge)</text>
+          <text class="small" x="555" y="275">reads the workspace</text>
+          <use href="#key1" class="key" x="500" y="303"/>
+          <text class="small left" x="534" y="308">SSH key</text>
+
+          <rect class="zone" x="10" y="420" width="680" height="220" rx="14"/>
+          <text class="tag" x="26" y="444">Windows environment (target)</text>
+          <rect class="box" x="60" y="480" width="220" height="80" rx="10"/>
+          <text class="label" x="170" y="515">Game</text>
+          <text class="small" x="170" y="537">SpellClimb on the GPU</text>
+          <rect class="box" x="430" y="480" width="230" height="80" rx="10"/>
+          <text class="label" x="545" y="515">SSH server</text>
+          <text class="small" x="545" y="537">no spike software</text>
+          <rect class="zone" x="30" y="585" width="640" height="40" rx="10"/>
+          <text class="small" x="350" y="610">No credential of the cell's rests here.</text>
+
+          <line class="code" x1="90" y1="140" x2="90" y2="226" marker-end="url(#c2)"/>
+          <line class="code" x1="225" y1="250" x2="431" y2="250" marker-end="url(#c2)"/>
+          <line class="cred" x1="225" y1="284" x2="431" y2="284" marker-end="url(#k2)"/>
+          <line class="code" x1="470" y1="330" x2="470" y2="476" marker-end="url(#c2)"/>
+          <line class="cred" x1="505" y1="330" x2="505" y2="476" marker-end="url(#k2)"/>
+          <line class="code" x1="430" y1="500" x2="284" y2="500" marker-end="url(#c2)"/>
+          <line class="result" x1="282" y1="542" x2="424" y2="542" marker-end="url(#r2)"/>
+          <line class="result" x1="600" y1="478" x2="600" y2="335" marker-end="url(#r2)"/>
+          <line class="result" x1="433" y1="317" x2="230" y2="317" marker-end="url(#r2)"/>
+          <line class="result" x1="150" y1="228" x2="150" y2="145" marker-end="url(#r2)"/>
+
+          <circle class="badge" cx="90" cy="185" r="13"/><text class="badge-n" x="90" y="190">1</text>
+          <text class="small right" x="72" y="182">start</text>
+          <text class="small right" x="72" y="199">job</text>
+          <circle class="badge" cx="330" cy="267" r="13"/><text class="badge-n" x="330" y="272">2</text>
+          <text class="small" x="330" y="238">call + bearer</text>
+          <circle class="badge" cx="488" cy="385" r="13"/><text class="badge-n" x="488" y="390">3</text>
+          <text class="small right" x="455" y="382">tar of the workspace,</text>
+          <text class="small right" x="455" y="399">SSH key login</text>
+          <circle class="badge" cx="355" cy="500" r="13"/><text class="badge-n" x="355" y="505">4</text>
+          <text class="small" x="355" y="478">import, run</text>
+          <circle class="badge" cx="355" cy="542" r="13"/><text class="badge-n" x="355" y="547">5</text>
+          <text class="small" x="355" y="573">log, frames</text>
+          <circle class="badge" cx="600" cy="385" r="13"/><text class="badge-n" x="600" y="390">6</text>
+          <text class="small left" x="618" y="390">fetch</text>
+          <circle class="badge" cx="330" cy="317" r="13"/><text class="badge-n" x="330" y="322">7</text>
+          <circle class="badge" cx="150" cy="185" r="13"/><text class="badge-n" x="150" y="190">7</text>
+          <text class="small left" x="168" y="190">result</text>
+
+          <line class="code" x1="20" y1="672" x2="80" y2="672"/>
+          <text class="small left" x="90" y="677">code, or a call to run it</text>
+          <line class="cred" x1="300" y1="672" x2="360" y2="672"/>
+          <text class="small left" x="370" y="677">credential in use</text>
+          <line class="result" x1="520" y1="672" x2="580" y2="672"/>
+          <text class="small left" x="592" y="677">result</text>
+        </svg>
+        <figcaption>Figure 2: Way (b): SSH from the cell with a direct transfer.</figcaption>
+      </figure>
+      <p class="source">Renders <code>spikes/remote-tools/README.md</code>, sections "Way (b)",
+      "The two ways side by side", "The desktop question", "agentgateway carrying the MCP session"
+      and "Reproduce"; the text there is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li>The client calls the tool through the gateway to start a job. It holds no credential. It
+      then polls the job. No forge is involved.</li>
+      <li>The gateway injects the bearer token and forwards the call to <code>rt-bridge</code>, a
+      tool server on the cell side.</li>
+      <li><code>rt-bridge</code> sends the workspace as a tar stream over SSH. The SSH key rests
+      only here. It is used to log in and never reached the target.</li>
+      <li>Over SSH, the project is imported and the game is run. The process has no window on the
+      logged-in desktop, but it renders on the GPU.</li>
+      <li>The game writes its log and frames on the target.</li>
+      <li><code>rt-bridge</code> fetches the screenshot from the target.</li>
+      <li>The result goes back through the gateway to the client.</li>
+    </ol>
+  </section>
+
+  <h2>What one loop pass costs</h2>
+  <figure>
+    <svg viewBox="0 0 700 270" role="img" aria-label="In a warm pass both ways spend most of the time in the run of the game, about 70 seconds out of about 76 to 78, and only a few seconds getting the change to the target.">
+      <text class="label left" x="10" y="24">Way (a): 77.6 s from edit to result</text>
+      <rect class="s1" x="10" y="36" width="9.1" height="34"/>
+      <rect class="s2" x="19.1" y="36" width="14.7" height="34"/>
+      <rect class="s3" x="33.8" y="36" width="25.2" height="34"/>
+      <rect class="run" x="59" y="36" width="493.5" height="34"/>
+      <text class="small" x="305" y="58">run with 300 frames: 70.5 s</text>
+      <rect class="s1" x="10" y="84" width="14" height="14"/><text class="small left" x="30" y="96">commit and push 1.3 s</text>
+      <rect class="s2" x="200" y="84" width="14" height="14"/><text class="small left" x="220" y="96">fetch 2.1 s</text>
+      <rect class="s3" x="320" y="84" width="14" height="14"/><text class="small left" x="340" y="96">import 3.6 s</text>
+
+      <text class="label left" x="10" y="144">Way (b): 75.6 s from edit to result</text>
+      <rect class="s1" x="10" y="156" width="21" height="34"/>
+      <rect class="s3" x="31" y="156" width="30.1" height="34"/>
+      <rect class="run" x="61.1" y="156" width="473.2" height="34"/>
+      <rect class="s4" x="535.3" y="156" width="1.5" height="34"/>
+      <text class="small" x="298" y="178">run: 67.6 s</text>
+      <rect class="s1" x="10" y="204" width="14" height="14"/><text class="small left" x="30" y="216">send 3.0 s</text>
+      <rect class="s3" x="200" y="204" width="14" height="14"/><text class="small left" x="220" y="216">import 4.3 s</text>
+      <rect class="s4" x="320" y="204" width="14" height="14"/><text class="small left" x="340" y="216">fetch 0.2 s</text>
+
+      <text class="small left" x="10" y="255">Frame writing is most of the run (inferred).</text>
+    </svg>
+    <figcaption>Figure 3: What one loop pass costs.</figcaption>
+  </figure>
+  <p>These are warm passes, median of 3, drawn to the same scale. Way (a): commit and push 1.3 s,
+  fetch 2.1 s, import 3.6 s, run with 300 frames 70.5 s. Way (b): send 3.0 s, import 4.3 s, run
+  67.6 s, fetch 0.2 s. Each number is its own median, so the parts do not add up exactly to the
+  total.</p>
+  <p>Frame writing is most of the run (inferred). In a 300-frame run done by hand (72 s), Godot reported 230 ms
+  per frame for PNG encoding and 0.22 ms per frame for GPU rendering. So a faster loop for this
+  project would probably have to shorten the run or the capture first. That rests on one project on
+  one machine.</p>
+  <p class="source">Renders <code>spikes/remote-tools/README.md</code>, sections "Way (a)",
+  "Way (b)" and "One build per loop pass"; the text there is authoritative.</p>
+
+  <h2>Side by side</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Item</th>
+          <th scope="col">(a) pushed commit, server on target</th>
+          <th scope="col">(b) SSH from the cell, direct transfer</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Installed on the target for this way</th>
+          <td><code>rt-server.exe</code>, config, bearer token file, read-only deploy key,
+          <code>known_hosts</code> (git and Godot were already there)</td>
+          <td>Nothing more than the SSH setup (Godot was already there)</td>
+        </tr>
+        <tr>
+          <th scope="row">Time for a change to arrive</th>
+          <td>3.4 s: commit and push 1.3 s, fetch 2.1 s</td>
+          <td>3.0 s: send of the whole workspace</td>
+        </tr>
+        <tr>
+          <th scope="row">Can job code read a credential?</th>
+          <td>Yes: the bearer token file and the deploy key</td>
+          <td>None found: the SSH key never reached the target</td>
+        </tr>
+        <tr>
+          <th scope="row">Sandbox allow-list</th>
+          <td>One added loopback entry for the gateway's tool listener; nothing else</td>
+          <td>One added loopback entry for the gateway's tool listener; nothing else</td>
+        </tr>
+        <tr>
+          <th scope="row">What a result is tied to</th>
+          <td>A commit id</td>
+          <td>A sha256 of the tar stream that was sent, not a commit</td>
+        </tr>
+        <tr>
+          <th scope="row">What cancel does</th>
+          <td>Job processes ended within seconds, though the server's tree kill itself was
+          refused</td>
+          <td>The cell reports cancelled at once, but the game on Windows runs on to its end</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>The sandbox row was measured in the live container bed, on a separate Linux machine, with a
+  dummy job. The sandboxed client must also go through the sandbox runtime's proxy. Any process in
+  the sandbox can then call the tool route with no credential, because the gateway adds it.</p>
+  <p class="source">Renders <code>spikes/remote-tools/README.md</code>, sections "The two ways side
+  by side", "Way (b)", "Jobs" and "Sandbox allow-list"; the text there is authoritative.</p>
+</main>
+</body>
+</html>

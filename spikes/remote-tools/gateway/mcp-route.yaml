@@ -1,0 +1,22 @@
+# agentgateway 1.8.1: one loopback MCP route to rt-server, with the bearer token added here.
+# run-gateway.sh fills in @BACKEND_HOST@, @BACKEND_PORT@ and @TOKEN_FILE@.
+config:
+  adminAddr: 127.0.0.1:19200      # admin UI and config dump; loopback only
+  readinessAddr: 127.0.0.1:19201  # readiness probe; the default listens on all interfaces
+  statsAddr: 127.0.0.1:19202      # metrics; the default listens on all interfaces
+gateways:                         # this form, unlike `binds`, can choose the listen address
+  rt:
+    port: 4200
+    bindAddress: 127.0.0.1        # the default listens on all interfaces
+routes:
+- gateways: rt
+  backends:
+  - mcp:                          # the gateway speaks MCP on both sides
+      targets:
+      - name: rt                  # required; would prefix tool names only with several targets
+        mcp: {host: "@BACKEND_HOST@", port: @BACKEND_PORT@, path: /mcp}  # Streamable HTTP
+        policies:
+          backendAuth:            # credential for the backend; overwrites the client's header
+            key:
+              value: {file: "@TOKEN_FILE@"}  # read from a file, never inline or from env
+              location: {header: {name: Authorization, prefix: "Bearer "}}  # where it goes
