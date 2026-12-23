@@ -8,6 +8,7 @@
 //! The tests set no time limits. They wait for a line, a file, an HTTP answer or the exit of a
 //! process, and a wait also ends when `serve` exits. A hang is stopped by the CI job timeout.
 
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use serde_json::{Value, json};
 use workcell_engine::{EventKind, EventLog, NewEvent, parse_workflow};
 
 /// The pause between two looks at something a test waits for. It cannot change a result.
-const POLL: Duration = Duration::from_millis(10);
+const POLL: Duration = Duration::from_millis(50);
 
 /// The fake gateway's behaviour file in a world's directory. The fake exits once it is gone.
 const GATEWAY_BEHAVIOUR: &str = "gateway-behaviour.json";
@@ -244,11 +245,17 @@ fn capture(pipe: impl Read + Send + 'static) -> (Lines, std::thread::JoinHandle<
     (lines, reader)
 }
 
+/// One HTTP/1.1 connection to a server.
+type Connection = BufReader<TcpStream>;
+
 /// A running `workcell serve`, killed when dropped.
 struct Server {
     child: Child,
     port: u16,
     addr: SocketAddr,
+    /// The connection `request` keeps between requests. A connection per request leaves each one
+    /// in `TIME_WAIT`, and polling then uses up ports that every process on the machine shares.
+    connection: RefCell<Option<Connection>>,
     stdout: Lines,
     stderr: Lines,
     /// The threads reading the two pipes.
@@ -275,6 +282,7 @@ impl Server {
             child,
             port: 0,
             addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            connection: RefCell::new(None),
             stdout,
             stderr,
             readers: vec![stdout_reader, stderr_reader],
@@ -372,12 +380,14 @@ impl Server {
         let _ = self.child.wait();
     }
 
-    /// A request with the right token.
+    /// A request with the right token, on the kept connection.
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> Reply {
-        self.request_with(method, path, &[&format!("Bearer {TOKEN}")], body)
+        let authorization = format!("Authorization: Bearer {TOKEN}\r\n");
+        self.exchange(&self.request_text(method, path, &authorization, body))
     }
 
-    /// A request with exactly these `Authorization` header values, sent as written.
+    /// A request with exactly these `Authorization` header values, sent as written, on a
+    /// connection of its own: the server may close one after a refusal.
     fn request_with(
         &self,
         method: &str,
@@ -385,23 +395,70 @@ impl Server {
         authorization: &[&str],
         body: Option<&str>,
     ) -> Reply {
-        let authorization: String = authorization
-            .iter()
-            .map(|value| ["Authorization: ", value, "\r\n"].concat())
+        let headers: String = std::iter::once("Connection: close\r\n".to_owned())
+            .chain(
+                authorization
+                    .iter()
+                    .map(|value| ["Authorization: ", value, "\r\n"].concat()),
+            )
             .collect();
         let mut stream = TcpStream::connect(self.addr).expect("connect to the server");
-        let body = body.unwrap_or_default();
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
-             {authorization}\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            self.addr,
-            body.len()
-        );
+        let request = self.request_text(method, path, &headers, body);
         stream.write_all(request.as_bytes()).unwrap();
         let mut raw = Vec::new();
         stream.read_to_end(&mut raw).expect("read the response");
         Reply::parse(&raw)
+    }
+
+    /// The bytes of a request. `headers` are whole lines, each ending in CRLF.
+    fn request_text(&self, method: &str, path: &str, headers: &str, body: Option<&str>) -> String {
+        let body = body.unwrap_or_default();
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\n\
+             {headers}\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            self.addr,
+            body.len()
+        )
+    }
+
+    /// Sends `request` on the kept connection, else on a new one, and reads one response, which
+    /// ends after its `Content-Length`. Nothing is sent twice: a server that reads a request and
+    /// drops the connection fails the test.
+    fn exchange(&self, request: &str) -> Reply {
+        let mut connection = self.connection.borrow_mut().take().unwrap_or_else(|| {
+            BufReader::new(TcpStream::connect(self.addr).expect("connect to the server"))
+        });
+        connection
+            .get_mut()
+            .write_all(request.as_bytes())
+            .expect("send the request");
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let read = connection
+                .read_until(b'\n', &mut head)
+                .expect("read the response");
+            assert!(read > 0, "the response ended in its head");
+        }
+        let mut reply = Reply::parse(&head);
+        let length = reply
+            .header("content-length")
+            .and_then(|value| value.parse().ok())
+            .expect("a Content-Length");
+        let mut body = vec![0; length];
+        connection.read_exact(&mut body).expect("read the response");
+        reply.body = String::from_utf8_lossy(&body).into_owned();
+        let close = reply
+            .header("connection")
+            .is_some_and(|value| value.eq_ignore_ascii_case("close"));
+        if !close {
+            assert!(
+                connection.buffer().is_empty(),
+                "the server sent more than Content-Length"
+            );
+            *self.connection.borrow_mut() = Some(connection);
+        }
+        reply
     }
 
     fn get(&self, path: &str) -> Reply {
@@ -1476,7 +1533,7 @@ fn under_srt_the_token_file_is_denied_to_a_command_step() {
             server.stderr_lines()
         );
         // The API has no event to wait on; poll.
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(POLL);
     }
 
     let absolute = std::path::absolute(world.token_file()).unwrap();
