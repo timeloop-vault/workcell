@@ -17,6 +17,9 @@ agents:
 # ADR-0022: owned by the control-plane uid (start.sh creates it), traversable by the harness uid.
 sessions_root: /var/lib/wce2e/sessions/runs
 harness_user: {uid: 1000, gid: 1000}
+# Where command steps run (ADR-0034). serve creates it; no command_allowed_domains, so they have
+# no network.
+workspace: /work/command
 secrets:
   wce2e-model-token:
     file: /run/secrets/wce2e/token

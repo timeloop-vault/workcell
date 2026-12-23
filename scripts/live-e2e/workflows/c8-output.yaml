@@ -1,0 +1,11 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c8-output
+  version: 0.1.0
+do:
+  - s:
+      run:
+        shell:
+          command: |
+            head -c 3000000 /dev/zero | tr '\0' a

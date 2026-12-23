@@ -1,9 +1,14 @@
 # Live end-to-end bed
 
 This bed runs Workcell for real, once, on one machine. It starts one strict unit, runs
-`workcell serve` (which starts agentgateway itself) in it, and makes seven live checks with a real Claude
-subscription token, real Claude Code under srt and the real Anthropic API. It has two modes
-(pod and container). They share the config, the workflow and the in-container check scripts.
+`workcell serve` (which starts agentgateway itself) in it, and makes eight live checks with a real Claude
+subscription token, real Claude Code under srt and the real Anthropic API. Check 8, the command
+step, needs no model and no token. On 2026-12-23, on the final code, all its nine assertions passed
+in the pod bed (srt 0.0.83) on an image with bubblewrap 0.8.0; on a freshly built image
+(bubblewrap 0.12.0) srt did not start. See [ADR-0034](../../docs/adr/0034-command-step.md).
+
+The bed has two modes (pod and container). They share the config, the workflow and the
+in-container check scripts.
 
 - Pod mode, `run.sh`: one strict pod in a local colima VM with k3s. The script runs on the host
   side (WSL or Linux), not in the pod.
@@ -60,7 +65,8 @@ uid split is in [the explainer](../../docs/explainers/separate-uids.html).
 | `config/workcell-opencode.yaml` | Template for opencode mode; `run.sh` renders it into the work dir |
 | `workflows/hello.yaml` | The one-step `hello` workflow used by check 4 |
 | `workflows/slow.yaml` | A long one-step workflow (a 5000-line reply) that check 7 item G stops `serve` in the middle of |
-| `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check. `c7_uids.sh` and `c7_watch.js` are check 7. `gwpid.sh` is sourced by `stop.sh` and checks 6 and 7: it finds the gateway pid as the confirmed child of `serve`. `apicurl.sh` is `curl` with the API token |
+| `workflows/c8-*.yaml` | The command-step workflows of check 8: `run: shell` only, no agent |
+| `in-pod/` | Scripts that run inside the pod or container: start and stop, and one per check. `c7_uids.sh` and `c7_watch.js` are check 7, `c8_command.js` is check 8. `gwpid.sh` is sourced by `stop.sh` and checks 6 and 7: it finds the gateway pid as the confirmed child of `serve`. `apicurl.sh` is `curl` with the API token |
 
 ## Prerequisites, pod mode
 
@@ -68,7 +74,7 @@ uid split is in [the explainer](../../docs/explainers/separate-uids.html).
   `WORKCELL_E2E_PROFILE`. The run recorded below used Ubuntu 24.04, kernel 6.8.0-117-generic and
   k3s v1.35.0+k3s1.
 - The pod image `workcell-e2e-pod:dev`, already in the node's `k8s.io` containerd namespace. It
-  holds srt, Claude Code, claude-agent-acp, opencode v2.6.6 (a sha256-pinned release tarball,
+  holds git, srt, Claude Code, claude-agent-acp, opencode v2.6.6 (a sha256-pinned release tarball,
   at `/usr/local/bin/opencode`), Node, the users 1000 (`spike`), 1001 (`gateway`) and 1002
   (`serve`), and util-linux (`setpriv`, `kill`, `find`; the build fails if any is missing). The
   script does not build it. Build it in the VM from
@@ -152,7 +158,7 @@ passes them to the in-pod script as they are in the caller's environment:
 
 ## opencode mode, pod mode only
 
-`WORKCELL_E2E_MODE=opencode` runs the same seven checks with opencode 2.x as the harness and the
+`WORKCELL_E2E_MODE=opencode` runs the same eight checks with opencode 2.x as the harness and the
 gateway provider `openai-compatible`, against a real OpenAI-compatible model server given at run
 time. Workcell supports only opencode 2.x; the pod image ships v2.6.6. The default
 is `claude`, which behaves as described everywhere else in this file. Container mode has no
@@ -189,7 +195,7 @@ What the mode changes:
   pipe (also through `srt`), and `probe.sh` reads it once into an unexported variable and hands it
   to `grep -f` through a process-substitution pipe. It is on no command line, in no environment
   and in no file.
-- Check 3 and 6: unchanged.
+- Check 3, 6 and 8: unchanged.
 - Check 4: the same `hello` workflow, run by opencode. The check also runs
   `/usr/local/bin/opencode --version` and is a FAIL unless it reports 2.x.
 - Check 5: see the list of checks.
@@ -255,10 +261,10 @@ filter.
   checksum), build `workcell`, run `workcell generate`, create the Secret, stage files into the VM
   (and restrict `gen/agentgateway` to uid 1001), apply the pod, and start `workcell serve` inside
   it under its own uid. `serve` starts agentgateway (see "serve starts agentgateway").
-- `run.sh check`: run the seven checks in the running pod. Prints PASS, FAIL or NOT RUN for each,
+- `run.sh check`: run the eight checks in the running pod. Prints PASS, FAIL or NOT RUN for each,
   then a summary. Each call into the pod is bounded by a timeout. Exit codes:
   - 1: any check is FAIL. A result line with an unknown status counts as FAIL.
-  - 3: no FAIL, but check 1, 2, 3, 4, 6 or 7 is NOT RUN (for example, the placeholder token). In
+  - 3: no FAIL, but check 1, 2, 3, 4, 6, 7 or 8 is NOT RUN (for example, the placeholder token). In
     opencode mode a NOT RUN of check 5 also gives 3, because check 5 is the point of that mode.
   - 0: otherwise. In claude mode a NOT RUN of check 5 does not change the code.
 - `run.sh down`: stop the processes, delete the pod and the Secret, remove the stage dir (only if
@@ -386,11 +392,11 @@ These describe what `container.sh` does now. The three-uid version was run twice
   `systempaths=unconfined`. It runs short-lived containers of the same image under the same
   strict flags and prints `PROBE <variant>/<question>: yes|no - <evidence>` lines, then `ANSWER`
   lines. It needs `up` to have built the image and loaded the profile.
-- `container.sh check`: the seven checks in the running container, in the same order as
-  `run.sh check` (see "The seven checks"; its summary order, `CHECK_ORDER`, is 1 to 7). It
+- `container.sh check`: the eight checks in the running container, in the same order as
+  `run.sh check` (see "The eight checks"; its summary order, `CHECK_ORDER`, is 1 to 8). It
   copies the in-container scripts and the workflows (check 7 uses
   `slow.yaml`) into the stage dir first (`restage_inpod`), runs check 4 as uid 1002, and runs
-  check 7 last with `c7_uids.sh` in claude mode (`WCE2E_MODE=claude`). Check 5 stays NOT RUN.
+  check 8 and then check 7 last, with `c7_uids.sh` in claude mode (`WCE2E_MODE=claude`). Check 5 stays NOT RUN.
   Same output and exit codes as `run.sh check` otherwise. Results are saved under
   `$WORKCELL_E2E_WORK/results/`.
 - `container.sh down`: stop the processes, remove the container, the token copy and the stage
@@ -426,12 +432,12 @@ These describe what `container.sh` does now. The three-uid version was run twice
 | `--init` | the pod's pause process as PID 1 | needed to reap zombies; not a pod setting |
 | default bridge network, no published ports | pod network | |
 
-## The seven checks
+## The eight checks
 
 Results are saved to `$WORKCELL_E2E_WORK/results/check-<timestamp>.txt`. The run order, as in
-`run.sh` and `container.sh`, is 1, 4, 2, 3, 5, 6, 7, because check 4 creates the session directory
-that checks 2 and 3 reuse. The summary lists them as 1 to 7. (A comment in each script still says
-"1, 4, 2, 3, 6, 5"; the code order is the one given here.) Both drivers include check 7. Both
+`run.sh` and `container.sh`, is 1, 4, 2, 3, 5, 6, 8, 7, because check 4 creates the session directory
+that checks 2 and 3 reuse. The summary lists them as 1 to 8. Check 8 runs before check 7 because
+check 7 stops and restarts `serve`. Both drivers include check 7. Both
 drivers have been run with the split; container mode failed check 7 item E once, before the rule
 was corrected, and passed it in a second run with the corrected rule.
 `kubectl exec` is root, and root has no capability to read across uids, so each check runs its
@@ -564,6 +570,33 @@ parts as the uid it tests (ADR-0022):
      only the srt process is judged; the harness's own fd tables are not.
    Items E and H need a run of about four seconds; a much faster run would not be observed, and
    the check would fail after three attempts.
+8. The command step, `run: shell`
+   ([ADR-0034](../../docs/adr/0034-command-step.md); `in-pod/c8_command.js`, run as root). The
+   `c8-*` workflows hold command steps only, so no model and no token is needed. It needs git in
+   the image (rebuild an older pod image) and `workspace: /work/command` in the config, so a unit
+   that is already up without them needs a new `up`. The driver is JavaScript like the check 4 and
+   7 drivers: it reads API answers, and the image has Node and no `jq`. It removes the workspace
+   before and after. One line per assertion; any FAIL gives FAIL, else a failed control gives NOT
+   RUN, else PASS. With a freshly built image it currently fails at sandbox start, because of the
+   bubblewrap and AppArmor mismatch, like checks 2, 3 and 7, until that is fixed.
+   - A: `id -u` and `id -g` in the step are 1000, and the directory `git init` made is owned by
+     1000:1000 seen from outside.
+   - B: two run input values (spaces, both quotes, `$(id)`, backticks, `;`, a leading `-`) arrive
+     unchanged as `$1`, `$2` and as environment variables.
+   - C: the step's variable names share none with `serve`'s environment except `PATH`, `LANG` and
+     a listed set that the engine, the shell and srt 0.0.83 add. Only names are compared.
+   - D: the workspace is `1002:1000`, mode 2770; `git init`, `git add -A` and a commit in `repo`
+     inside it succeed, `git status --porcelain` is empty and the workspace holds only `repo`.
+   - E: `https://example.com` fails; 8080, 15020, 15021 and 4000 on 127.0.0.1 refuse a direct
+     connect and one through srt's proxy. Outside the sandbox all of them answer (the control).
+   - F: the step reads no byte of the API token file or the header file. The harness uid cannot
+     read these engine-owned 0600 files anyway, so F shows uid separation. That srt's read
+     deny-list for command steps holds the token file is covered by a test in
+     `crates/workcell/tests/serve.rs`.
+   - G: `sleep 300` with a 5 s timeout fails the run with the timeout message and leaves no
+     `sleep` of uid 1000.
+   - H: `exit 7` gives `code` 7 with `nonZeroExit: result` and fails the run without it.
+   - I: 3,000,000 bytes of output succeed with `stdoutTruncated: true`.
 
 ## Limits
 
@@ -1043,7 +1076,7 @@ that owns only the harness uid shows a single-line map whose second field is the
 whose length is 1. The first field is only the name inside. A process there cannot act as any
 other uid of the container or pod. Item E in `in-pod/c7_watch.js` now accepts non-zero
 capabilities if and only if both `uid_map` and `gid_map` are such a single line. Everything else
-is still a FAIL (see "The seven checks").
+is still a FAIL (see "The eight checks").
 
 The first container run is recorded as it happened: check 7 FAIL on item E. The corrected rule was
 then run in container mode (see "Second run" below) and in the pod twice (claude mode), and checks 1, 2, 3, 4, 6 and 7 passed both

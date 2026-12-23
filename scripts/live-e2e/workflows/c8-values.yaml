@@ -1,0 +1,14 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c8-values
+  version: 0.1.0
+do:
+  - s:
+      run:
+        shell:
+          command: 'printf "%s|" "$1" "$2" "$ONE" "$TWO"'
+          arguments: ['${ $workflow.input.one }', '${ $workflow.input.two }']
+          environment:
+            ONE: '${ $workflow.input.one }'
+            TWO: '${ $workflow.input.two }'

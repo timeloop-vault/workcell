@@ -4,12 +4,12 @@
 #
 # Usage: run.sh up | check | down | all
 #   up     preflight, build, generate, Secret, stage, pod, start the two processes
-#   check  seven live checks in the running pod (token injection, sandbox secrecy, loopback reach,
-#          a real hello run, opencode, SESSION_KEY handling, the uid split): PASS, FAIL or NOT RUN
-#          each, a summary.
+#   check  eight live checks in the running pod (token injection, sandbox secrecy, loopback reach,
+#          a real hello run, opencode, SESSION_KEY handling, the uid split, the command step):
+#          PASS, FAIL or NOT RUN each, a summary.
 #          Output is also saved under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL (a result with an unknown status counts as FAIL)
-#            3  no FAIL, but one of checks 1, 2, 3, 4, 6 or 7 is NOT RUN
+#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7 or 8 is NOT RUN
 #            0  otherwise (NOT RUN of check 5 does not change the code)
 #          `all` runs `down` even after a failed `check` and exits with the check's code.
 #   down   stop the processes, delete the pod and the Secret, remove the stage dir
@@ -41,7 +41,7 @@
 #                             any HTTP status counts). 0 skips the wait. At the limit `up` warns
 #                             and goes on [360]
 #
-# opencode mode: WORKCELL_E2E_MODE=opencode runs the same seven checks with opencode 2.x as the
+# opencode mode: WORKCELL_E2E_MODE=opencode runs the same eight checks with opencode 2.x as the
 # harness and the gateway provider `openai-compatible`, against a real OpenAI-compatible model
 # server. Extra settings, all required in that mode:
 #   WORKCELL_E2E_MODE      claude (default) or opencode
@@ -499,7 +499,7 @@ redact() {
   sed "${a[@]}"
 }
 
-CHECK_ORDER=(1 2 3 4 5 6 7)
+CHECK_ORDER=(1 2 3 4 5 6 7 8)
 declare -A C_STATUS C_TEXT C_NAME
 RESULT_FILE=
 emit() { printf '%s\n' "$*" | redact | tee -a "$RESULT_FILE"; }
@@ -554,6 +554,7 @@ cmd_check() {
   C_NAME[5]="opencode 2.x with auth: subscription"
   C_NAME[6]="SESSION_KEY and read-only config dir"
   C_NAME[7]="uid split: gateway 1001, serve 1002, harness 1000"
+  C_NAME[8]="command step (run: shell)"
   if [ "$MODE" = opencode ]; then
     emit "mode: opencode (upstream shown as <upstream>)"
     C_NAME[1]="key injection and a real upstream answer (openai-compatible)"
@@ -562,7 +563,7 @@ cmd_check() {
     C_NAME[5]="opencode 2.x model requests went through agentgateway"
   fi
   local id=
-  # Run order: 1, 4 (makes the session dir), 2, 3, 5, 6, 7. Shown in the summary as 1..7.
+  # Run order: 1, 4 (makes the session dir), 2, 3, 5, 6, 8, 7. Shown in the summary as 1..8.
   emit ""; emit "== CHECK 1: ${C_NAME[1]}"
   if [ "$MODE" = opencode ]; then
     PX_TIMEOUT=200 run_inpod 1 - env NODE_NO_WARNINGS=1 "WCE2E_MODEL=$MODEL" "WCE2E_UPSTREAM=$UPSTREAM" \
@@ -602,6 +603,9 @@ cmd_check() {
   fi
   emit ""; emit "== CHECK 6: ${C_NAME[6]}"
   PX_TIMEOUT=60 run_inpod 6 - bash /stage/in-pod/c6_session.sh
+  # Check 8 needs no model and no token. It runs before check 7, which restarts serve.
+  emit ""; emit "== CHECK 8: ${C_NAME[8]}"
+  PX_TIMEOUT=600 run_inpod 8 - env NODE_NO_WARNINGS=1 node /stage/in-pod/c8_command.js
   # Check 7 runs a hello run, then a long run whose serve is stopped on purpose (serve is started
   # again by the script). Nothing in it is specific to one harness, so both modes run it.
   emit ""; emit "== CHECK 7: ${C_NAME[7]}"

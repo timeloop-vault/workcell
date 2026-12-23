@@ -1,6 +1,6 @@
 #!/bin/bash
 # Live end-to-end bed, container mode: ONE plain `docker run` container (`wce2e-container`) on a
-# Docker host instead of the k3s pod of run.sh. Same seven checks, same in-pod scripts, config and
+# Docker host instead of the k3s pod of run.sh. Same eight checks, same in-pod scripts, config and
 # workflows. Run it ON the Docker host, as root, from a copy of the repo (not from a Windows
 # checkout).
 #
@@ -13,11 +13,11 @@
 #          (`PROBE <name>: yes|no - <evidence>`), then `ANSWER (...)` lines. Short-lived
 #          containers of the same image under the same strict flags. Needs `up` to have built
 #          the image and loaded the profile.
-#   check  seven live checks in the running container (token injection, sandbox secrecy, loopback
-#          reach, a real hello run, opencode, SESSION_KEY handling, the uid split): PASS, FAIL or NOT RUN each,
-#          a summary. Output is also saved under $WORKCELL_E2E_WORK/results/. Exit code:
+#   check  eight live checks in the running container (token injection, sandbox secrecy, loopback
+#          reach, a real hello run, opencode, SESSION_KEY handling, the uid split, the command step): PASS,
+#          FAIL or NOT RUN each, a summary. Output is also saved under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL (a result with an unknown status counts as FAIL)
-#            3  no FAIL, but one of checks 1, 2, 3, 4, 6 or 7 is NOT RUN
+#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7 or 8 is NOT RUN
 #            0  otherwise (check 5 is always NOT RUN and does not change the code)
 #   down   stop the processes, remove the container, the token copy and the stage dir, unload the
 #          AppArmor profile if `up` was the one that loaded it. A failing step warns, the rest
@@ -519,7 +519,7 @@ cmd_probe() {
 # cmd_check on purpose: run.sh must not change. Keep the two in step by hand.
 # ---------------------------------------------------------------------------------------------
 
-CHECK_ORDER=(1 2 3 4 5 6 7)
+CHECK_ORDER=(1 2 3 4 5 6 7 8)
 declare -A C_STATUS C_TEXT C_NAME
 RESULT_FILE=
 emit() { printf '%s\n' "$*" | redact | tee -a "$RESULT_FILE"; }
@@ -589,8 +589,9 @@ cmd_check() {
   C_NAME[5]="opencode 2.x with auth: subscription"
   C_NAME[6]="SESSION_KEY and read-only config dir"
   C_NAME[7]="uid split: gateway 1001, serve 1002, harness 1000"
+  C_NAME[8]="command step (run: shell)"
   local id=
-  # Run order: 1, 4 (makes the session dir), 2, 3, 5, 6, 7. Shown in the summary as 1..7.
+  # Run order: 1, 4 (makes the session dir), 2, 3, 5, 6, 8, 7. Shown in the summary as 1..8.
   emit ""; emit "== CHECK 1: ${C_NAME[1]}"
   if [ "$tok" = real ]; then PX_TIMEOUT=150 run_inpod 1 - env NODE_NO_WARNINGS=1 node /stage/in-pod/c1_model.js
   else record 1 "NOT RUN" "the token copy holds the placeholder token (token state: ${tok:-unknown})"; fi
@@ -612,6 +613,9 @@ cmd_check() {
   record 5 "NOT RUN" "container mode has no opencode mode and no OpenAI-compatible model server configured; this host cannot reach the model server check 5 needs, so run it in pod mode with WORKCELL_E2E_MODE=opencode"
   emit ""; emit "== CHECK 6: ${C_NAME[6]}"
   PX_TIMEOUT=60 run_inpod 6 - bash /stage/in-pod/c6_session.sh
+  # Check 8 needs no model and no token. It runs before check 7, which restarts serve.
+  emit ""; emit "== CHECK 8: ${C_NAME[8]}"
+  PX_TIMEOUT=600 run_inpod 8 - env NODE_NO_WARNINGS=1 node /stage/in-pod/c8_command.js
   # Check 7 (as run.sh): a hello run, then a long run whose serve is stopped on purpose (the script
   # starts it again). Container mode is the claude mode.
   emit ""; emit "== CHECK 7: ${C_NAME[7]}"

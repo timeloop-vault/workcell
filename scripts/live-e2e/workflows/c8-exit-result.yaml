@@ -1,0 +1,11 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c8-exit-result
+  version: 0.1.0
+do:
+  - s:
+      run:
+        shell:
+          command: 'exit 7'
+      metadata: { nonZeroExit: result }

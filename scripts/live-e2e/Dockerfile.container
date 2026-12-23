@@ -24,7 +24,7 @@ FROM ${NODE_IMAGE}
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bubblewrap socat ripgrep curl ca-certificates procps \
-        util-linux mount perl-base \
+        util-linux mount perl-base git \
     && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g @anthropic-ai/sandbox-runtime@0.0.83
