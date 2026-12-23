@@ -299,31 +299,16 @@ fn token_file_paths(file: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((absolute, canonical))
 }
 
-/// Under srt, adds the API token file to the paths a harness may not read, so that it cannot read
-/// the token even as the same user as `serve`. Both forms of the path are listed when they differ,
-/// because the file may be a symlink and whether srt follows one in a denied path is not verified.
-/// Without a sandbox there is nothing to add to. A path that is not UTF-8 cannot be listed and is
-/// an error, never skipped.
+/// Hides the API token file from the sandbox; see [`SandboxConfig::deny_token_file`].
 fn deny_token_file(
     environment: &mut HarnessEnvironment,
     absolute: &Path,
     canonical: &Path,
 ) -> Result<()> {
-    let SandboxConfig::Srt { deny_read, .. } = &mut environment.sandbox else {
-        return Ok(());
-    };
-    for path in [absolute, canonical] {
-        let Some(entry) = path.to_str() else {
-            bail!(
-                "--auth-token-file: {} is not valid UTF-8, so it cannot be hidden from the sandbox",
-                path.display()
-            );
-        };
-        if !deny_read.iter().any(|listed| listed == entry) {
-            deny_read.push(entry.to_owned());
-        }
-    }
-    Ok(())
+    environment
+        .sandbox
+        .deny_token_file(absolute, canonical)
+        .map_err(|error| anyhow::anyhow!("--auth-token-file: {error}"))
 }
 
 /// Wires the control plane and serves until Ctrl-C or SIGTERM.

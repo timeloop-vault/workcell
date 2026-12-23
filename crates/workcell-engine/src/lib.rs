@@ -21,7 +21,7 @@ pub mod status;
 
 pub use config::{
     AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, GatewayConfig,
-    HarnessEnvironment, HarnessKind, HarnessUser, SandboxConfig,
+    HarnessEnvironment, HarnessKind, HarnessUser, NonUtf8DenyPath, SandboxConfig,
 };
 pub use engine::{Engine, EngineError, LocalEngine, RunOutcome, SkipReason};
 pub use event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};

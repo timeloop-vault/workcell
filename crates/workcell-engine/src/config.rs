@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Component, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,7 +77,41 @@ pub enum SandboxConfig {
     },
 }
 
+/// A path that cannot be listed in `deny_read`, because it is not valid UTF-8.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{} is not valid UTF-8, so it cannot be hidden from the sandbox", .0.display())]
+pub struct NonUtf8DenyPath(pub PathBuf);
+
 impl SandboxConfig {
+    /// Under srt, adds the API token file to the paths a harness may not read, so that it cannot
+    /// read the token even as the same user as `serve`. `absolute` and `canonical` are the two
+    /// forms of its path. Both are listed when they differ, because the file may be a symlink and
+    /// whether srt follows one in a denied path is not verified. Without a sandbox there is
+    /// nothing to add to.
+    ///
+    /// # Errors
+    ///
+    /// [`NonUtf8DenyPath`] for a path that is not UTF-8: it cannot be listed and is never
+    /// skipped.
+    pub fn deny_token_file(
+        &mut self,
+        absolute: &Path,
+        canonical: &Path,
+    ) -> Result<(), NonUtf8DenyPath> {
+        let Self::Srt { deny_read, .. } = self else {
+            return Ok(());
+        };
+        for path in [absolute, canonical] {
+            let Some(entry) = path.to_str() else {
+                return Err(NonUtf8DenyPath(path.to_owned()));
+            };
+            if !deny_read.iter().any(|listed| listed == entry) {
+                deny_read.push(entry.to_owned());
+            }
+        }
+        Ok(())
+    }
+
     /// The kind name as it appears in config and events: `none` or `srt`.
     #[must_use]
     pub fn kind_name(&self) -> &'static str {
@@ -577,6 +611,29 @@ fn check_env(agent_name: &str, agent: &AgentConfig) -> Result<(), EngineConfigEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_file_is_denied_in_both_forms_once() {
+        let mut sandbox = SandboxConfig::Srt {
+            command: "srt".to_owned(),
+            weaker_nested: false,
+            allowed_domains: Vec::new(),
+            deny_read: vec!["/run/token".to_owned()],
+        };
+        for _ in 0..2 {
+            sandbox
+                .deny_token_file(Path::new("/run/token"), Path::new("/run/data/token"))
+                .unwrap();
+        }
+        let SandboxConfig::Srt { deny_read, .. } = sandbox else {
+            panic!("srt");
+        };
+        assert_eq!(deny_read, ["/run/token", "/run/data/token"]);
+        let mut none = SandboxConfig::None {};
+        none.deny_token_file(Path::new("/a"), Path::new("/b"))
+            .unwrap();
+        assert_eq!(none, SandboxConfig::None {});
+    }
 
     const SAMPLE: &str = r#"{
   "version": 1,
