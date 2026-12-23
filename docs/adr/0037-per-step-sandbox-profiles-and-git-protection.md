@@ -1,6 +1,6 @@
 # 0037. Per-step sandbox profiles and `.git` protection in agent steps
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context

@@ -114,7 +114,7 @@ delay when the next attempt already has events. The parser rejects top-level
 `input.schema` and `timeout`, `call: http`, and `timeout` and `metadata` on any task but `run`. The
 spelling of everything that does not run today is illustrative. The `profile` field on command
 steps sits in `metadata`: `workspace` (the default) or `forge-git`
-([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). The human
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). The human
 pauses are shown as `listen`; the final form depends on the A2A work.
 
 The sketch assumes `workspace: /work` in the engine config. The repository is in `/work/repo`, a
@@ -426,7 +426,7 @@ output:
 
 Every sandboxed step has one of three profiles, set through the srt allow-list. The step kind
 decides, and a command step may ask for `forge-git`
-([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed;
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted;
 [explainer](explainers/step-sandbox-profiles.html)). This is built and covered by tests, and was
 shown live in container mode on 2026-12-23, not in pod mode (ADR-0037, "Live results").
 

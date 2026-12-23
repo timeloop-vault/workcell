@@ -294,7 +294,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     each step its own network profile: agent, workspace and forge-git. Relates to
     [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) and to edge egress above. Partly
     done, shown live in container mode only
-    ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed): the three
+    ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted): the three
     profiles, `metadata.profile` on `run` steps, the `forge.git` config and the git route on
     `127.0.0.1`. Shown live in container mode on 2026-12-23 (ADR-0037, "Live results"). The live
     bed is adapted, and its checks 9 and 10 pass in container mode. Pod mode is not tested with
@@ -339,7 +339,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     creates the configured `workspace`. The `.git` protection of agent steps is built, covered
     by tests and shown live in container mode only
     ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md),
-    Proposed): srt starts outside the repository, a git guard runs before it and srt denies writes
+    Accepted): srt starts outside the repository, a git guard runs before it and srt denies writes
     to `config`, `hooks` and the other listed paths. Shown live in container mode, not tested in
     pod mode (ADR-0037, "Live results"). Open: the pod run (see N5), and the
     residual risks it accepts (command steps have no `.git` rule).

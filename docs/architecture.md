@@ -28,7 +28,7 @@ reads from a file at start-up
 `--allow-non-loopback` is given. It also refuses to start when the workflows directory, the engine
 config file, the gateway config file or a program it starts lies inside the workspace or the
 session directories, or contains one of them: an agent can write there
-([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). The programs are
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). The programs are
 the gateway command, the srt command, each agent's command and the `workcell` binary (skipped if
 its path cannot be determined). A bare name is looked up in `PATH` (the agent's fixed one, else
 `serve`'s) and skipped if not found. Not covered: script paths passed in an agent's arguments,
@@ -184,7 +184,7 @@ directories inside the session directory
 ([ADR-0017](adr/0017-harness-environment-contract.md), Accepted).
 
 **Sandbox profiles.** [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md)
-(Proposed; [explainer](explainers/step-sandbox-profiles.html)) gives every sandboxed step one of
+(Accepted; [explainer](explainers/step-sandbox-profiles.html)) gives every sandboxed step one of
 three profiles. The step kind decides. The one choice in a workflow is
 `metadata: { profile: forge-git }` on a `run` step. It is built and covered by tests. It was shown
 live in container mode on 2026-12-23, and the permanent live checks passed there on the final code
@@ -327,7 +327,7 @@ unset, which means no network). They are carried to `engine.json` when set (Figu
 refuses a `workspace` that equals, contains or lies inside `sessions_root`. Instruction files
 and skills will sit beside it later. An optional `forge.git` section (`port`, `upstream`,
 `repository`, `secret`, `push`) configures the git route and needs `model_proxy.gateway`
-([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). An entry in
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). An entry in
 `allowed_domains` or `command_allowed_domains` that names this host, or could be read so, is
 refused: `localhost` and names under it, loopback and unspecified addresses, numeric spellings that
 are not a plain dotted quad (also under a wildcard), and entries with `%`, whitespace, control or
@@ -567,7 +567,7 @@ harness files in the tree are reference copies.*
    the first consumer of the named secrets
    ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). With `forge.git` the
    same file has the git listener on `127.0.0.1` and its routes
-   ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed).
+   ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted).
 7. Config for the MCP proxy is a later slice and is not built. The egress listener is written
    only when `model_proxy.gateway.egress` is set (off by default; ADR-0023). The model route
    always carries the header allowlist.
@@ -1024,7 +1024,7 @@ Outside srt, the harness uid can then list run ids
 
 Renders: Figure 5, the harness environment contract
 ([ADR-0017](adr/0017-harness-environment-contract.md)) and the `.git` protection of
-[ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Proposed). Non-normative: the text is authoritative.
+[ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Accepted). Non-normative: the text is authoritative.
 
 ## Figure 7: model call path
 
@@ -1316,7 +1316,7 @@ text is authoritative.
 Target, partly built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Accepted. Built and
 covered by tests: the command step, the workspace (Figure 14), the three sandbox profiles, the git
 route and the `.git` protection against agent steps
-([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). Clone and push
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). Clone and push
 ran live through the built parts in container mode, not in pod mode. Not built: the API route and
 the HTTP step.
 
@@ -1405,7 +1405,7 @@ the confused deputy for sandboxed steps only. Two residual risks remain.
   forge-git sandbox holds no secret and reaches one route for one repository. Code that runs there
   can still create, move or delete any ref the token may write, so the token's scope and branch
   protection on the forge are what limit it
-  ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), D6, Proposed). This
+  ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), D6, Accepted). This
   narrows ADR-0024, which asked for the protection in every step that runs agent-controlled code.
 - The forge routes are unauthenticated loopback listeners. Any process in the container that runs
   outside srt can reach them. The design relies on every agent step and every command step running
@@ -1429,7 +1429,7 @@ Basic auth, behind a strict route per endpoint. It did not run git under srt. Th
 not needed.
 
 Renders: [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted),
-[ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Proposed) and
+[ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Accepted) and
 [reference-workflow.md](reference-workflow.md). Non-normative: the text is authoritative.
 
 ## Figure 12: data flow between steps
@@ -1584,7 +1584,7 @@ authoritative.
   references are resolved for the other proxies, and how the allowlist is configured and audited.
 - Each sandbox profile opens at most one loopback address and port in srt's allow-list: the model
   listener for agent steps, the git route for forge-git steps, none for workspace steps
-  ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). Other loopback
+  ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). Other loopback
   ports, the container's own addresses and unlisted names stay refused. The model path needs no
   change to the AppArmor or seccomp profiles (Figure 7).
   Threat modelling and logging are not yet written down.
@@ -1606,7 +1606,7 @@ authoritative.
   human a say. It must never be relied on to contain a compromised or misbehaving harness, to limit
   paths or hosts, to protect secrets, or to limit what an allowed shell command does.
 - [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted; Figure 11) and
-  [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Proposed). Built and
+  [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Accepted). Built and
   covered by tests, shown live in container mode and not in pod mode: the three sandbox profiles,
   the git route with the forge credential in agentgateway only, and the `.git` deny list for agent
   steps. No sandbox profile
@@ -1786,7 +1786,7 @@ push through the git route were shown live in container mode, not in pod mode (N
 
 Renders: `crates/workcell-engine/src/command.rs`, `profile.rs`, `engine.rs` and `config.rs`, and
 the "Workflow engine" and "Sandbox profiles" parts above
-([ADR-0034](adr/0034-command-step.md), Accepted; ADR-0037, Proposed). Non-normative: the text is
+([ADR-0034](adr/0034-command-step.md), Accepted; ADR-0037, Accepted). Non-normative: the text is
 authoritative.
 
 ## Platforms and hardware

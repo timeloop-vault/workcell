@@ -393,7 +393,7 @@ The routes are on no sandbox's allow-list, as in the other reference. Only the e
 calls them. That keeps the confused deputy closed: an agent step cannot reach a route that
 injects the token. The one exception would be the optional read-only MCP route for the agent,
 which would be a profile of its own. The built profiles are agent, workspace and forge-git
-([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Proposed). None of them
+([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). None of them
 lists these routes, and the `ha-*` profiles above are a proposal.
 
 ## Gap analysis
