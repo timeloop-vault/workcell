@@ -159,7 +159,11 @@ Linux) wrapping a coding agent such as opencode or Claude Code through its ACP a
 harness holds no secrets and has no direct path out of the pod
 ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). Inside a pod, the sandbox runs in strict mode
 (the target) or a weak-mode fallback, under a tight AppArmor profile; Node stays in the image for
-now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted). The engine launches it as
+now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted). The profiles are measured with
+named bubblewrap versions: 0.12.0 needs one more AppArmor mount rule, and the live bed refuses a
+version it has not measured
+([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed). `workcell
+serve` does not check the version. The engine launches it as
 `srt --settings <file> -- env TMPDIR=<session tmp> <harness command>`. It writes the settings
 file for each session, and the file names only that session's writable paths. The harness gets the engine-built session
 environment, with its home and scratch directories inside the session directory
@@ -887,9 +891,17 @@ running.
 
 Never inside the sandbox: secret values, credentials files such as `.credentials.json`, and any
 user or global harness config. The credential-name list can miss a name, so the sandbox and the
-proxies remain the boundary ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). A harness can
-read another session's directory; this is a recorded limit. The model path was measured with a
-stub upstream, including an engine-driven step. A real upstream is not tested.
+proxies remain the boundary ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). The model path was
+measured with a stub upstream, including an engine-driven step. A real upstream is not tested.
+
+Whether a harness can read another session's directory depends on the deployment's settings. srt
+allows reads unless `deny_read` lists the path
+([ADR-0017](adr/0017-harness-environment-contract.md)). The live bed lists the sessions root there,
+so a harness inside srt sees only its own session `home/` and `tmp/`. It also sets the sessions
+root to the control-plane uid, the harness group and mode 0751, because bubblewrap 0.12.0 needs
+read permission on every parent of a bind destination. A deployment needs the same two settings.
+Outside srt, the harness uid can then list run ids
+([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed).
 
 Renders: Figure 5 and the harness environment contract
 ([ADR-0017](adr/0017-harness-environment-contract.md)). Non-normative: the text is authoritative.
@@ -956,10 +968,11 @@ headers and keep only `content-type`, `anthropic-version`, `accept`, `user-agent
 reaches the upstream. `serve` now owns `SESSION_KEY`. The egress port pin is generated only with
 `model_proxy.gateway.egress`. The MCP stdio wrapper is not generated yet.
 
-The sandbox boundary encloses only the harness. The AppArmor and seccomp profiles are unchanged
-([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md)). Measured with a stub upstream and a fake
-key: the engine driving a Claude Code step under srt with the generated config, an `env` secret
-source, and `deny_read` on a single file (ADR-0018, in a pod). Measured separately with a stub and
+The sandbox boundary encloses only the harness. The model path needs no change to the AppArmor or
+seccomp profiles ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md)). Measured with a stub
+upstream and a fake key: the engine driving a Claude Code step under srt with the generated config,
+an `env` secret source, and `deny_read` on a single file (ADR-0018, in a pod). Measured
+separately with a stub and
 fake credentials, natively under WSL2 (ADR-0020): the management block, both auth modes, the
 beta header handling and six variants of the files `workcell generate` wrote, run as written
 (including a token file with a trailing newline; the two variants with no upstream were
@@ -1407,10 +1420,13 @@ authoritative.
   ([ADR-0015](adr/0015-acp-step-executor.md),
   [ADR-0017](adr/0017-harness-environment-contract.md), Accepted).
 - The engine wraps the harness in srt with a settings file it writes for each session. srt lets a
-  harness read anywhere outside the paths listed as unreadable, so other sessions' directories
-  and generated config are readable and must never hold a secret. This is a recorded limit: one
-  agent can read another agent's history. Writes are limited to the step's working directory and
-  the session's own home and scratch directory.
+  harness read anywhere outside the paths listed as unreadable, so generated config is readable
+  and must never hold a secret. Other sessions' directories are readable too, unless `deny_read`
+  lists the sessions root. The live bed lists it; a deployment must do the same, with a
+  group-readable sessions root
+  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed; Figure 6).
+  Writes are limited to the step's working directory and the session's own home and scratch
+  directory.
 - The container runs three uids: gateway, control plane and harness
   ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md); Figure 9). The
   token file and agentgateway's config are readable by the gateway uid and gid only, so srt is no
@@ -1438,8 +1454,8 @@ authoritative.
   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Not yet decided: how
   references are resolved for the other proxies, and how the allowlist is configured and audited.
 - The model proxy path opens exactly one loopback address and port in srt's allow-list. Other
-  loopback ports, the container's own addresses and unlisted names stay refused, and the
-  AppArmor and seccomp profiles are unchanged (Figure 7).
+  loopback ports, the container's own addresses and unlisted names stay refused, and it needs no
+  change to the AppArmor or seccomp profiles (Figure 7).
   Threat modelling and logging are not yet written down.
 - Every request to the REST API needs `Authorization: Bearer <token>`, on loopback too, with no
   open route ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed; Figure 13).
@@ -1691,6 +1707,10 @@ policy (ADR-0013).
   (unshare, clone, mount, umount2, pivot_root) to every process in the container. The profile is
   checked in under `spikes/sandbox-in-pod/seccomp/`. See "Seccomp narrowing" in
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md#seccomp-narrowing-measured-2026-12-19).
+- **bubblewrap versions**
+  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed). The
+  start failure with 0.12.0 is fixed by one AppArmor mount rule. Still open: a version check in
+  `workcell serve` and a new measurement of both profiles before 0.13 is listed.
 - **Uid split gaps** ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md)).
   `serve` keeps SETUID and SETGID for its whole life, so a compromised `serve` could become the
   gateway uid. A container with its own user namespace (userns-remap or rootless Docker) is

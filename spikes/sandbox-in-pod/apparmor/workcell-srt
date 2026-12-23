@@ -39,8 +39,13 @@ profile workcell-srt flags=(attach_disconnected,mediate_deleted) {
   mount options in (rw, silent, rprivate) -> /oldroot/,                 # bwrap, before detaching oldroot
   mount fstype=tmpfs options in (rw, nosuid, nodev) -> /tmp/,           # bwrap base tmpfs
   mount fstype=tmpfs options in (rw, nosuid, nodev) -> /newroot/**,     # --dev, --tmpfs
-  mount options in (rw, rbind) /tmp/newroot/ -> /tmp/newroot/,          # bwrap self-bind of newroot
-  mount options in (rw, rbind) /oldroot/{,**} -> /newroot/{,**},        # --bind, --ro-bind, device nodes
+  # The binds use the exact form `options=(...)`: `options in` without an fstype also matches new
+  # mounts with that source string (measured 2026-12-23).
+  mount options=(rw, rbind) /tmp/newroot/ -> /tmp/newroot/,             # bwrap self-bind of newroot
+  # bwrap 0.12+ binds the old /proc into its setup root for fd-based mounts; the setup root is
+  # discarded at the second pivot.
+  mount options=(rw, rbind) /oldroot/proc/ -> /proc/,
+  mount options=(rw, rbind) /oldroot/{,**} -> /newroot/{,**},           # --bind, --ro-bind, device nodes
   remount /newroot/{,**},                                               # ro, nosuid, nodev remounts
   mount fstype=proc options in (rw, nosuid, nodev, noexec) -> /newroot/proc/,   # --proc (strict mode)
   mount fstype=proc options in (rw, nosuid, nodev, noexec) -> /proc/,           # apply-seccomp

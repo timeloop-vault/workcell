@@ -1,0 +1,6 @@
+# Versions of sandbox-critical tools that the profiles spikes/sandbox-in-pod/apparmor/workcell-srt
+# and spikes/sandbox-in-pod/seccomp/spike-bwrap.json were measured with. The beds refuse any other
+# version. Add a line only after a live run with that version passed (ADR-0035). The version is the
+# upstream one printed by `bwrap --version`, not the Debian revision.
+# bubblewrap 0.8.0 is deliberately absent: known sandbox escape, CVE-2026-87766.
+bubblewrap 0.12.0

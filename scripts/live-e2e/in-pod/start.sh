@@ -87,7 +87,11 @@ if [ "$ONLY" = all ]; then
   # cannot write to it.
   mk_as "$SV_UID" "$SV_GID" 00755 "$STATE/serve"
   mk_as "$SV_UID" "$SV_GID" 00700 "$DB_DIR"            # event log database: the serve uid alone
-  mk_as "$SV_UID" "$SV_GID" 00711 "$SESS_ROOT"         # sessions_root: x for the harness uid only
+  # sessions_root: group r-x for the harness group, x for others. bubblewrap 0.12.0 needs read, not
+  # just search, on every parent of a bind destination (bubblewrap issue #806), or srt cannot mount
+  # the session home. So outside srt uid 1000 can list run ids; inside srt the root is in deny_read
+  # (config/), which hides the listing and every other run.
+  mk_as "$SV_UID" "$H_GID" 00751 "$SESS_ROOT"
   for d in "$STATE" /var/lib/wce2e/db /var/lib/wce2e/sessions; do chmod 00755 "$d" || fail "cannot chmod $d"; done
   # The scratch dirs of the checks and the work dir stay open to every uid, sticky.
   chmod 001777 /var/lib/wce2e/probe /work || fail "cannot chmod /var/lib/wce2e/probe or /work"

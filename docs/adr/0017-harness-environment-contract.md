@@ -395,6 +395,9 @@ These are recorded decisions and known gaps.
   configured here. Since run on 2026-12-20: see "Live run through `serve`, 2026-12-20".
 - Failed runs keep their session directory. Removing abandoned ones is a later control-plane job.
 - Sessions can read each other's directories, because srt allows reads outside `deny_read`.
+  - Update 2026-12-23: in the bed, with the `deny_read` entry of
+    [ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Proposed), a harness
+    inside srt no longer sees other runs' directories.
 - There is no start-up time limit for ACP `initialize`. A later slice adds it.
 - On Windows, grandchildren of the harness can outlive it. Windows is development only.
 - There is no `session/cancel` and no cancel API.

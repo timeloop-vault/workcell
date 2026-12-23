@@ -35,7 +35,9 @@ secrets:
 sandbox:
   kind: srt
   # No allowed_domains: the generator adds the model proxy entries (ADR-0018).
-  deny_read: [/run/secrets/wce2e/token]
+  # The sessions root too: a harness sees only its own session home and tmp, not other runs.
+  # The last one is not a secret: uid 1000 CAN read it outside srt, so check 2 shows srt's deny rule.
+  deny_read: [/run/secrets/wce2e/token, /var/lib/wce2e/sessions/runs, /var/lib/wce2e/probe/denyread-canary.txt]
 model_proxy:
   url: http://model-proxy.workcell.internal:4000
   gateway:

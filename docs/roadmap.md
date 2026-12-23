@@ -56,7 +56,8 @@ the design is in [`architecture.md`](architecture.md).
   - REST authentication: a bearer token read from a file, required on every request
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Covered by tests.
     One live container run passed the authentication checks; srt could not start there, so the
-    sandbox checks failed, and pod mode was not run.
+    sandbox checks failed, and pod mode was not run. Both are resolved since: see the bubblewrap
+    0.12.0 entry below, where both modes passed.
 - First live end-to-end run, 2026-12-20, with `scripts/live-e2e/`
   ([README](../scripts/live-e2e/README.md)). One strict ADR-0012 pod in a local colima VM, a real
   subscription token, real Claude Code under srt, agentgateway and `workcell serve` in the pod.
@@ -79,6 +80,13 @@ the design is in [`architecture.md`](architecture.md).
   own image, `workcell-e2e-pod:dev`, from `scripts/live-e2e/Dockerfile.pod`. The spike's
   Dockerfile still holds 1.19.6 as the spike's record. The staging path for a hand-fetched
   binary is gone.
+- The sandbox starts with bubblewrap 0.12.0, a Debian security update (CVE-2026-87766), 2026-12-23
+  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed). One
+  AppArmor mount rule was added, the two older bind rules were tightened, the bed's sessions root
+  changed mode and is hidden by srt, and both beds refuse a bubblewrap version that was not
+  measured. One run per configuration: container mode on a Debian 13 Docker host passed checks 1,
+  2, 3, 4, 6 and 7; pod mode on a local k3s VM passed the same checks in claude mode and all seven
+  in opencode mode.
 
 ## Now: proxy slice (in progress)
 
@@ -116,16 +124,6 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - REST authentication follow-ups
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher
     on another host, logging of failed attempts, and token reload without a restart.
-  - The live bed's sandbox cannot start with bubblewrap 0.12 under the current `workcell-srt`
-    AppArmor profile. 0.12.0 here is a Debian security update
-    ([DLA-4998-1](https://lists.debian.org/debian-lts-announce/2026/12/msg00041.html),
-    CVE-2026-87766), so going back to 0.8.0 would keep a known vulnerability and is not a fix.
-    Upstream 0.12.0 also
-    [adds a recursive bind](https://github.com/containers/bubblewrap/commit/01e94325d2e692ea298818854ecea923a8603071)
-    of the old root's `/proc` during setup, which the profile, written for 0.8.0, does not allow.
-    The likely fix is a profile rule for that mount. That changes the sandbox boundary and needs
-    an ADR. Neither the cause nor the fix is tested yet.
-  - Once it starts, rerun the sandbox and model checks with the API token, and run pod mode.
   - Mark caught failures in the run status
     ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
   - Built, verified live in pod mode, both harness modes: `serve` starts and supervises
@@ -156,13 +154,31 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     the session directory of a run killed by stopping it (see the clean-up item below).
     A harness-uid process outside srt can still reach the REST API port; the bearer token
     stops it (ADR-0032, Proposed).
-  - A harness uid per run, so one run's harness cannot touch another run's `home` and `tmp`
-    (ADR-0022). Not decided. Moot inside a one-task cell (ADR-0024).
+  - A harness uid per run, or another way to isolate runs outside srt, so one run's harness cannot
+    touch another run's `home` and `tmp` (ADR-0022), or list run ids (ADR-0035). Not decided. Moot
+    inside a one-task cell (ADR-0024).
   - Repair or remove harness-owned entries that block a later step (the engine now refuses them
     with `ForeignOwner` and does not repair them; ADR-0022). Not decided.
   - Restrict the pod's egress (edge-egress). In the live run agentgateway reached the API
     directly. This work also enables the generated egress listener (ADR-0023), together with a
     network policy, because the listener cannot bind to loopback in agentgateway 1.8.1.
+- Sandbox follow-ups
+  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md)):
+  - A bubblewrap version check in `workcell serve`: refuse or warn on an unmeasured version.
+  - Measure the AppArmor and seccomp profiles again before bubblewrap 0.13 is listed
+    (`mount_setattr`). 0.13.1 would allow a search-only sessions root again.
+  - Verify what agentgateway writes when `SESSION_KEY` is absent. A spike note
+    ([04-mitigations](../spikes/secret-proxies/notes/04-mitigations.md), around line 210) says it
+    stores the key inside its config file, not in a separate `config.session.key` file. Then correct
+    check 6 part d and the wording of ADR-0020.
+  - Move the check logic of the live bed from shell to Rust. AGENTS.md wants shell as thin glue,
+    and the bed scripts carry real judging logic.
+  - Measure the remaining `options in` mount rules of the profile for the same over-match that the
+    bind rules had. First the three propagation rules without `fstype` (onto `/` and `/oldroot/`),
+    which may allow new mounts; tighten them if so. Then the rules with an `fstype`.
+  - Close the remaining weak spots of the bed checks, listed in the
+    [live-e2e README](../scripts/live-e2e/README.md).
+  - Run shellcheck on the bed scripts, in CI or locally. It was not run on the ADR-0035 change.
 - Open items from the engine slices:
   - Cancel API and `session/cancel`
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md),

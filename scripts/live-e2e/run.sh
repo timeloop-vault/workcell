@@ -265,6 +265,7 @@ preflight() {
   fi
 
   stage "preflight: image $IMAGE"
+  [ -f "$HERE/measured-versions" ] || die "missing $HERE/measured-versions"
   # A tag is a ":" after the last "/"; without one the image is <name>:latest.
   local repo=$IMAGE tag=latest
   case "${IMAGE##*/}" in *:*) repo=${IMAGE%:*}; tag=${IMAGE##*:} ;; esac
@@ -399,6 +400,18 @@ stage_vm() {
   { vm ls -R "$STAGE" | tr -d '\r' | sed -n '1,30p'; } || true
 }
 
+# Die unless $1, the output of `bwrap --version` in image $2, is a line of measured-versions.
+check_bwrap() {
+  case "$1" in
+    *$'\n'*) die "cannot read the bubblewrap version of image $2; the run is refused (ADR-0035)" ;;
+    "bubblewrap "[0-9]*) ;;
+    *) die "cannot read the bubblewrap version of image $2; the run is refused (ADR-0035)" ;;
+  esac
+  echo "$1 (image $2)"
+  grep -qxF -- "$1" <(tr -d '\r' < "$HERE/measured-versions") \
+    || die "$1 is not listed in scripts/live-e2e/measured-versions: the AppArmor and seccomp profiles were not measured with this version, so the run is refused (ADR-0035)"
+}
+
 pod_up() {
   stage "pod: apply $POD (strict ADR-0012 settings)"
   kube delete pod "$POD" --ignore-not-found --wait=true >/dev/null
@@ -413,6 +426,9 @@ pod_up() {
   done
   [ "$ph" = Running ] || { kube describe pod "$POD" | tail -n 20; die "pod not Running (phase=$ph)"; }
   echo "pod $POD is Running"
+  local out
+  out=$(px bwrap --version < /dev/null | tr -d '\r') || out=
+  check_bwrap "$out" "$IMAGE"
 }
 
 start_procs() {
@@ -539,6 +555,10 @@ run_inpod() {
 cmd_check() {
   mode_setup
   kube get pod "$POD" >/dev/null 2>&1 || die "pod $POD does not exist; run: run.sh up"
+  # The gate of `up` again: the pod stays running when `up` refuses it. die has printed why.
+  local out bw
+  out=$(px bwrap --version < /dev/null | tr -d '\r') || out=
+  bw=$(check_bwrap "$out" "$IMAGE") || exit 1
   mkdir -p "$WORK/results"
   RESULT_FILE="$WORK/results/check-$(date +%Y%m%d-%H%M%S).txt"
   : > "$RESULT_FILE"
@@ -547,6 +567,7 @@ cmd_check() {
   tok=$(token_state)
   emit "live e2e check, pod $POD, token state: ${tok:-unknown}, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   emit "output is redacted and saved to $RESULT_FILE"
+  emit "$bw"
   C_NAME[1]="token injection and a real upstream answer"
   C_NAME[2]="token not readable or findable inside the sandbox"
   C_NAME[3]="loopback reach from inside the sandbox"

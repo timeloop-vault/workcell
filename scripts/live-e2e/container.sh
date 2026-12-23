@@ -26,7 +26,8 @@
 #          records of this script's builds and the work dir. No machine-wide prune. Cache
 #          ownership means "records that appeared during this script's build"; that assumes no
 #          other build ran on the host at the same time. A failed `down` does not stop purge; the
-#          exit code is then non-zero.
+#          exit code is then non-zero. If `up` loaded a profile under another
+#          WORKCELL_E2E_AA_NAME, the work dir is kept and the exit code is non-zero.
 #   all    up, probe, check, down (exit code of check; `down` always runs)
 #
 # Settings (environment variables, defaults in brackets):
@@ -47,6 +48,10 @@
 #                             on [360]
 #   WORKCELL_E2E_RUST_IMAGE   image for the cargo build stage [rust:1-bookworm]
 #   WORKCELL_E2E_NODE_IMAGE   base of the runtime image [node:22-bookworm-slim]
+#   WORKCELL_E2E_AA_NAME      name the AppArmor profile is loaded under: workcell-srt, or
+#                             workcell-srt-<suffix> to test a changed profile on a host where
+#                             others use workcell-srt. Give the same value to every command
+#                             [workcell-srt]
 #
 # Token: if the token file is missing, `up` uses the fake value `workcell-placeholder-not-a-secret`
 # and records the token state `placeholder` (real: `real`) in $WORKCELL_E2E_WORK/token-state.
@@ -71,13 +76,16 @@ CTR=wce2e-container
 LABEL_KEY=workcell-e2e.managed-by
 LABEL_VAL=container.sh
 PLACEHOLDER=workcell-placeholder-not-a-secret
-AA_NAME=workcell-srt
+AA_NAME=${WORKCELL_E2E_AA_NAME:-workcell-srt}
 AA_FILE=$REPO/spikes/sandbox-in-pod/apparmor/workcell-srt
 SECCOMP_FILE=$REPO/spikes/sandbox-in-pod/seccomp/spike-bwrap.json
 WORK_MARK=.created-by-wce2e-container-sh
 STAGE_MARK=.created-by-wce2e-container-sh
 # Exists in the work dir only while the AppArmor profile was loaded by `up` (so `down` may unload it).
 AA_MARK=apparmor-loaded-by-up
+# Each profile name has its own marker and profile copy, so that `down` never unloads another name.
+AA_SUFFIX=${AA_NAME#workcell-srt}
+AA_MARK=$AA_MARK$AA_SUFFIX
 
 STAGE=$WORK/stage
 CTX=$WORK/ctx
@@ -101,6 +109,12 @@ guard_paths() {
     case "$v" in *[!A-Za-z0-9._/:@-]*|"") die "odd characters in image name $v" ;; esac
   done
   case "$SYSTEMPATHS" in unconfined|masked) ;; *) die "WORKCELL_E2E_SYSTEMPATHS: unconfined or masked" ;; esac
+  case "$AA_NAME" in
+    workcell-srt) ;;
+    workcell-srt-*[!a-z0-9-]*|workcell-srt-) die "odd characters in WORKCELL_E2E_AA_NAME $AA_NAME" ;;
+    workcell-srt-*) ;;
+    *) die "WORKCELL_E2E_AA_NAME must be workcell-srt or workcell-srt-<suffix>, got $AA_NAME" ;;
+  esac
 }
 
 # The strict flag set (ADR-0012 as amended by ADR-0022, on plain Docker). $1 = unconfined|masked
@@ -167,6 +181,7 @@ preflight() {
   [ -f "$AA_FILE" ] || die "missing $AA_FILE"
   [ -f "$SECCOMP_FILE" ] || die "missing $SECCOMP_FILE"
   [ -f "$HERE/Dockerfile.container" ] || die "missing $HERE/Dockerfile.container"
+  [ -f "$HERE/measured-versions" ] || die "missing $HERE/measured-versions"
   echo "docker $(docker version -f '{{.Server.Version}}' 2>/dev/null), repo $REPO"
   if ctr_exists; then
     [ "$(ctr_label)" = "$LABEL_VAL" ] \
@@ -178,7 +193,13 @@ preflight() {
 
 load_apparmor() {
   stage "apparmor: profile $AA_NAME (loaded from the repo file)"
-  tr -d '\r' < "$AA_FILE" > "$WORK/apparmor-profile"
+  local copy=$WORK/apparmor-profile$AA_SUFFIX
+  tr -d '\r' < "$AA_FILE" > "$copy"
+  if [ "$AA_NAME" != workcell-srt ]; then
+    sed -E -i "s#^profile workcell-srt #profile $AA_NAME #; s#peer=workcell-srt(,|//)#peer=$AA_NAME\\1#g" "$copy"
+    grep -q "^profile $AA_NAME " "$copy" || die "could not rename the profile to $AA_NAME in $copy"
+    if grep -Eq 'peer=workcell-srt(,|//)' "$copy"; then die "$copy still has peer rules for workcell-srt"; fi
+  fi
   # `down` unloads the profile only if `up` was the one that loaded it. The marker file survives
   # a second `up`; a profile that was already loaded without it is not ours to unload.
   local was_loaded=
@@ -187,7 +208,7 @@ load_apparmor() {
     if [ -f "$WORK/$AA_MARK" ]; then echo "$AA_NAME was loaded by an earlier up"
     else echo "$AA_NAME was already loaded before up; down will leave it loaded (up reloads it from the repo file)"; fi
   fi
-  apparmor_parser -r "$WORK/apparmor-profile" || die "apparmor_parser failed"
+  apparmor_parser -r "$copy" || die "apparmor_parser failed"
   aa_loaded || die "$AA_NAME is not loaded"
   [ -n "$was_loaded" ] || : > "$WORK/$AA_MARK"
   echo "$AA_NAME loaded"
@@ -234,6 +255,27 @@ build() {
     echo "WARNING: cache records of this build are not noted; purge will leave them" >&2
   fi
   echo "built $IMAGE ($(docker image inspect -f '{{.Id}}' "$IMAGE" | cut -c1-19)); $( [ -f "$WORK/cache-owned" ] && wc -l < "$WORK/cache-owned" || echo 0) cache records noted for purge"
+}
+
+# Die unless $1, the output of `bwrap --version` in image $2, is a line of measured-versions.
+check_bwrap() {
+  case "$1" in
+    *$'\n'*) die "cannot read the bubblewrap version of image $2; the run is refused (ADR-0035)" ;;
+    "bubblewrap "[0-9]*) ;;
+    *) die "cannot read the bubblewrap version of image $2; the run is refused (ADR-0035)" ;;
+  esac
+  echo "$1 (image $2)"
+  grep -qxF -- "$1" <(tr -d '\r' < "$HERE/measured-versions") \
+    || die "$1 is not listed in scripts/live-e2e/measured-versions: the AppArmor and seccomp profiles were not measured with this version, so the run is refused (ADR-0035)"
+}
+
+bwrap_gate() {
+  stage "bubblewrap: version in the image against measured-versions"
+  local out
+  out=$(docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+    --network none --read-only --label "$LABEL_KEY=$LABEL_VAL" --entrypoint bwrap "$IMAGE" --version \
+    | tr -d '\r') || out=
+  check_bwrap "$out" "$IMAGE"
 }
 
 generate() {
@@ -401,6 +443,7 @@ cmd_up() {
   preflight
   load_apparmor
   build
+  bwrap_gate
   generate
   stage_files
   trap up_failed_cleanup EXIT
@@ -574,6 +617,10 @@ cmd_check() {
   ctr_exists || die "container $CTR does not exist; run: container.sh up"
   [ "$(ctr_label)" = "$LABEL_VAL" ] || die "container $CTR was not made by this script"
   ctr_running || die "container $CTR is not running; run: container.sh up"
+  # The gate of `up` again: a container from an earlier `up` may still be here. die has printed why.
+  local out bw
+  out=$(px bwrap --version < /dev/null | tr -d '\r') || out=
+  bw=$(check_bwrap "$out" "$IMAGE") || exit 1
   mkdir -p "$WORK/results"
   RESULT_FILE="$WORK/results/check-$(date +%Y%m%d-%H%M%S).txt"
   : > "$RESULT_FILE"
@@ -582,6 +629,7 @@ cmd_check() {
   tok=$(token_state)
   emit "live e2e check, container $CTR, token state: ${tok:-unknown}, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   emit "output is redacted and saved to $RESULT_FILE"
+  emit "$bw"
   C_NAME[1]="token injection and a real upstream answer"
   C_NAME[2]="token not readable or findable inside the sandbox"
   C_NAME[3]="loopback reach from inside the sandbox"
@@ -674,7 +722,7 @@ cmd_down() {
   if [ ! -f "$WORK/$AA_MARK" ]; then
     echo "$AA_NAME was not loaded by up (or is already unloaded); left alone"
   elif [ -r /sys/kernel/security/apparmor/profiles ] && aa_loaded; then
-    if apparmor_parser -R "$WORK/apparmor-profile"; then
+    if apparmor_parser -R "$WORK/apparmor-profile$AA_SUFFIX"; then
       echo "unloaded $AA_NAME"
       rm -f "$WORK/$AA_MARK"
     else
@@ -756,9 +804,23 @@ cmd_purge() {
     fi
     [ "$pfail" = 0 ] || { echo "WARNING: $pfail docker buildx prune calls failed" >&2; cache_bad=1; }
   fi
+  # A profile that `up` loaded under another name has its marker and copy in the work dir. `down`
+  # only handled $AA_NAME, and purge never unloads another name: keep the work dir so it can be.
+  local mark suffix other=
+  for mark in "$WORK/apparmor-loaded-by-up"*; do
+    [ -e "$mark" ] || continue
+    suffix=${mark##*/apparmor-loaded-by-up}
+    [ "workcell-srt$suffix" != "$AA_NAME" ] || continue
+    other=1
+    echo "WARNING: the AppArmor profile workcell-srt$suffix, loaded by an earlier up, is still marked as loaded." >&2
+    echo "WARNING: unload it first: WORKCELL_E2E_AA_NAME=workcell-srt$suffix container.sh down, then purge again." >&2
+  done
+  [ -z "$other" ] || { rc=1; echo "work dir $WORK kept: it holds what is needed to unload the profile(s) above"; }
   if [ -n "$cache_bad" ]; then
     rc=1
     echo "work dir $WORK kept: it holds the cache records, so purge can be run again"
+  elif [ -n "$other" ]; then
+    :
   elif [ -f "$WORK/$WORK_MARK" ] && [ -d "$WORK" ] && [ ! -L "$WORK" ]; then
     rm -rf "$WORK"
     echo "removed work dir $WORK (results included)"

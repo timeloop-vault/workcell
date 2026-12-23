@@ -6,11 +6,18 @@
 # Dockerfile is left as it was, as a record of the spike.
 FROM node:22-bookworm-slim
 
+# bubblewrap below 0.12.0 has a known sandbox escape (CVE-2026-87766). The package is left unpinned
+# on purpose so security updates arrive. The bed separately refuses versions the profiles were not
+# measured with (scripts/live-e2e/measured-versions, ADR-0035).
+# A cached layer keeps the old package: rebuild with --no-cache to pick up an update.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bubblewrap socat ripgrep curl ca-certificates procps \
         util-linux mount perl-base git \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && v=$(dpkg-query -W -f='${Version}' bubblewrap) \
+    && echo "bubblewrap $v" \
+    && dpkg --compare-versions "$v" ge '0.12.0~'
 
 RUN npm install -g @anthropic-ai/sandbox-runtime@0.0.83
 

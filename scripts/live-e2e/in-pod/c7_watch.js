@@ -31,14 +31,23 @@ const nowS = (t0) => ((Date.now() - t0) / 1000).toFixed(1);
 const asUid = (uid, extra) => ['setpriv', '--reuid', String(uid), '--regid', String(uid),
   ...(uid === SERVE ? ['--groups', String(HARNESS)] : ['--clear-groups']), '--inh-caps=-all', '--', ...extra];
 
+// State and start time (fields 3 and 22) of /proc/<pid>/stat. comm (field 2) may hold spaces and
+// parentheses, so the fields are counted from after the last ')'.
+function parseStat(raw) {
+  const f = raw.slice(raw.lastIndexOf(')') + 1).trim().split(/\s+/);
+  return { state: f[0], start: f[19] };
+}
+// A pid is the same process as the recorded one only with the same start time (else it was reused).
+const sameProcess = (recorded, start) => recorded !== undefined && recorded === start;
 function readProc(pid) {
   try {
     const st = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
     const f = (k) => (st.match(new RegExp(`^${k}:\\s*(.*)$`, 'm')) || [, ''])[1].trim();
     let cmd = '';
     try { cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' '); } catch { /* gone */ }
+    const { start } = parseStat(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
     return {
-      pid: Number(pid), name: f('Name'), state: f('State')[0] || '?', ppid: Number(f('PPid')),
+      start, pid: Number(pid), name: f('Name'), state: f('State')[0] || '?', ppid: Number(f('PPid')),
       uid: f('Uid').split(/\s+/).map(Number), gid: f('Gid').split(/\s+/).map(Number),
       inh: f('CapInh'), prm: f('CapPrm'), eff: f('CapEff'), amb: f('CapAmb'), cmd,
     };
@@ -52,6 +61,30 @@ function scan() {
     if (p) out.push(p);
   }
   return out;
+}
+// Every uid-1000 process (real uid) that is there now and is not one of `before` (pid -> start
+// time), zombies left out; and what could not be read. A process that exited meanwhile (ENOENT,
+// ESRCH) is neither.
+function rescanHarness(before) {
+  const survivors = [];
+  const unread = [];
+  let dirs;
+  try { dirs = fs.readdirSync('/proc'); } catch (e) { return { survivors, unread: [`/proc (${e.code})`] }; }
+  for (const d of dirs) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      const st = fs.readFileSync(`/proc/${d}/status`, 'utf8');
+      const uid = (st.match(/^Uid:\s*(\d+)/m) || [])[1];
+      if (uid === undefined) { unread.push(`pid ${d} (no Uid line)`); continue; }
+      if (Number(uid) !== HARNESS) continue;
+      const s = parseStat(fs.readFileSync(`/proc/${d}/stat`, 'utf8'));
+      if (s.state === 'Z' || s.state === 'X' || sameProcess(before.get(Number(d)), s.start)) continue;
+      survivors.push({ pid: Number(d), name: (st.match(/^Name:\s*(.*)$/m) || [, '?'])[1] });
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ESRCH') unread.push(`pid ${d} (${e.code})`);
+    }
+  }
+  return { survivors, unread };
 }
 // pids that descend from `root` (inclusive).
 function descendants(procs, root) {
@@ -318,6 +351,7 @@ async function watch() {
     console.log(`H serve's listening socket inode(s): ${serveSockets.size}; harness process fd targets not readable (readlink refused, only the srt process is judged): ${harnessDenied.size ? [...harnessDenied].join(', ') : 'none'}`);
     if (flagged.length) console.log(`H_RESULT FAIL ${flagged.length} inherited fd(s) on the deny-list (serve's database, a log, state/, db/, serve's listening socket): ${flagged.join('; ')}`);
     else if (H_STRICT && unlisted.length) console.log(`H_RESULT FAIL ${unlisted.length} fd(s) above 2 that are neither a pipe, socket or anonymous inode, nor under the session directory, nor a plain device: ${unlisted.join('; ')}`);
+    else if (serveSockets.size === 0) console.log(`H_RESULT NOT_OBSERVED no listening socket of serve was found on port 8080, so an inherited one could not be recognised`);
     else console.log(`H_RESULT PASS ${seenLines.filter((f) => f.fd > 2).length} fd target(s) above 2 over ${fdSamples} sample(s): none points at serve's database, a log file, state/ or db/, or serve's listening socket${H_STRICT ? '; every one is a pipe, socket or anonymous inode, a file under the session directory, or /dev/null-like' : ` (deny-list only; ${unlisted.length} other target(s) not judged)`}`);
   }
 
@@ -354,7 +388,8 @@ async function watch() {
 
 // ---- G ----
 async function forcedStop() {
-  const baseline = new Set(scan().filter((p) => p.uid[0] === HARNESS).map((p) => p.pid));
+  // uid-1000 processes there before the run: pid -> start time.
+  const baseline = new Map(scan().filter((p) => p.uid[0] === HARNESS).map((p) => [p.pid, p.start]));
   await post();
   const t0 = Date.now();
   let list = [];
@@ -369,7 +404,7 @@ async function forcedStop() {
   }
   console.log(`harness processes visible after ${nowS(t0)} s: ${list.length}; waiting 2 s, then stopping serve (run state ${await runState()})`);
   await sleep(Number(process.env.WCE2E_C7_G_WAIT_MS) || 2000); // test hook: a long wait lets a short workflow end first
-  const victims = scan().filter((p) => p.uid[0] === HARNESS && !baseline.has(p.pid) && p.state !== 'Z');
+  const victims = scan().filter((p) => p.uid[0] === HARNESS && !sameProcess(baseline.get(p.pid), p.start) && p.state !== 'Z');
   const bad = victims.filter((p) => !p.uid.every((u) => u === HARNESS));
   console.log(`G uid-1000 processes to watch: ${victims.length} (${[...new Set(victims.map((p) => p.name))].join(', ')})`);
   // Just before the stop: the run must still be running and a uid-1000 harness process of the run
@@ -390,16 +425,32 @@ async function forcedStop() {
   const serveGone = !fs.existsSync(`/proc/${servePid}`);
   let alive = victims;
   let tDead = -1;
-  while (Date.now() - t1 < 25000) {
+  const G_DEAD_MS = 25000;
+  while (Date.now() - t1 < G_DEAD_MS) {
     const now = new Map(scan().map((p) => [p.pid, p]));
-    alive = victims.filter((v) => { const p = now.get(v.pid); return p && p.state !== 'Z' && p.uid[0] === HARNESS && p.name === v.name; });
+    alive = victims.filter((v) => { const p = now.get(v.pid); return p && p.state !== 'Z' && sameProcess(v.start, p.start); });
     if (alive.length === 0) { tDead = (Date.now() - t1) / 1000; break; }
     await sleep(100);
   }
   console.log(`G serve process ${servePid} gone: ${serveGone ? 'yes' : 'no'}; uid-1000 processes of the run still alive: ${alive.length}${alive.length ? ` (${alive.map((p) => p.name).join(', ')})` : ''}`);
-  if (tDead >= 0) console.log(`G the last uid-1000 process died ${tDead.toFixed(1)} s after the stop began`);
+  // The watched pids are one snapshot: a child spawned after it is found only by looking at every
+  // process again. A process that is just exiting gets time to do so.
+  const t2 = Date.now();
+  let after = rescanHarness(baseline);
+  while ((after.survivors.length || after.unread.length) && Date.now() - t2 < G_DEAD_MS) {
+    await sleep(100);
+    after = rescanHarness(baseline);
+  }
+  const { survivors, unread } = after;
+  const few = (l) => `${l.slice(0, 5).join(', ')}${l.length > 5 ? ', ...' : ''}`;
+  const survivorText = few(survivors.map((p) => `pid ${p.pid} ${p.name}`));
+  console.log(`G rescan of /proc: uid-1000 processes not there before the run: ${survivors.length}${survivors.length ? ` (${survivorText})` : ''}; not readable: ${unread.length ? few(unread) : 'none'}`);
+  if (tDead >= 0 && !survivors.length && !unread.length) {
+    tDead = (Date.now() - t1) / 1000;
+    console.log(`G the last uid-1000 process died ${tDead.toFixed(1)} s after the stop began`);
+  }
   // Leftovers and cleanup, so the bed returns to its normal state.
-  for (const p of alive) sh(asUid(HARNESS, ['kill', '-KILL', String(p.pid)]));
+  for (const pid of new Set([...alive, ...survivors].map((p) => p.pid))) sh(asUid(HARNESS, ['kill', '-KILL', String(pid)]));
   const left = fs.existsSync(`${RUNS}/${runId}`);
   console.log(`G session directory of the killed run: ${left ? 'left behind (nobody cleans it up while serve is down)' : 'gone'}`);
   if (left) {
@@ -413,8 +464,9 @@ async function forcedStop() {
   const back = start.code === 0;
   if (!back) console.log('G_RESULT FAIL serve could not be started again');
   else if (bad.length) console.log('G_RESULT FAIL a watched process was not uid 1000');
-  else if (alive.length === 0 && serveGone) console.log(`G_RESULT PASS serve was stopped while the run was running with a uid-1000 harness; all ${victims.length} uid-1000 process(es) of the run (${[...new Set(victims.map((p) => p.name))].join(", ")}) were gone ${tDead.toFixed(1)} s after the stop began`);
-  else console.log(`G_RESULT FAIL after the stop: serve gone=${serveGone}, uid-1000 processes of the run alive=${alive.length}`);
+  else if (alive.length || survivors.length || !serveGone) console.log(`G_RESULT FAIL after the stop: serve gone=${serveGone}, uid-1000 processes of the run alive=${alive.length}, uid-1000 processes not there before the run=${survivors.length}${survivors.length ? ` (${survivorText})` : ''}`);
+  else if (unread.length) console.log(`G_RESULT NOT_RUN NOT OBSERVED: after the stop /proc could not be read fully (${few(unread)}), so a surviving uid-1000 process cannot be ruled out`);
+  else console.log(`G_RESULT PASS serve was stopped while the run was running with a uid-1000 harness; all ${victims.length} uid-1000 process(es) of the run (${[...new Set(victims.map((p) => p.name))].join(", ")}) were gone ${tDead.toFixed(1)} s after the stop began, and a rescan of /proc found no uid-1000 process that was not there before the run`);
 }
 
 (async () => {

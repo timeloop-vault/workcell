@@ -62,6 +62,11 @@ The results stand as a record of those runs. The text that says "eight" below is
 See [Seccomp narrowing](#seccomp-narrowing) for what the profile really was, the narrowed
 profile and its re-test.
 
+Note, 2026-12-23: the measurements in this document were made with bubblewrap 0.8.0, which has a
+known sandbox escape (CVE-2026-87766). bubblewrap 0.12.0 needs one more AppArmor mount rule and
+group-readable session parents; see
+[ADR-0035](../../docs/adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md).
+
 The ladder: 21 pod variants in `manifests/rungs/`, run on k3s with
 `kernel.apparmor_restrict_unprivileged_userns` at 1 and at 0. P = srt started and all 10
 behaviour checks passed; F = srt did not start. PSA = strictest level that admits the pod

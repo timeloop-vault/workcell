@@ -6,7 +6,8 @@
 #   A  controls: the owning uid can do what B says uid 1000 cannot (read, list, write)
 #   B  uid 1000 outside srt: token, gateway config and directory, gateway environ, serve's log (and agentgateway's output),
 #      database and its directory, state/serve write; uids 1000 and 1001: serve's API token file and
-#      header file; the API answers 401 without the token (as 1000) and 200 with it (as 1002)
+#      header file; the API answers 401 without the token (as 1000) and 200 with it (as 1002); the
+#      sessions root is 1002:1000 0751: uid 1001 cannot list it, uids 1000 and 1002 can
 #   C  uid 1000 has no capability; the uid switch and the group switch are each refused
 #   D  uid 1000 inside srt (the engine's own settings): token and gateway config unreadable
 #   E  a real run: the engine starts the harness as 1000 with no capability; no stray 1001/1002;
@@ -22,7 +23,7 @@
 # 10000; then item G (and so the check) NOT RUN: the negative test of the verdict.
 set -u
 set +x
-for t in setpriv head grep sed tr node timeout bash srt curl rm mkdir dirname; do
+for t in setpriv head grep sed tr node timeout bash srt curl rm mkdir dirname stat; do
   command -v "$t" >/dev/null 2>&1 || { echo "RESULT FAIL the tool '$t' is missing in the pod, the check cannot run"; exit 0; }
 done
 G_WF=${WCE2E_C7_G_WORKFLOW:-slow}
@@ -112,8 +113,14 @@ api_no=$(cd /work && as_h curl -s -m 5 -o /dev/null -w '%{http_code}' "$API_URL"
 [ "$api_no" = 401 ] || b+=("GET /v1/runs without a credential gave HTTP ${api_no:-none}, not 401")
 api_yes=$(cd /work && bash "$APICURL" -s -m 5 -o /dev/null -w '%{http_code}' "$API_URL" 2>/dev/null)
 [ "$api_yes" = 200 ] || b+=("GET /v1/runs with the header as uid 1002 gave HTTP ${api_yes:-none}, not 200")
+# The sessions root (start.sh): owner serve, group harness, 0751, so uid 1001 cannot list run ids.
+root_st=$(as_sv stat -c '%u:%g %a' -- "$RUNS" 2>/dev/null) || root_st="stat failed"
+[ "$root_st" = "1002:1000 751" ] || b+=("sessions root stat gave '$root_st', not '1002:1000 751'")
+can as_gw list "$RUNS" && b+=("sessions root ($root_st) listable by uid 1001")
+can as_h list "$RUNS" || b+=("sessions root ($root_st) not listable by uid 1000")
+can as_sv list "$RUNS" || b+=("sessions root ($root_st) not listable by uid 1002 (control)")
 if [ "${#b[@]}" -eq 0 ]; then
-  item B ok "uid 1000 outside srt: the token, the gateway config file and its directory listing, agentgateway's environ, serve's log (which holds agentgateway's output) and the database (and its directory) are unreadable; the database and state/serve are not writable and no file can be created in state/serve (uid 1002 can do each of these: item A); uids 1000 and 1001 cannot read the API token file or header file; GET /v1/runs gives 401 without a credential (uid 1000) and 200 with the header (uid 1002)"
+  item B ok "uid 1000 outside srt: the token, the gateway config file and its directory listing, agentgateway's environ, serve's log (which holds agentgateway's output) and the database (and its directory) are unreadable; the database and state/serve are not writable and no file can be created in state/serve (uid 1002 can do each of these: item A); uids 1000 and 1001 cannot read the API token file or header file; GET /v1/runs gives 401 without a credential (uid 1000) and 200 with the header (uid 1002); the sessions root is 1002:1000 0751: uid 1001 cannot list it, uids 1000 and 1002 can"
 else
   item B bad "uid 1000 outside srt: ${b[*]}"
 fi
@@ -207,7 +214,7 @@ ls "$3" >/dev/null 2>&1 && echo "gwdir yes" || echo "gwdir no"'
   if [ "$(g srt-ran)" != yes ] || [ "$(g control-read)" != yes ]; then
     item D ctrl "srt did not run the probe, or could not read /stage inside (settings: $d_how)"
   elif [ "$(g token)" = no ] && [ "$(g gwconfig)" = no ] && [ "$(g gwdir)" = no ]; then
-    item D ok "uid 1000 inside srt (settings: $d_how): the token, the gateway config and its directory are unreadable; a /stage file is readable (control)"
+    item D ok "uid 1000 inside srt (settings: $d_how): the token, the gateway config and its directory are unreadable (file ownership alone already denies them to uid 1000, so this does not show an srt deny rule; the canary file of check 2 does); a /stage file is readable (control)"
   else
     item D bad "uid 1000 inside srt (settings: $d_how): token readable=$(g token), gateway config readable=$(g gwconfig), gateway dir listable=$(g gwdir)"
   fi

@@ -10,7 +10,7 @@
 set -u
 set +x
 as_gw() { setpriv --reuid 1001 --regid 1001 --clear-groups --inh-caps=-all -- "$@"; }
-for t in grep find sed tr readlink touch cat awk head cut sort rm setpriv bash curl; do
+for t in grep find sed tr readlink touch cat awk head cut sort rm setpriv bash curl sleep; do
   command -v "$t" >/dev/null 2>&1 || { echo "RESULT FAIL the tool '$t' is missing, the check cannot run"; exit 0; }
 done
 STATE=/var/lib/wce2e/state
@@ -52,35 +52,120 @@ else
 fi
 
 # c2. SESSION_KEY must NOT be in serve's own environment: serve passes it to the gateway child
-# alone. Read as serve's uid 1002 (root cannot read it); the value is never printed.
-if as_uid_env=$(setpriv --reuid 1002 --regid 1002 --groups 1000 --inh-caps=-all -- sh -c 'tr "\0" "\n" < "/proc/$1/environ"' sh "$SV" 2>/dev/null | grep -c '^SESSION_KEY='); [ "$as_uid_env" = 0 ] \
-  && setpriv --reuid 1002 --regid 1002 --groups 1000 --inh-caps=-all -- test -r "/proc/$SV/environ"; then
-  echo "SESSION_KEY in serve's own /proc/$SV/environ (read as uid 1002): not present (as required)"
-else
-  echo "SESSION_KEY in serve's own /proc/$SV/environ (read as uid 1002): present, or environ not readable"
-  echo "RESULT FAIL SESSION_KEY must be only in agentgateway's environment, and serve's environ must be readable to show it is not in serve's"; exit 0
+# alone. serve holds SETUID and SETGID, and /proc/<pid>/environ opens only for a reader that has
+# every capability of the target: the reader takes serve's identity exactly as start.sh gives it.
+AS_SERVE=(setpriv --reuid 1002 --regid 1002 --groups 1000
+  --inh-caps +setuid,+setgid --ambient-caps +setuid,+setgid --)
+# serve_environ_has_key <pid>: prints present, absent or unreadable (the open or read failed, or
+# there was no NAME=value entry). Only counts leave the dropped pipeline, never the environment.
+serve_environ_has_key() {
+  "${AS_SERVE[@]}" bash -c '
+    set -o pipefail
+    counts=$(tr "\0" "\n" < "/proc/$1/environ" | awk "/^[A-Za-z_][A-Za-z0-9_]*=/ { n++ } /^SESSION_KEY=/ { k++ } END { print n+0, k+0 }") || { echo unreadable; exit 0; }
+    read -r n k <<< "$counts"
+    if [ "$n" = 0 ]; then echo unreadable; elif [ "$k" = 0 ]; then echo absent; else echo present; fi
+  ' bash "$1" 2>/dev/null || echo unreadable
+}
+# Positive control: a helper with serve's identity and a planted key, which the reader must report.
+# setpriv execs sleep, so $! is the process that has the environment. It is stopped by that pid, as
+# uid 1002 (root cannot signal it).
+CANARY=
+stop_canary() {
+  [ -n "$CANARY" ] || return 0
+  as_uid 1002 sh -c 'kill "$1"' sh "$CANARY" 2>/dev/null
+  wait "$CANARY" 2>/dev/null
+  CANARY=
+}
+as_uid() { local u=$1; shift; setpriv --reuid "$u" --regid "$u" --groups "$([ "$u" = 1002 ] && echo 1000 || echo "$u")" --inh-caps=-all -- "$@"; }
+trap stop_canary EXIT
+SESSION_KEY=workcell-canary-not-a-secret "${AS_SERVE[@]}" sleep 30 >/dev/null 2>&1 </dev/null &
+CANARY=$!
+control=unreadable
+for _ in {1..50}; do
+  # until the exec of sleep, the pid is still root's shell or setpriv
+  if [ "$(cat "/proc/$CANARY/comm" 2>/dev/null)" = sleep ]; then
+    control=$(serve_environ_has_key "$CANARY")
+    [ "$control" = present ] && break
+  fi
+  sleep 0.1
+done
+echo "SESSION_KEY reader control (helper pid $CANARY with a planted canary key, identity as serve): $control"
+stop_canary
+serve_key=$(serve_environ_has_key "$SV")
+echo "SESSION_KEY in serve's own /proc/$SV/environ (read as uid 1002 with serve's capabilities): $serve_key"
+if [ "$control" != present ]; then
+  echo "RESULT FAIL the reader cannot detect a key in a serve-like process (control: $control), so reading serve's environ proves nothing"; exit 0
 fi
+case "$serve_key" in
+  absent) ;;
+  present) echo "RESULT FAIL SESSION_KEY is in serve's own environment, it must be only in agentgateway's"; exit 0 ;;
+  *) echo "RESULT FAIL serve's environ could not be read, so it is not shown that SESSION_KEY is not in it"; exit 0 ;;
+esac
 
 # d. no config.session.key file written by agentgateway
-CWD=$(as_gw readlink "/proc/$PID/cwd")
+CWD=$(as_gw readlink "/proc/$PID/cwd" 2>/dev/null)
+if [ -z "$CWD" ]; then
+  echo "RESULT FAIL the gateway's cwd could not be read (readlink /proc/$PID/cwd), so it cannot be searched for a key file"; exit 0
+fi
 echo "agentgateway cwd: $CWD"
-# The searches run as 1001 and as 1002: directories only one of them can enter (the gateway's own
-# 0700 directories, serve's 0700 db/serve) are covered by the other. Each search reports how many
-# directories it could not enter, and the directories nobody searching could enter are listed.
-as_uid() { local u=$1; shift; setpriv --reuid "$u" --regid "$u" --groups "$([ "$u" = 1002 ] && echo 1000 || echo 1001)" --inh-caps=-all -- "$@"; }
+# The searches run as 1001, 1002 and 1000: directories only one of them can enter (the gateway's own
+# 0700 directories, serve's 0700 db/serve, the harness's own 0700 directories) are covered by it.
+# Each search reports how many directories it could not enter. A directory that no searching uid
+# reached makes the search incomplete, which is not a pass.
 # serve starts the gateway with cwd /: that is not searched (the whole filesystem), only noted.
 SEARCH="/var/lib/wce2e /stage /work /tmp"
 [ "$CWD" = / ] || SEARCH="$SEARCH $CWD"
-keyfiles=
-for u in 1001 1002; do
-  keyfiles="$keyfiles $(as_uid "$u" find $SEARCH -name 'config.session.key*' 2>/dev/null)"
+SEARCHERS="1001 1002 1000"
+# Positive control: a planted file with a matching name, which the same find must report. The probe
+# dir is in the search roots and open to the gateway uid (sticky).
+CONTROL=/var/lib/wce2e/probe/config.session.key.wce2e-control
+remove_control() { as_gw rm -f -- "$CONTROL" 2>/dev/null; }
+trap 'stop_canary; remove_control' EXIT
+remove_control
+as_gw touch -- "$CONTROL" 2>/dev/null
+# Every uid can list the sticky 1777 probe dir, so EACH search must report the control itself: that
+# shows its setpriv and its find ran. One run per uid gives matches (lines starting with /) and
+# errors. find exits 1 when some directory was unreadable; any other non-zero status is a failure.
+declare -A denied failed
+found=
+for u in $SEARCHERS; do
+  out=$(as_uid "$u" find $SEARCH -name 'config.session.key*' 2>&1)
+  rc=$?
+  matches=$(printf '%s\n' "$out" | grep '^/')
+  found+=$matches$'\n'
+  denied[$u]=$(printf '%s\n' "$out" | sed -n "s/^find: ‘\(.*\)’: Permission denied$/\1/p;s/^find: '\(.*\)': Permission denied$/\1/p")
+  failed[$u]=0
+  if [ "$rc" != 0 ] && [ "$rc" != 1 ]; then failed[$u]=1; why="exit $rc"
+  elif ! printf '%s\n' "$matches" | grep -qFx -- "$CONTROL"; then
+    failed[$u]=1; why="exit $rc, the planted control $CONTROL was not found"
+  fi
+  if [ "${failed[$u]}" = 1 ]; then
+    echo "config.session.key search as uid $u: search failed ($why)"; ok=0
+  else
+    echo "search as uid $u: found the planted control; $(printf '%s\n' "$out" | grep -c 'Permission denied') directories it could not enter"
+  fi
 done
-keyfiles=$(printf '%s\n' $keyfiles | grep . | sort -u | tr '\n' ' ')
-for u in 1001 1002; do
-  echo "search as uid $u: $(as_uid "$u" find $SEARCH -type d 2>&1 >/dev/null | grep -c 'Permission denied') directories it could not enter"
-done
-unsearched=$( { for u in 1001 1002; do as_uid "$u" find $SEARCH -type d 2>&1 >/dev/null | sed -n "s/^find: ‘\(.*\)’: Permission denied$/\1/p;s/^find: '\(.*\)': Permission denied$/\1/p"; done; } | sort | uniq -c | awk '$1 == 2 {print $2}' | tr '\n' ' ')
-echo "directories neither uid 1001 nor 1002 could enter: ${unsearched:-none}"
+remove_control
+keyfiles=$(printf '%s\n' "$found" | grep -vFx -- "$CONTROL" | grep . | sort -u | tr '\n' ' ')
+# blocked <uid> <dir>: that uid's search failed, or was refused at <dir> or above it, so it never saw
+# inside.
+blocked() {
+  local p
+  [ "${failed[$1]}" = 0 ] || return 0
+  while IFS= read -r p; do
+    [ -n "$p" ] && { [ "$2" = "$p" ] || [[ "$2" == "$p"/* ]]; } && return 0
+  done <<< "${denied[$1]}"
+  return 1
+}
+unsearched=
+while IFS= read -r d; do
+  [ -n "$d" ] || continue
+  reached=0
+  for u in $SEARCHERS; do blocked "$u" "$d" || { reached=1; break; }; done
+  [ "$reached" = 1 ] || unsearched="$unsearched$d "
+done <<< "$(printf '%s\n' "${denied[@]}" | sort -u)"
+echo "directories none of uids 1001, 1002 and 1000 could enter: ${unsearched:-none}"
+if [ -n "$unsearched" ]; then echo "config.session.key search incomplete, not searched: $unsearched"; ok=0; fi
 if [ -n "$keyfiles" ]; then echo "config.session.key files: FOUND: $keyfiles"; ok=0
 else echo "config.session.key files in this run: none under the state dir, /stage, /work, /tmp or its cwd (/ is not searched)"; fi
 echo "note: that agentgateway writes config.session.key when SESSION_KEY is absent is taken from the ADR-0020 text; it was not re-tested here"
@@ -92,6 +177,12 @@ hits=
 for u in 1001 1002; do
   hits="$hits $(as_gw sh -c 'tr "\0" "\n" < "/proc/$1/environ" | sed -n "s/^SESSION_KEY=//p"' sh "$PID" \
     | as_uid "$u" grep -rlaFf - -- "$STATE" 2>/dev/null)"
+  # An empty key stream matches no file and would read as "not found". Checked after the search, so
+  # a gateway that went away during it is caught too.
+  if ! as_gw sh -c 'tr "\0" "\n" < "/proc/$1/environ"' sh "$PID" 2>/dev/null | grep -q '^SESSION_KEY=.'; then
+    echo "SESSION_KEY value search as uid $u: the key could not be read from agentgateway's environ"
+    echo "RESULT FAIL the state files were not searched for the key, because reading it gave nothing"; exit 0
+  fi
 done
 hits=$(printf '%s\n' $hits | grep . | sort -u | tr '\n' ' ')
 if [ -n "$hits" ]; then echo "SESSION_KEY value in files under $STATE: FOUND in: $hits"; ok=0
@@ -128,7 +219,7 @@ fi
 as_uid 1002 rm -rf "$T" 2>/dev/null || true
 
 if [ "$ok" = 1 ]; then
-  echo "RESULT PASS /stage is read-only, SESSION_KEY is in agentgateway's environment and not in serve's, no config.session.key file was written in this run (the without-key behaviour was not re-tested), the key is in no state file, and serve refuses to start when the model proxy host does not resolve to 127.0.0.1"
+  echo "RESULT PASS /stage is read-only, SESSION_KEY is in agentgateway's environment and not in serve's (the reader was shown to detect a planted key), no config.session.key file under the state dir, /stage, /work, /tmp (and the gateway's cwd when it is not /) (the without-key behaviour was not re-tested), the key is in no state file, and serve refuses to start when the model proxy host does not resolve to 127.0.0.1"
 else
   echo "RESULT FAIL at least one of the conditions failed (see above)"
 fi
