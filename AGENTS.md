@@ -33,7 +33,8 @@ crates/workcell-engine/   lib: workflow engine, SQLite event log, run registry a
                           permission policy, ACP step executor, harness environment (session
                           dirs, srt launch), engine config loader
 crates/workcell-workflow/ lib: workflow model, strict YAML parser, expressions, static checks,
-                          step paths; no async, storage or process dependencies, builds for wasm32
+                          step paths, source positions, task addresses, text edits; no async,
+                          storage or process dependencies, builds for wasm32
 crates/workcell-config/   lib: generic config loader, validation and generator
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
 crates/workcell-editor/   bin+lib: visual editor canvas prototype on GPUI; excluded from the

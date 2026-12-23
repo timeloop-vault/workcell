@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Workcell finds a place in a workflow file, and edits it</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfaf7;
+    --fg: #1f2328;
+    --muted: #57606a;
+    --accent: #0b5fc4;
+    --accent-2: #b35900;
+    --surface: #ffffff;
+    --border: #c9ced6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c;
+      --fg: #e6e8eb;
+      --muted: #a3acb8;
+      --accent: #6cb0ff;
+      --accent-2: #ffb454;
+      --surface: #1d2229;
+      --border: #3a424d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 2rem 1rem 4rem;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 1.125rem;
+    line-height: 1.6;
+    text-align: left;
+  }
+  main { max-width: 64rem; margin: 0 auto; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; }
+  h2 { font-size: 1.4rem; margin: 2.5rem 0 1rem; }
+  .lede { color: var(--muted); margin: 0 0 1rem; }
+  .scene {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+  @media (min-width: 52rem) {
+    .scene { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  }
+  figure {
+    margin: 0;
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+  }
+  figure svg { width: 100%; height: auto; display: block; color: var(--fg); overflow: visible; }
+  figcaption { margin-top: .75rem; font-weight: 600; }
+  .source { margin: .5rem 0 0; font-size: .9rem; color: var(--muted); }
+  ol.steps { margin: 0; padding-left: 1.5rem; }
+  ol.steps li { margin-bottom: .9rem; padding-left: .25rem; }
+  ol.steps li::marker { color: var(--accent); font-weight: 700; }
+  code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: .92em;
+    overflow-wrap: anywhere; }
+  pre { background: var(--surface); border: 1px solid var(--border); border-radius: .75rem;
+    padding: 1rem; overflow-x: auto; font-size: 1rem; line-height: 1.5; }
+  .note { border-left: 4px solid var(--accent-2); padding-left: 1rem; color: var(--muted); }
+
+  /* Box, badge and arrow styling: variables and currentColor only. */
+  .box { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
+  .side { fill: var(--surface); stroke: var(--muted); stroke-width: 2; stroke-dasharray: 7 5; }
+  .fail { fill: var(--surface); stroke: var(--accent-2); stroke-width: 2.5; }
+  .badge { fill: var(--accent); }
+  .badge-n { fill: var(--bg); font: 700 16px system-ui, sans-serif; text-anchor: middle; }
+  .label { fill: currentColor; font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+  .small { fill: currentColor; font: 400 12px system-ui, sans-serif; text-anchor: middle; }
+  .small-l { fill: var(--muted); font: 400 12px system-ui, sans-serif; text-anchor: start; }
+  .mono { fill: currentColor; font: 400 13px ui-monospace, Consolas, monospace;
+    text-anchor: start; white-space: pre; }
+  .mono-c { fill: currentColor; font: 400 12px ui-monospace, Consolas, monospace;
+    text-anchor: middle; }
+  .num { fill: var(--muted); font: 400 12px ui-monospace, Consolas, monospace; text-anchor: end; }
+  .hit { fill: var(--accent-2); font-weight: 700; }
+  .arrow { stroke: var(--accent-2); color: var(--accent-2); stroke-width: 3; fill: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>How Workcell finds a place in a workflow file, and edits it</h1>
+  <p class="lede">A workflow is a YAML text file. When something in it is wrong, Workcell says
+  where: the line, the column and the task. A visual editor also needs to change the file without
+  disturbing the rest of it. This page shows both, with one small workflow.</p>
+  <p class="source">Source. Renders
+  <a href="../adr/0036-workflow-positions-and-text-edits.md">ADR-0036</a> and the
+  <code>workcell-workflow</code> crate (<code>diagnostic.rs</code>, <code>address.rs</code>,
+  <code>source.rs</code>, <code>edit.rs</code>). The text there is authoritative. This page is
+  non-normative.</p>
+
+  <h2>The example</h2>
+  <p>Two tasks. The second one says <code>then: build</code>, which asks to jump back to the
+  first. A workflow may only jump forward, so this is refused.</p>
+<pre><code>1  document: { dsl: '1.0.0', namespace: demo, name: fix, version: '1.0.0' }
+2  do:
+3    - build:
+4        set: { goal: tests }
+5    - check:
+6        wait: { seconds: 5 }
+7        then: build   # try again</code></pre>
+
+  <h2>How an error finds its line, column and task</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 570 610" role="img" aria-label="The text is read and checked; only when it is refused is a position index built, compared with the data, and used to turn the place of the problem into a line, a column and a task address.">
+          <defs>
+            <marker id="head1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <rect class="box" x="20" y="16" width="530" height="62" rx="12"/>
+          <text class="label" x="285" y="42">Read the YAML text into data</text>
+          <text class="small" x="285" y="63">serde-saphyr decides what is accepted and what it means</text>
+          <line class="arrow" x1="285" y1="80" x2="285" y2="102" marker-end="url(#head1)"/>
+
+          <rect class="fail" x="20" y="106" width="530" height="80" rx="12"/>
+          <text class="label" x="285" y="132">Checks refuse it: then: build jumps backward</text>
+          <text class="small" x="285" y="153">The place, as a path in the data, list numbers from 0:</text>
+          <text class="mono-c" x="285" y="173">/do/1/check/then (the value)</text>
+          <line class="arrow" x1="285" y1="188" x2="285" y2="210" marker-end="url(#head1)"/>
+
+          <rect class="box" x="20" y="214" width="350" height="80" rx="12"/>
+          <text class="label" x="195" y="240">Build the position index, now</text>
+          <text class="small" x="195" y="261">from the same parser serde-saphyr reads with:</text>
+          <text class="small" x="195" y="278">where every key and value starts and ends</text>
+          <line class="arrow" x1="195" y1="296" x2="195" y2="318" marker-end="url(#head1)"/>
+
+          <rect class="box" x="20" y="322" width="350" height="62" rx="12"/>
+          <text class="label" x="195" y="348">Does the index agree with the data?</text>
+          <text class="small" x="195" y="369">same keys, list lengths and values</text>
+          <line class="arrow" x1="372" y1="353" x2="396" y2="353" marker-end="url(#head1)"/>
+          <rect class="side" x="400" y="322" width="150" height="62" rx="12"/>
+          <text class="label" x="475" y="348">No</text>
+          <text class="small" x="475" y="369">no line or column</text>
+          <line class="arrow" x1="195" y1="386" x2="195" y2="408" marker-end="url(#head1)"/>
+          <text class="small-l" x="208" y="401">yes</text>
+
+          <rect class="box" x="20" y="412" width="260" height="66" rx="12"/>
+          <text class="label" x="150" y="438">Look up the path</text>
+          <text class="small" x="150" y="460">line 7, column 13</text>
+          <rect class="box" x="290" y="412" width="260" height="66" rx="12"/>
+          <text class="label" x="420" y="438">Name the task</text>
+          <text class="mono-c" x="420" y="460">/do/check</text>
+
+          <line class="arrow" x1="150" y1="480" x2="150" y2="512" marker-end="url(#head1)"/>
+          <line class="arrow" x1="420" y1="480" x2="420" y2="512" marker-end="url(#head1)"/>
+
+          <rect class="fail" x="20" y="516" width="530" height="80" rx="12"/>
+          <text class="mono" x="40" y="543">/do/1/check: `then: build` jumps backward; ...</text>
+          <text class="mono" x="40" y="562"><tspan class="hit">(line 7, column 13)</tspan></text>
+          <text class="mono" x="40" y="581">task address: /do/check</text>
+
+          <circle class="badge" cx="20" cy="16" r="15"/><text class="badge-n" x="20" y="22">1</text>
+          <circle class="badge" cx="20" cy="106" r="15"/><text class="badge-n" x="20" y="112">2</text>
+          <circle class="badge" cx="20" cy="214" r="15"/><text class="badge-n" x="20" y="220">3</text>
+          <circle class="badge" cx="20" cy="322" r="15"/><text class="badge-n" x="20" y="328">4</text>
+          <circle class="badge" cx="20" cy="412" r="15"/><text class="badge-n" x="20" y="418">5</text>
+          <circle class="badge" cx="290" cy="412" r="15"/><text class="badge-n" x="290" y="418">6</text>
+          <circle class="badge" cx="20" cy="516" r="15"/><text class="badge-n" x="20" y="522">7</text>
+        </svg>
+        <figcaption>The position is worked out only after a refusal, and only if two readings of
+        the file agree.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0036, "One position index" and "Task address".
+      Non-normative: the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li>The YAML library, serde-saphyr, turns the text into data. It alone decides whether the
+      text is accepted and what it means. The data does not remember where anything was
+      written.</li>
+      <li>Workcell checks the data. Here a check refuses the jump. It knows the place as a path:
+      the <code>then</code> of the second task in <code>do</code>. A valid file is done at this
+      point, with no extra work.</li>
+      <li>Only now is a position index built. It comes from the low-level parser that
+      serde-saphyr itself reads with, and it records where each key and value sits in the
+      text.</li>
+      <li>The index is compared with the data. If they disagree, the error is reported without a
+      line and column. No position is better than a wrong one.</li>
+      <li>The path is looked up. Lines and columns count from 1, and columns count characters.
+      If the text is written once and reused elsewhere (a YAML alias), the position is where it
+      is written, and the task address names the task that reuses it.</li>
+      <li>The task address comes from the same path with the list numbers taken out:
+      <code>/do/1/check/then</code> is inside task <code>/do/check</code>. It stays the same if a
+      task is added above. A <code>/</code> in a task name is written <code>~1</code>, and a
+      <code>~</code> is written <code>~0</code>.</li>
+      <li>The caller gets the usual error text, the line and column, and the task address. The
+      <code>/do/1/check</code> in the text is the same path style as before.</li>
+    </ol>
+  </section>
+  <p class="note">A file that is not valid YAML never reaches step 2. Its line and column come
+  from serde-saphyr's own report, and it has no task address. Checks that the engine makes while
+  running have no position, because the engine holds the data, not the text. The library's
+  <code>check_workflow</code> reports a static check like the one above with its place.
+  <code>workcell serve</code> only parses when it loads workflows, so it gives the line and
+  column of parse errors.</p>
+
+  <h2>How an edit is made, or refused</h2>
+  <p>To fix the workflow, ask for one change: at <code>/do/1/check/then</code>, write
+  <code>end</code> instead.</p>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 570 690" role="img" aria-label="An edit is planned against the original text, spliced in, read again and compared with the intended data, and the new text is returned only if they are equal; otherwise it is refused and nothing is returned.">
+          <defs>
+            <marker id="head2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <rect class="box" x="20" y="16" width="360" height="66" rx="12"/>
+          <text class="label" x="200" y="42">Read the text and build the index</text>
+          <text class="small" x="200" y="64">Can this place be edited safely?</text>
+          <line class="arrow" x1="200" y1="84" x2="200" y2="112" marker-end="url(#head2)"/>
+
+          <rect class="box" x="20" y="116" width="360" height="98" rx="12"/>
+          <text class="label" x="200" y="142">Plan: two things</text>
+          <text class="small" x="200" y="166">what to change: these 5 characters, build, become end</text>
+          <text class="small" x="200" y="186">what must come out: the same data and key order,</text>
+          <text class="small" x="200" y="202">with then = end</text>
+          <line class="arrow" x1="200" y1="216" x2="200" y2="244" marker-end="url(#head2)"/>
+
+          <rect class="box" x="20" y="248" width="360" height="112" rx="12"/>
+          <text class="label" x="200" y="274">Splice: copy the original, swap that stretch</text>
+          <text class="num" x="62" y="300">6</text>
+          <text class="mono" x="72" y="300">    wait: { seconds: 5 }</text>
+          <text class="num" x="62" y="322">was</text>
+          <text class="mono" x="72" y="322">    then: <tspan class="hit">build</tspan>   # try again</text>
+          <text class="num" x="62" y="344">now</text>
+          <text class="mono" x="72" y="344">    then: <tspan class="hit">end</tspan>   # try again</text>
+          <line class="arrow" x1="200" y1="362" x2="200" y2="390" marker-end="url(#head2)"/>
+
+          <rect class="box" x="20" y="394" width="360" height="66" rx="12"/>
+          <text class="label" x="200" y="420">Read the new text again, from scratch</text>
+          <text class="small" x="200" y="442">new data, new index</text>
+          <line class="arrow" x1="200" y1="462" x2="200" y2="490" marker-end="url(#head2)"/>
+
+          <rect class="box" x="20" y="494" width="360" height="66" rx="12"/>
+          <text class="label" x="200" y="520">Compare with what must come out</text>
+          <text class="small" x="200" y="542">data and key order, and index against data</text>
+          <line class="arrow" x1="200" y1="562" x2="200" y2="600" marker-end="url(#head2)"/>
+          <text class="small-l" x="212" y="585">equal</text>
+
+          <rect class="box" x="20" y="604" width="360" height="66" rx="30"/>
+          <text class="label" x="200" y="630">Return the new text</text>
+          <text class="small" x="200" y="652">and the list of changes</text>
+
+          <rect class="fail" x="420" y="248" width="130" height="112" rx="12"/>
+          <text class="label" x="485" y="282">Refused</text>
+          <text class="small" x="485" y="305">with a reason,</text>
+          <text class="small" x="485" y="323">nothing is</text>
+          <text class="small" x="485" y="341">returned</text>
+
+          <path class="arrow" d="M382 49 H485 V244" marker-end="url(#head2)"/>
+          <path class="arrow" d="M382 165 H485"/>
+          <text class="small-l" x="392" y="158">cannot</text>
+          <text class="small-l" x="392" y="42">no</text>
+          <path class="arrow" d="M382 527 H485 V364" marker-end="url(#head2)"/>
+          <text class="small-l" x="392" y="520">different</text>
+
+          <circle class="badge" cx="20" cy="16" r="15"/><text class="badge-n" x="20" y="22">1</text>
+          <circle class="badge" cx="20" cy="116" r="15"/><text class="badge-n" x="20" y="122">2</text>
+          <circle class="badge" cx="20" cy="248" r="15"/><text class="badge-n" x="20" y="254">3</text>
+          <circle class="badge" cx="20" cy="394" r="15"/><text class="badge-n" x="20" y="400">4</text>
+          <circle class="badge" cx="20" cy="494" r="15"/><text class="badge-n" x="20" y="500">5</text>
+          <circle class="badge" cx="20" cy="604" r="15"/><text class="badge-n" x="20" y="610">6</text>
+          <circle class="badge" cx="420" cy="248" r="15"/><text class="badge-n" x="420" y="254">7</text>
+        </svg>
+        <figcaption>The new text is handed back only after it has been read again and found to
+        hold exactly what was asked for. Planning can refuse as well.</figcaption>
+      </figure>
+      <p class="source">Source. Renders ADR-0036, "Edit library" and "Unsupported YAML".
+      Non-normative: the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li>The library reads the text and builds the index, as above. It then checks the place
+      being edited. If it cannot be edited safely, the edit is refused here.</li>
+      <li>It plans the edit: which stretch of the original text to replace and with what, and
+      which data and key order the result must hold. A request that cannot be met is refused here.</li>
+      <li>It splices. The new text is the original with that stretch swapped. Everything else,
+      the comment <code># try again</code> included, is copied byte for byte.</li>
+      <li>It reads the new text again, as if it had never seen it.</li>
+      <li>It compares. The data must equal the planned data, keys must be in the planned order,
+      and the new index must agree with the new data.</li>
+      <li>If all is equal, the caller gets the new text and the list of changes. The library does
+      not write files. Saving is up to the caller.</li>
+      <li>Otherwise the edit is refused with a reason. The original text is not touched.</li>
+    </ol>
+  </section>
+
+  <h2>What else it can do, and what it refuses</h2>
+  <p>Besides replacing a single value, it can rename a key or a task, add and remove keys, and
+  add, remove and move list items, also into another list. Renaming a task updates each
+  <code>then</code> in the same list that names it, switch cases included.</p>
+  <p>Comments directly above an item or key, and comments indented deeper below it, go with it.
+  Blank lines are kept tidy. A removed or moved-away item or key with blank lines above and below
+  takes the ones below with it, and so does the first one, even with none above. An inserted or moved item gets a blank line towards each
+  neighbour when the items of that list are all separated so.</p>
+  <p>An edit is refused only when it touches something unsupported:</p>
+  <ul>
+    <li>YAML reuse features: an alias or a <code>&lt;&lt;</code> merge on the way to the edited
+    part, an anchor, tag or merge on it or around it, or any of these inside something removed or
+    moved.</li>
+    <li>Adding or removing a key inside <code>{ }</code>, or adding, removing or moving an item
+    inside <code>[ ]</code>. In the example, <code>wait: { seconds: 5 }</code> can have its
+    <code>5</code> changed, but cannot get a second key.</li>
+    <li>Keys written with <code>?</code>, and item changes in a list written
+    <code>- - a</code>.</li>
+    <li>Some rare layouts, which the second reading catches. Examples, not a complete list:
+    moving block text followed by a line of only spaces longer than its indentation; removing or
+    moving away an item or key right below <code>|+</code> text when a blank line after it would
+    join that text; adding a key, or adding or moving an item, with multi-line text where a deeper
+    indented comment follows after a blank line; and replacing block text that holds only
+    spaces.</li>
+  </ul>
+  <p>A request that cannot be met is refused too:</p>
+  <ul>
+    <li>Removing the last key, or removing the last item of a list or moving it away.</li>
+    <li>An index past the end of a list, or moving an item into itself.</li>
+    <li>A key that already exists.</li>
+    <li>Renaming a task to a name already used in its list, or to <code>continue</code>,
+    <code>exit</code> or <code>end</code>.</li>
+  </ul>
+  <p class="note">Strict on purpose: a refused edit costs a hand edit. A wrong edit would damage
+  the file.</p>
+</main>
+</body>
+</html>

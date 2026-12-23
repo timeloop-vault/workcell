@@ -304,6 +304,18 @@ original text. It is its own binary crate, on GPUI. See
 [Proposed architecture](../spikes/visual-editor/README.md#proposed-architecture). Figure 1 does
 not show the editor, because it is not part of the running cell.
 
+The library side that the editor needs is in `workcell-workflow`
+([ADR-0036](adr/0036-workflow-positions-and-text-edits.md), Proposed;
+[explainer](explainers/workflow-positions-and-edits.html)):
+
+- Positions. A parse or static check error can carry a line, a column and a task address. The
+  position index is built only when something was refused. `workcell serve` reports the line and
+  column of a parse error when it loads workflows.
+- Task addresses. The YAML path of a task without list numbers, such as `/do/each-file/do/check`.
+  Step paths are unchanged.
+- The `edit` module. It splices changes into the YAML text, reads the result again and returns it
+  only when it holds the intended data. It writes no files and refuses what it cannot do safely.
+
 What exists today is the stage 2 canvas prototype in
 [`crates/workcell-editor`](../crates/workcell-editor). It draws one hard-coded scene with pan,
 zoom, box dragging and a prompt field. It does not read or write workflow YAML, and it does not
