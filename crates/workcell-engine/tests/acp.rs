@@ -18,10 +18,6 @@ use workcell_engine::{
 
 const RUN: &str = "r1";
 
-fn long() -> Duration {
-    Duration::from_secs(300)
-}
-
 fn completed(outcome: RunOutcome) -> Value {
     match outcome {
         RunOutcome::Completed { output } => output,
@@ -369,7 +365,7 @@ async fn ask_approved_by_the_approver_selects_allow_once() {
     let rig = Rig::new("ask-yes", ask_scenario("cancel"));
     let approver = FixedApprover::new(true);
     let outcome = rig
-        .engine_with(&[(Edit, Ask)], Some(approver.clone()), long())
+        .engine_with(&[(Edit, Ask)], Some(approver.clone()), NEVER)
         .run(RUN, &plain_workflow(), json!({}))
         .await
         .unwrap();
@@ -397,7 +393,7 @@ async fn ask_approved_by_the_approver_selects_allow_once() {
 async fn ask_denied_by_the_approver_selects_reject_once() {
     let rig = Rig::new("ask-no", ask_scenario("continue"));
     let outcome = rig
-        .engine_with(&[(Edit, Ask)], Some(FixedApprover::new(false)), long())
+        .engine_with(&[(Edit, Ask)], Some(FixedApprover::new(false)), NEVER)
         .run(RUN, &plain_workflow(), json!({}))
         .await
         .unwrap();
@@ -465,7 +461,7 @@ async fn updates_keep_flowing_while_an_ask_is_held() {
         kind: ToolCallUnasked,
     });
     let outcome = rig
-        .engine_with(&[(Edit, Ask)], Some(approver), long())
+        .engine_with(&[(Edit, Ask)], Some(approver), NEVER)
         .run(RUN, &plain_workflow(), json!({}))
         .await
         .unwrap();
@@ -503,7 +499,7 @@ async fn an_update_right_after_a_held_request_is_not_unasked() {
         kind: ToolCallUnasked,
     });
     let outcome = rig
-        .engine_with(&[(Edit, Ask)], Some(approver), long())
+        .engine_with(&[(Edit, Ask)], Some(approver), NEVER)
         .run(RUN, &plain_workflow(), json!({}))
         .await
         .unwrap();
@@ -656,7 +652,7 @@ async fn run_with_failing_sink(rig: &Rig) -> StepError {
         prior_events: Vec::new(),
         events: StepEvents::new(std::sync::Arc::new(FailingSink)),
     };
-    rig.executor(&[(Edit, Allow)], None, long())
+    rig.executor(&[(Edit, Allow)], None, NEVER)
         .execute(request)
         .await
         .unwrap_err()
@@ -1165,11 +1161,11 @@ async fn dropping_the_run_future_kills_the_harness() {
     let engine = rig.engine_with(
         &[(Edit, Ask)],
         Some(std::sync::Arc::new(SilentApprover)),
-        long(),
+        NEVER,
     );
     let workflow = plain_workflow();
     let run = engine.run(RUN, &workflow, json!({}));
-    let held = wait_for("the prompt to reach the harness", || {
+    let held = wait_for(|| {
         rig.journal()
             .iter()
             .any(|line| line["ev"] == "prompt")
@@ -1180,25 +1176,6 @@ async fn dropping_the_run_future_kills_the_harness() {
         _ = run => panic!("the run cannot finish while the approval is pending"),
         () = held => {}
     }
-    rig.assert_all_exited(1).await;
-}
-
-#[tokio::test]
-async fn a_harness_that_exits_abnormally_is_reported_without_its_stderr() {
-    // An unknown scenario key makes the fake print to stderr and exit with status 1.
-    let rig = Rig::new("exit-abnormal", json!({"no_such_key": true}));
-    let message = failed(
-        rig.engine(&[])
-            .run(RUN, &plain_workflow(), json!({}))
-            .await
-            .unwrap(),
-    );
-    assert!(message.contains("exited abnormally"), "{message}");
-    assert!(
-        !message.contains("bad scenario"),
-        "stderr leaked: {message}"
-    );
-    assert!(!format!("{:?}", rig.events(RUN)).contains("bad scenario"));
     rig.assert_all_exited(1).await;
 }
 
@@ -1325,15 +1302,8 @@ async fn a_completed_run_deletes_its_session_directory_and_a_failed_one_keeps_it
     rig.harness
         .set_scenario(json!({"close": true, "turn": [text("second")]}));
     completed(engine.run(RUN, &plain_workflow(), json!({})).await.unwrap());
-    // Clean-up is best-effort and a just-exited child can hold a directory briefly on Windows.
-    let gone = rig.sessions_root().join(RUN);
-    for _ in 0..40 {
-        if !gone.exists() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(!gone.exists());
+    // The engine awaits the clean-up before `run` returns, and tries it only once.
+    assert!(!rig.sessions_root().join(RUN).exists());
     assert!(other.join("keep").is_file());
 
     // A repeat call for the completed run finds nothing to delete and still completes.

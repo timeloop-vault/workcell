@@ -61,6 +61,11 @@ pub struct AcpExecutor {
     environment: HarnessEnvironment,
     approver: Option<Arc<dyn Approver>>,
     ask_timeout: Duration,
+    /// Test seam: replaces the exit grace and the stderr drain wait, and on Unix also the term
+    /// and kill graces, of the harness processes this executor starts (see `run_session`), so
+    /// that a test's result cannot depend on how fast the machine is.
+    #[cfg(test)]
+    process_grace: Option<Duration>,
 }
 
 impl AcpExecutor {
@@ -78,6 +83,8 @@ impl AcpExecutor {
             environment,
             approver,
             ask_timeout,
+            #[cfg(test)]
+            process_grace: None,
         }
     }
 
@@ -202,6 +209,8 @@ impl AcpExecutor {
             prompt: request.call.prompt.clone(),
             session_id,
             harness_user: user,
+            #[cfg(test)]
+            process_grace: self.process_grace,
         };
         let record = run_session(&plan, &shared).await?;
         finish(harness.as_ref(), &record, request.call.result)
@@ -287,6 +296,9 @@ struct Plan {
     session_id: Option<String>,
     /// The uid the harness runs as, when it differs from the engine's.
     harness_user: Option<HarnessUser>,
+    /// Test seam: see `AcpExecutor::process_grace`.
+    #[cfg(test)]
+    process_grace: Option<Duration>,
 }
 
 /// State shared with the connection callbacks.
@@ -355,6 +367,20 @@ async fn run_session(plan: &Plan, shared: &Arc<Shared>) -> Result<TurnRecord, Ac
         command: plan.command.clone(),
         source,
     })?;
+    #[cfg(test)]
+    let process = {
+        let mut process = process;
+        if let Some(grace) = plan.process_grace {
+            process.set_exit_grace(grace);
+            process.set_drain_wait(grace);
+            #[cfg(unix)]
+            {
+                process.set_term_grace(grace);
+                process.set_kill_grace(grace);
+            }
+        }
+        process
+    };
     let transport = ByteStreams::new(stdin, stdout);
 
     let on_update = Arc::clone(shared);
@@ -730,6 +756,7 @@ mod tests {
     use super::*;
     use crate::acp::harness::{ClaudeCode, OPENCODE_CONFIG_ENV, Opencode};
     use crate::model::{Document, SemVer};
+    use crate::{Engine, EventLog, LocalEngine, RunOutcome};
     use PermissionAction::{Allow, Ask, Deny};
     use PermissionKind::{Edit, Execute, Read};
 
@@ -797,7 +824,92 @@ mod tests {
             prompt: "do it".to_owned(),
             session_id: None,
             harness_user: None,
+            process_grace: None,
         }
+    }
+
+    /// Where the harness that exits abnormally gets the text it writes to stderr. Only the name
+    /// of a fixed variable is logged, so the text can reach the log only through stderr.
+    const MARKER_ENV: &str = "STDERR_MARKER";
+    const MARKER: &str = "text-only-on-stderr";
+
+    /// A shell that waits for the first line of the protocol, writes to stderr and exits with
+    /// status 3 when the variable it wrote holds the marker, and with status 1 otherwise. So the
+    /// status shows that the marker, not an unexpanded name, went to stderr.
+    struct ExitsAbnormally;
+
+    impl Harness for ExitsAbnormally {
+        fn name(&self) -> &'static str {
+            "exits-abnormally"
+        }
+
+        fn launch(&self) -> LaunchSpec {
+            #[cfg(unix)]
+            let spec = LaunchSpec::new("/bin/sh").args([
+                "-c".to_owned(),
+                format!(
+                    r#"read -r line; echo "${MARKER_ENV}" >&2; [ "${MARKER_ENV}" = {MARKER} ] && exit 3; exit 1"#
+                ),
+            ]);
+            #[cfg(windows)]
+            // No quotes inside the script: `cmd` does not read the escaping the spawn adds.
+            let spec = LaunchSpec::new("cmd").args([
+                "/d".to_owned(),
+                "/c".to_owned(),
+                format!(
+                    "set /p line= & echo %{MARKER_ENV}% 1>&2 & \
+                     if %{MARKER_ENV}%=={MARKER} (exit 3) else (exit 1)"
+                ),
+            ]);
+            spec.fixed(MARKER_ENV, MARKER)
+        }
+    }
+
+    // With the real grace periods, a machine that stalls between the end of the harness's output
+    // and its exit makes the engine kill it, and the abnormal exit is then not reported. So this
+    // test sets periods that never run out, which only a unit test can do.
+    #[tokio::test]
+    async fn a_harness_that_exits_abnormally_is_reported_without_its_stderr() {
+        let root = std::env::temp_dir().join(format!("workcell-executor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut agents = AgentTable::new();
+        agents.insert(
+            "coder".to_owned(),
+            AgentDefinition::new(Arc::new(ExitsAbnormally)),
+        );
+        let mut executor = AcpExecutor::from_agents(
+            agents,
+            HarnessEnvironment {
+                sessions_root: root.join("sessions"),
+                sandbox: crate::config::SandboxConfig::None {},
+                harness_user: None,
+            },
+        );
+        executor.process_grace = Some(Duration::from_hours(24));
+        let mut call = step("coder", None, &[]);
+        call.cwd = root.to_string_lossy().into_owned();
+        let log = EventLog::open_in_memory().unwrap();
+
+        let outcome = LocalEngine::new(log.clone(), executor)
+            .run("run-1", &workflow(vec![call]), json!({}))
+            .await
+            .unwrap();
+
+        let RunOutcome::Failed { step_path, message } = outcome else {
+            panic!("expected a failed run, got {outcome:?}");
+        };
+        assert_eq!(step_path, "/do/0/s0");
+        assert!(message.contains("exited abnormally"), "{message}");
+        // The positive control: without it the two checks below could pass with no marker at all.
+        #[cfg(unix)]
+        let marker_written = "exit status: 3";
+        #[cfg(windows)]
+        let marker_written = "exit code: 3";
+        assert!(message.contains(marker_written), "{message}");
+        assert!(!message.contains(MARKER), "stderr leaked: {message}");
+        assert!(!format!("{:?}", log.events("run-1").unwrap()).contains(MARKER));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn executor() -> AcpExecutor {

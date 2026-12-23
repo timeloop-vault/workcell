@@ -896,27 +896,29 @@ async fn a_rerun_cut_after_error_caught_runs_the_next_attempt_after_its_delay() 
     assert_eq!(caught(&log).len(), 1);
 }
 
-#[tokio::test]
-async fn a_rerun_cut_after_attempt_one_began_does_not_wait_the_delay_again() {
+#[test]
+fn a_rerun_cut_after_attempt_one_began_does_not_wait_the_delay_again() {
+    // This runtime has no timer, so any wait in the engine panics at once.
+    let timerless = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let timed = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
     let w = guard_task(&[g("a"), g("b")], &retries_long_delay(1), &[]);
     // The log is built by hand: with a one-hour delay a real run would take that long.
     let (log, exec) = setup();
     exec.fail_first("b", 1, "boom");
     let quick = guard_task(&[g("a"), g("b")], &retries(1), &[]);
-    go(&log, &exec, &quick, json!({})).await;
+    timed.block_on(go(&log, &exec, &quick, json!({})));
     let mut cut = crash_after_step(&events(&log, "r"), &attempt(1, "0/a"));
     // The log must name the workflow it is resumed with.
     cut[0].payload["workflow"] = serde_json::to_value(&w).unwrap();
 
     let (log, exec) = setup();
     append_all(&log, &cut);
-    // A wait of one hour would make the timeout fire.
-    let outcome = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        go(&log, &exec, &w, json!({})),
-    )
-    .await
-    .expect("the delay was waited again");
+    let outcome = timerless.block_on(go(&log, &exec, &w, json!({})));
     assert_eq!(outcome, completed("out:b"));
     assert_eq!(ran(&exec), [attempt(1, "1/b")]);
 }

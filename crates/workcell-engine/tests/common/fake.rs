@@ -10,7 +10,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use workcell_engine::acp::{
@@ -28,8 +28,8 @@ pub const AGENT: &str = "coder";
 /// The step's path in a workflow built by [`workflow_yaml`].
 pub const STEP: &str = "/do/0/work";
 
-/// How long a test waits for something that must happen.
-const PATIENCE: Duration = Duration::from_secs(30);
+/// An ask timeout that never fires, for tests whose approver answers or that drop the run.
+pub const NEVER: Duration = Duration::MAX;
 
 /// A harness that launches the fake agent with the current scenario.
 pub struct FakeHarness {
@@ -194,12 +194,12 @@ impl Rig {
         self.dir.join("sessions")
     }
 
-    /// An engine over this rig's log with no approver and a long ask timeout.
+    /// An engine over this rig's log with no approver and an ask timeout that never fires.
     pub fn engine(
         &self,
         ceiling: &[(PermissionKind, PermissionAction)],
     ) -> LocalEngine<AcpExecutor> {
-        self.engine_with(ceiling, None, Duration::from_secs(300))
+        self.engine_with(ceiling, None, NEVER)
     }
 
     /// An engine whose executor does not delete the run's session directories when the run
@@ -207,7 +207,7 @@ impl Rig {
     pub fn engine_keeping_sessions(&self) -> LocalEngine<KeepSessions> {
         LocalEngine::new(
             self.log.clone(),
-            KeepSessions(self.executor(&[], None, Duration::from_secs(300))),
+            KeepSessions(self.executor(&[], None, NEVER)),
         )
     }
 
@@ -225,11 +225,14 @@ impl Rig {
 
     /// Every journal line the fake agent wrote, across all launches.
     pub fn journal(&self) -> Vec<Value> {
-        let Ok(text) = fs::read_to_string(self.dir.join("journal.jsonl")) else {
+        let Ok(bytes) = fs::read(self.dir.join("journal.jsonl")) else {
             return Vec::new();
         };
-        text.lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+        // The fake may be appending right now: a line counts once its newline is there.
+        bytes
+            .split_inclusive(|&byte| byte == b'\n')
+            .filter(|line| line.ends_with(b"\n"))
+            .map(|line| serde_json::from_slice(line).unwrap())
             .collect()
     }
 
@@ -301,16 +304,12 @@ impl Rig {
         assert_eq!(locks.len(), expected, "fake agent launches: {locks:?}");
         for path in locks {
             let file = File::open(&path).unwrap();
-            let deadline = Instant::now() + PATIENCE;
-            // There is no event to wait for here: the lock is the only signal.
-            while file.try_lock().is_err() {
-                assert!(
-                    Instant::now() < deadline,
-                    "the fake agent is still running: {}",
-                    path.display()
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            // The lock is the signal: this returns when the fake is gone. A fake that never
+            // exits hangs the test, and `cargo test` names it.
+            tokio::task::spawn_blocking(move || file.lock())
+                .await
+                .unwrap()
+                .unwrap();
         }
     }
 
@@ -419,15 +418,14 @@ pub fn text(text: &str) -> Value {
     json!({"type": "text", "text": text})
 }
 
-/// Wait until `check` returns something, polling the event log. Used where no event can be
-/// awaited directly.
-pub async fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + PATIENCE;
+/// Wait until `check` returns something, polling the event log or the journal. Used where no
+/// event can be awaited directly. It has no time limit: if it never returns, the test hangs and
+/// `cargo test` names it.
+pub async fn wait_for<T>(mut check: impl FnMut() -> Option<T>) -> T {
     loop {
         if let Some(found) = check() {
             return found;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -483,7 +481,7 @@ impl Approver for GatedApprover {
         let run_id = self.run_id.clone();
         let kind = self.kind;
         Box::pin(async move {
-            wait_for("the gating event", || {
+            wait_for(|| {
                 log.events(&run_id)
                     .unwrap()
                     .iter()

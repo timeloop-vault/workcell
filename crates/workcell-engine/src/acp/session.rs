@@ -2079,15 +2079,8 @@ mod tests {
             if mkfifo(&fifo).is_none() {
                 return;
             }
-            let (tx, rx) = std::sync::mpsc::channel();
-            let path = fifo.clone();
-            // A blocking open would hang this thread; the timeout turns that into a failure.
-            std::thread::spawn(move || {
-                let _ = tx.send(GroupAccess::new(gid, 0o660).apply(&path, EntryKind::File));
-            });
-            let result = rx
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("opening a FIFO must not block");
+            // A blocking open would hang here, and `cargo test` names the hanging test.
+            let result = GroupAccess::new(gid, 0o660).apply(&fifo, EntryKind::File);
             assert_eq!(found(result), ("a regular file", "another kind of file"));
         }
 
@@ -2106,14 +2099,8 @@ mod tests {
                 path: "settings.json".to_owned(),
                 contents: "inside".to_owned(),
             }];
-            let (tx, rx) = std::sync::mpsc::channel();
-            let dir_for_thread = dir.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(dir_for_thread.prepare_as(&files, Some(user)));
-            });
-            rx.recv_timeout(std::time::Duration::from_secs(5))
-                .expect("prepare must not block on a FIFO")
-                .unwrap();
+            // A blocking open would hang here, and `cargo test` names the hanging test.
+            dir.prepare_as(&files, Some(user)).unwrap();
             assert!(fs::metadata(&target).unwrap().is_file());
             assert_eq!(mode(&target), 0o660);
         }

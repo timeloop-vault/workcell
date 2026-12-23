@@ -180,8 +180,12 @@ pub(crate) fn spawn_group(
         drain: None,
         reaped: false,
         done: false,
+        exit_grace: EXIT_GRACE,
+        #[cfg(unix)]
+        term_grace: TERM_GRACE,
         #[cfg(unix)]
         kill_grace: KILL_GRACE,
+        drain_wait: DRAIN_WAIT,
         #[cfg(test)]
         skip_direct_kill: false,
     };
@@ -281,10 +285,20 @@ pub struct HarnessProcess {
     reaped: bool,
     /// Set once the child is dealt with, so a later drop does not signal again.
     done: bool,
+    /// How long the child gets to exit by itself. [`EXIT_GRACE`] in production; only tests
+    /// change it ([`HarnessProcess::set_exit_grace`]).
+    exit_grace: Duration,
+    /// How long the leader gets after SIGTERM. [`TERM_GRACE`] in production; only tests change
+    /// it ([`HarnessProcess::set_term_grace`]).
+    #[cfg(unix)]
+    term_grace: Duration,
     /// How long the final wait gets after SIGKILL. [`KILL_GRACE`] in production; only tests
     /// change it ([`HarnessProcess::set_kill_grace`]).
     #[cfg(unix)]
     kill_grace: Duration,
+    /// How long the stderr reader gets after the child is gone. [`DRAIN_WAIT`] in production;
+    /// only tests change it ([`HarnessProcess::set_drain_wait`]).
+    drain_wait: Duration,
     /// Test seam: skip the engine's direct `kill` of the leader, so that with a failing group
     /// helper nothing ends the harness and the stuck branch can be reached. Never set in
     /// production code; the field does not exist outside tests.
@@ -346,6 +360,24 @@ impl HarnessProcess {
         delivered
     }
 
+    /// Test seam: change the wait for an exit by itself (default [`EXIT_GRACE`]).
+    #[cfg(test)]
+    pub(crate) fn set_exit_grace(&mut self, grace: Duration) {
+        self.exit_grace = grace;
+    }
+
+    /// Test seam: change the wait after SIGTERM (default [`TERM_GRACE`]).
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_term_grace(&mut self, grace: Duration) {
+        self.term_grace = grace;
+    }
+
+    /// Test seam: change the wait for the stderr reader (default [`DRAIN_WAIT`]).
+    #[cfg(test)]
+    pub(crate) fn set_drain_wait(&mut self, wait: Duration) {
+        self.drain_wait = wait;
+    }
+
     /// Test seam: change the wait after SIGKILL (default [`KILL_GRACE`]) so a stuck harness is
     /// reported quickly.
     #[cfg(all(test, unix))]
@@ -405,7 +437,7 @@ impl HarnessProcess {
         let Some(group) = self.group else { return };
         // The leader is not reaped here, so its id is still reserved.
         self.signal_group(group, rustix::process::Signal::TERM);
-        self.exited_within(TERM_GRACE).await;
+        self.exited_within(self.term_grace).await;
     }
 
     /// Unix: wait for the leader, end the group, reap the leader. Returns the abnormal status,
@@ -413,7 +445,7 @@ impl HarnessProcess {
     /// left unreaped (the child handle reaps it in the background if it ever dies).
     #[cfg(unix)]
     async fn stop(&mut self) -> (Option<String>, Option<StuckHarness>) {
-        let by_itself = self.exited_within(EXIT_GRACE).await;
+        let by_itself = self.exited_within(self.exit_grace).await;
         if !by_itself {
             self.terminate().await;
         }
@@ -448,7 +480,7 @@ impl HarnessProcess {
     /// Windows: wait for the child to exit by itself; end it if it does not.
     #[cfg(not(unix))]
     async fn stop(&mut self) -> (Option<String>, Option<StuckHarness>) {
-        let abnormal = match tokio::time::timeout(EXIT_GRACE, self.child.status()).await {
+        let abnormal = match tokio::time::timeout(self.exit_grace, self.child.status()).await {
             Ok(Ok(status)) => {
                 self.reaped = true;
                 (!status.success()).then(|| status.to_string())
@@ -524,7 +556,7 @@ impl HarnessProcess {
             if let Some(mut drain) = self.drain.take() {
                 // The pipe closes when the child and its helpers are gone. The handle stays
                 // here, so the task is aborted below even when the wait times out.
-                let _ = tokio::time::timeout(DRAIN_WAIT, &mut drain).await;
+                let _ = tokio::time::timeout(self.drain_wait, &mut drain).await;
                 drain.abort();
             }
             let tail = self
@@ -556,6 +588,14 @@ impl Drop for HarnessProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // No test here has a time limit of its own. Each waits for the event itself (an exit, the end
+    // of a pipe, a line of output); a hang is stopped by the CI job timeout. So the helpers in the
+    // scripts sleep for a day: in a test run only a signal ends them, and one that a broken product
+    // fails to kill still ends by itself.
+
+    /// A grace period that never ends a test's child: only the event under test can end the wait.
+    const NEVER: Duration = Duration::from_hours(24);
 
     #[cfg(unix)]
     #[test]
@@ -615,10 +655,15 @@ mod tests {
         let cwd = std::env::temp_dir();
         let spawned = spawn(command, &args, &env, &cwd, None).expect("the shell starts");
         let Spawned {
-            process,
+            mut process,
             stdin,
             stdout,
         } = spawned;
+        // Only the shell's own exit and the end of its stderr can end the waits.
+        process.set_exit_grace(NEVER);
+        #[cfg(unix)]
+        process.set_kill_grace(NEVER);
+        process.set_drain_wait(NEVER);
         drop(stdin);
         drop(stdout);
         let exit = process.finish().await;
@@ -660,19 +705,26 @@ mod tests {
         } = spawn("sh", &args, &unix_env(), &cwd, user).expect("the shell starts");
         let mut line = Vec::new();
         let mut byte = [0u8; 1];
-        let read = async {
-            while stdout.read(&mut byte).await.expect("stdout reads") == 1 && byte[0] != b'\n' {
-                line.push(byte[0]);
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), read)
-            .await
-            .expect("the script prints its helper pid");
+        // A script that ends without printing closes the pipe, and the parse below fails.
+        while stdout.read(&mut byte).await.expect("stdout reads") == 1 && byte[0] != b'\n' {
+            line.push(byte[0]);
+        }
         let pid = String::from_utf8_lossy(&line)
             .trim()
             .parse()
             .expect("a pid");
         (process, stdin, stdout, pid)
+    }
+
+    /// What the script wrote after its first line, up to the end of its stdout.
+    #[cfg(unix)]
+    async fn rest_of(stdout: &mut ChildStdout) -> String {
+        let mut rest = String::new();
+        stdout
+            .read_to_string(&mut rest)
+            .await
+            .expect("stdout reads");
+        rest
     }
 
     /// Whether the process still runs. A zombie that nobody reaped counts as gone.
@@ -688,43 +740,47 @@ mod tests {
         signalled && !zombie
     }
 
-    /// Poll briefly until the process is gone.
+    /// Wait until the process is gone. No deadline: a process that survives hangs the test.
     #[cfg(unix)]
-    async fn gone_soon(pid: i32) -> bool {
-        for _ in 0..40 {
-            if !is_alive(pid) {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    async fn wait_gone(pid: i32) {
+        while is_alive(pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        false
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_child_that_exits_on_sigterm_is_ended_by_the_terminate_step() {
-        let script = "trap 'exit 0' TERM; sleep 60 & echo $!; wait";
-        let (process, stdin, _stdout, helper) = spawn_script(script).await;
+        let script = "trap 'echo term; exit 0' TERM; sleep 86400 & echo $!; wait";
+        let (mut process, stdin, mut stdout, helper) = spawn_script(script).await;
+        // No KILL can follow before the leader has exited.
+        process.set_term_grace(NEVER);
+        process.set_kill_grace(NEVER);
         drop(stdin);
-        let started = std::time::Instant::now();
         let exit = process.finish().await;
         assert!(exit.abnormal.is_none(), "{exit:?}");
-        assert!(started.elapsed() < EXIT_GRACE + TERM_GRACE, "{exit:?}");
-        assert!(gone_soon(helper).await, "the helper survived");
+        assert_eq!(
+            rest_of(&mut stdout).await,
+            "term\n",
+            "SIGTERM did not end it"
+        );
+        wait_gone(helper).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_child_that_ignores_sigterm_is_killed_after_the_term_grace() {
-        let script = "trap '' TERM; sleep 60 & echo $!; wait";
-        let (process, stdin, _stdout, helper) = spawn_script(script).await;
+        let script = "trap '' TERM; sleep 86400 & echo $!; wait";
+        let (mut process, stdin, _stdout, helper) = spawn_script(script).await;
+        // The wait after SIGKILL must see the exit, however long that takes.
+        process.set_kill_grace(NEVER);
         drop(stdin);
         let started = std::time::Instant::now();
         let exit = process.finish().await;
         assert!(exit.abnormal.is_none(), "{exit:?}");
         assert!(exit.stuck.is_none(), "{exit:?}");
         assert!(started.elapsed() >= EXIT_GRACE + TERM_GRACE, "{exit:?}");
-        assert!(gone_soon(helper).await, "the helper survived");
+        wait_gone(helper).await;
     }
 
     // The tests below put a stub `setpriv` first on PATH. PATH is process-wide and cannot be
@@ -741,18 +797,25 @@ mod tests {
         gid: 4343,
     };
 
-    /// Records its arguments (one line per call) in `argv.log` next to itself, then runs what
-    /// follows `--` as the test's own uid.
+    // The stubs are committed executables, one `setpriv` per directory under
+    // `tests/fixtures/stub-setpriv`. A test must not write an executable and then run it: a child
+    // that another test thread forks meanwhile holds the file open for writing, and the exec fails
+    // with "text file busy". Each stub records its arguments (one line per call) in `argv.log` in
+    // `WC_STUB_DIR`.
+
+    /// Runs what follows `--` as the test's own uid.
     #[cfg(unix)]
-    const STUB_PASS: &str = "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/argv.log\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n";
-    /// Records its arguments and fails without doing anything.
+    const STUB_PASS: &str = "pass";
+    /// Fails without doing anything.
     #[cfg(unix)]
-    const STUB_FAIL: &str = "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/argv.log\"\nexit 1\n";
+    const STUB_FAIL: &str = "fail";
+    /// Exits 0 without sending anything: "delivered" to the engine, but the harness does not die.
+    #[cfg(unix)]
+    const STUB_NOOP: &str = "noop";
 
     /// Re-run the inner test `name` in a child of this binary with a stub `setpriv` first on PATH.
     #[cfg(unix)]
     fn run_inner_with_stub(name: &str, stub: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!(
             "workcell-stub-{}-{}",
             std::process::id(),
@@ -760,12 +823,12 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("stub dir");
-        let script = dir.join("setpriv");
-        std::fs::write(&script, stub).expect("stub written");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let stub_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/stub-setpriv")
+            .join(stub);
         let path = format!(
             "{}:{}",
-            dir.display(),
+            stub_path.display(),
             std::env::var("PATH").unwrap_or_default()
         );
         let output = StdCommand::new(std::env::current_exe().expect("test binary path"))
@@ -830,20 +893,22 @@ mod tests {
     #[tokio::test]
     async fn inner_term_then_kill_through_the_stub() {
         let Some(dir) = stub_dir() else { return };
-        let script = "trap '' TERM; sleep 60 & echo $!; wait";
-        let (process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
+        let script = "trap '' TERM; sleep 86400 & echo $!; wait";
+        let (mut process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
         let leader = i32::try_from(process.child.id()).expect("a pid");
+        process.set_kill_grace(NEVER);
         drop(stdin);
         let exit = process.finish().await;
         let calls = stub_calls(&dir);
-        let alive = (is_alive(leader), gone_soon(helper).await);
+        let leader_alive = is_alive(leader);
         assert!(exit.abnormal.is_none() && exit.stuck.is_none(), "{exit:?}");
         assert_eq!(
             calls,
             [expected_call("TERM", leader), expected_call("KILL", leader)]
         );
-        assert!(!alive.0, "the leader survived");
-        assert!(alive.1, "the helper survived");
+        assert!(!leader_alive, "the leader survived");
+        // Last: without the group KILL this waits for the helper, which would hide the above.
+        wait_gone(helper).await;
     }
 
     #[cfg(unix)]
@@ -859,8 +924,10 @@ mod tests {
     #[tokio::test]
     async fn inner_failing_stub_is_bounded_and_not_delivered() {
         let Some(dir) = stub_dir() else { return };
-        let script = "trap '' TERM; sleep 60 & echo $!; wait";
-        let (process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
+        let script = "trap '' TERM; sleep 86400 & echo $!; wait";
+        let (mut process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
+        // Only the direct kill ends the leader, and the final wait must see that exit.
+        process.set_kill_grace(NEVER);
         // Ends the helper by its pid on any exit, also when an assert below fails.
         let helper_guard = KillOnDrop(helper);
         let leader = i32::try_from(process.child.id()).expect("a pid");
@@ -871,17 +938,13 @@ mod tests {
         );
         assert!(is_alive(leader), "the failed signal still ended the leader");
         drop(stdin);
-        let started = std::time::Instant::now();
+        // The leader ignores SIGTERM and its helper sleeps for a day: `finish` returns only because
+        // the engine stops waiting after the term grace and kills the leader itself.
         let exit = process.finish().await;
-        let elapsed = started.elapsed();
         let calls = stub_calls(&dir);
         // The group kill never arrived, so the helper is still there: end it by its pid.
         let helper_left = is_alive(helper);
         drop(helper_guard);
-        assert!(
-            elapsed < EXIT_GRACE + TERM_GRACE + KILL_GRACE + Duration::from_secs(3),
-            "{elapsed:?}"
-        );
         // Only the engine's own direct kill of the leader works here (same uid), so the leader
         // dies and nothing is stuck; the group signals all went to the failing stub.
         assert!(exit.stuck.is_none(), "{exit:?}");
@@ -897,20 +960,18 @@ mod tests {
                 expected_call("KILL", leader)
             ]
         );
-        assert!(gone_soon(helper).await, "the helper was not cleaned up");
+        wait_gone(helper).await;
     }
 
-    /// Records its arguments and exits 0 without sending anything: "delivered" to the engine, but
-    /// the harness does not die.
-    #[cfg(unix)]
-    const STUB_NOOP: &str = "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/argv.log\"\nexit 0\n";
-
     /// Spawn the stuck-harness script under the stub with no direct kill and a short grace, run
-    /// `finish`, and return the exit, the stub calls, the leader pid and how long it took. The
-    /// leader and its helper are killed by pid at the end, also when an assert fails.
+    /// `finish`, and return the exit, the stub calls and the leader pid. The leader and its helper
+    /// are killed by pid at the end, also when an assert fails.
+    ///
+    /// Nothing here can end the leader, so `finish` returning while the leader still runs proves
+    /// that the engine bounds its final wait. An unbounded wait would hang the test.
     #[cfg(unix)]
-    async fn finish_a_stuck_harness(dir: &Path) -> (Exit, Vec<String>, i32, Duration) {
-        let script = "trap '' TERM; sleep 60 & echo $!; wait";
+    async fn finish_a_stuck_harness(dir: &Path) -> (Exit, Vec<String>, i32) {
+        let script = "trap '' TERM; sleep 86400 & echo $!; wait";
         let (mut process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
         let leader = i32::try_from(process.child.id()).expect("a pid");
         // Created right after the spawn: whatever happens below, nothing is left running.
@@ -919,14 +980,12 @@ mod tests {
         process.set_skip_direct_kill(true);
         process.set_kill_grace(Duration::from_millis(300));
         drop(stdin);
-        let started = std::time::Instant::now();
         let exit = process.finish().await;
-        let elapsed = started.elapsed();
         assert!(
             is_alive(leader),
             "the leader must still run after a stuck stop"
         );
-        (exit, stub_calls(dir), leader, elapsed)
+        (exit, stub_calls(dir), leader)
     }
 
     #[cfg(unix)]
@@ -942,11 +1001,7 @@ mod tests {
     #[tokio::test]
     async fn inner_stuck_with_a_failing_helper() {
         let Some(dir) = stub_dir() else { return };
-        let (exit, calls, leader, elapsed) = finish_a_stuck_harness(&dir).await;
-        assert!(
-            elapsed < EXIT_GRACE + TERM_GRACE + Duration::from_secs(3),
-            "{elapsed:?}"
-        );
+        let (exit, calls, leader) = finish_a_stuck_harness(&dir).await;
         let stuck = exit.stuck.as_ref().expect("the harness is reported stuck");
         assert_eq!(i64::from(stuck.pid), i64::from(leader));
         assert!(stuck.signal_failed, "{exit:?}");
@@ -971,11 +1026,7 @@ mod tests {
     #[tokio::test]
     async fn inner_stuck_with_a_delivering_helper() {
         let Some(dir) = stub_dir() else { return };
-        let (exit, calls, leader, elapsed) = finish_a_stuck_harness(&dir).await;
-        assert!(
-            elapsed < EXIT_GRACE + TERM_GRACE + Duration::from_secs(3),
-            "{elapsed:?}"
-        );
+        let (exit, calls, leader) = finish_a_stuck_harness(&dir).await;
         let stuck = exit.stuck.as_ref().expect("the harness is reported stuck");
         assert_eq!(i64::from(stuck.pid), i64::from(leader));
         assert!(!stuck.signal_failed, "{exit:?}");
@@ -998,13 +1049,14 @@ mod tests {
     #[tokio::test]
     async fn inner_passing_stub_is_delivered() {
         let Some(dir) = stub_dir() else { return };
-        let script = "trap '' TERM; sleep 60 & echo $!; wait";
-        let (process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
+        let script = "trap '' TERM; sleep 86400 & echo $!; wait";
+        let (mut process, stdin, _stdout, helper) = spawn_script_as(script, Some(STUB_USER)).await;
+        process.set_kill_grace(NEVER);
         let leader = i32::try_from(process.child.id()).expect("a pid");
         let group = process.group.expect("a group");
         let delivered = process.signal_group(group, rustix::process::Signal::KILL);
         assert!(delivered);
-        assert!(gone_soon(helper).await, "the group kill did not arrive");
+        wait_gone(helper).await;
         assert_eq!(stub_calls(&dir), [expected_call("KILL", leader)]);
         drop(stdin);
         let exit = process.finish().await;
@@ -1041,7 +1093,9 @@ mod tests {
         }
         // `sh` and `sleep` need PATH, so spawn by absolute path through a script that does not.
         let args = ["-c".to_owned(), "read line".to_owned()];
-        let Spawned { process, stdin, .. } = spawn(
+        let Spawned {
+            mut process, stdin, ..
+        } = spawn(
             "/bin/sh",
             &args,
             &unix_env(),
@@ -1049,6 +1103,7 @@ mod tests {
             Some(STUB_USER),
         )
         .expect("the shell starts");
+        process.set_kill_grace(NEVER);
         let group = process.group.expect("a group");
         assert!(!process.signal_group(group, rustix::process::Signal::TERM));
         drop(stdin);
@@ -1056,10 +1111,14 @@ mod tests {
         assert!(exit.stuck.is_none(), "{exit:?}");
     }
 
-    /// Run `script` (which prints a helper pid first), close stdin and finish.
+    /// Run `script` (which prints a helper pid first and then exits by itself), close stdin and
+    /// finish. Only the leader's own exit can end the wait, so the engine never sends SIGTERM.
     #[cfg(unix)]
     async fn finish_script(script: &str) -> (Exit, i32) {
-        let (process, stdin, _stdout, helper) = spawn_script(script).await;
+        let (mut process, stdin, _stdout, helper) = spawn_script(script).await;
+        process.set_exit_grace(NEVER);
+        process.set_kill_grace(NEVER);
+        process.set_drain_wait(NEVER);
         assert!(is_alive(helper));
         drop(stdin);
         (process.finish().await, helper)
@@ -1068,39 +1127,51 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn helpers_die_when_the_leader_exits_by_itself_with_success() {
-        let script = "sleep 60 & echo $!; read line; exit 0";
+        let script = "sleep 86400 & echo $!; read line; exit 0";
         let (exit, helper) = finish_script(script).await;
         assert!(exit.abnormal.is_none(), "{exit:?}");
-        assert!(gone_soon(helper).await, "the helper survived");
+        wait_gone(helper).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn helpers_die_when_the_leader_exits_by_itself_with_failure() {
-        let script = "sleep 60 & echo $!; read line; echo marker >&2; exit 3";
+        let script = "sleep 86400 & echo $!; read line; echo marker >&2; exit 3";
         let (exit, helper) = finish_script(script).await;
         assert!(exit.abnormal.is_some(), "{exit:?}");
         assert!(exit.stderr_tail.contains("marker"), "{exit:?}");
-        assert!(gone_soon(helper).await, "the helper survived");
+        wait_gone(helper).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_helper_that_ignores_sigterm_dies_when_the_leader_exits_on_sigterm() {
-        let script = "(trap '' TERM; exec sleep 60) & echo $!; trap 'exit 0' TERM; wait";
-        let (exit, helper) = finish_script(script).await;
+        // The helper inherits the ignored SIGTERM at the fork, and the pid is printed after the
+        // leader has its own trap: both are in place before the stop can start.
+        let script = "trap '' TERM; sleep 86400 & trap 'echo term; exit 0' TERM; echo $!; wait";
+        let (mut process, stdin, mut stdout, helper) = spawn_script(script).await;
+        process.set_term_grace(NEVER);
+        process.set_kill_grace(NEVER);
+        assert!(is_alive(helper));
+        drop(stdin);
+        let exit = process.finish().await;
         assert!(exit.abnormal.is_none(), "{exit:?}");
-        assert!(gone_soon(helper).await, "the helper survived");
+        assert_eq!(
+            rest_of(&mut stdout).await,
+            "term\n",
+            "SIGTERM did not end it"
+        );
+        wait_gone(helper).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn dropping_the_guard_kills_the_child_and_its_helper_at_once() {
-        let script = "trap '' TERM; sleep 60 & echo $!; wait";
+        let script = "trap '' TERM; sleep 86400 & echo $!; wait";
         let (process, stdin, _stdout, helper) = spawn_script(script).await;
         assert!(is_alive(helper));
         drop(process);
-        assert!(gone_soon(helper).await, "the helper survived");
+        wait_gone(helper).await;
         drop(stdin);
     }
 

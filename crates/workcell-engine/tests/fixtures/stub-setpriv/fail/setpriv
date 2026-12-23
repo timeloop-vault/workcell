@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test stub for `setpriv`; see the tests in src/acp/process.rs.
+echo "$*" >> "$WC_STUB_DIR/argv.log"
+exit 1
