@@ -217,7 +217,7 @@ Completed spikes:
 - `spikes/visual-editor/`: a visual canvas editor over the workflow YAML.
   [ADR-0029](docs/adr/0029-visual-workflow-editor.md).
 - `spikes/remote-tools/`: a game built and run on a Windows machine with a GPU from a Linux cell,
-  in two ways. [ADR proposal](spikes/remote-tools/ADR-proposal.md).
+  in two ways. [ADR-0038](docs/adr/0038-remote-tools-workcell-builds-the-route.md).
 
 ## Docs and diagrams
 

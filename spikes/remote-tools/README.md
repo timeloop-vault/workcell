@@ -26,10 +26,10 @@ resends the whole workspace on each pass. See
 - Not Workcell: the program on the other machine.
 - In this spike: `rt-server` stood in for the program on the other machine. `rt-bridge` is the
   cell-side tool of the second way, also throwaway. If that way were ever adopted, it would be
-  Workcell-side software, which needs its own decision. The proposal is that Workcell builds the
-  route and supports the in-environment placement first.
+  Workcell-side software, which needs its own decision. ADR-0038 decides that Workcell builds
+  the route and supports the in-environment placement first.
 
-See also: [ADR-proposal.md](ADR-proposal.md) and the
+See also: [ADR-0038](../../docs/adr/0038-remote-tools-workcell-builds-the-route.md) and the
 [illustrated explainer](../../docs/explainers/remote-tools-spike.html).
 
 Each result is marked **Measured** (run in this spike), **Read** (in documentation) or
