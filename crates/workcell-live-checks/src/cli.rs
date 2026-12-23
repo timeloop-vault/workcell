@@ -9,8 +9,10 @@
 //! workcell-live-checks bwrap-gate --measured-versions <file> --image <name>
 //! ```
 //!
-//! In opencode mode `run` reads the secrets from stdin, one per line: `upstream=<url>` and
-//! `key-pattern=<bracketed pattern>`. `check` reads the ones its check needs the same way.
+//! `run` reads stdin to its end, one `name=value` line each: in opencode mode `upstream=<url>` and
+//! `key-pattern=<bracketed pattern>`, and in both modes an optional `control-url=<https url>` for
+//! check 8, which is never an argument because the host may be private. A caller with nothing to
+//! say passes an empty stdin. `check` reads the lines its check needs the same way.
 
 use std::io::{self, Read as _};
 
@@ -48,10 +50,10 @@ fn refused(message: &(impl ToString + ?Sized)) -> Failure {
 }
 
 /// An argument as an error may name it. Only flag names are echoed, so that a value passed by
-/// mistake (a secret, say) is not printed.
+/// mistake (a secret, say) is not printed, `--flag=value` included.
 fn named(argument: &str) -> &str {
     if argument.starts_with("--") {
-        argument
+        argument.split_once('=').map_or(argument, |(flag, _)| flag)
     } else {
         "(not a flag)"
     }
@@ -186,16 +188,24 @@ fn read_stdin() -> Result<String, Failure> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// What `run` takes from its stdin. In claude mode only the control URL counts.
+fn run_secrets(mode: Mode, text: &str) -> Result<Secrets, Failure> {
+    let secrets = Secrets::parse(text).map_err(|e| refused(&e))?;
+    match mode {
+        Mode::Claude => Ok(Secrets {
+            control_url: secrets.control_url,
+            ..Secrets::default()
+        }),
+        Mode::Opencode => {
+            secrets.require_both().map_err(|e| refused(&e))?;
+            Ok(secrets)
+        }
+    }
+}
+
 fn run(args: &[String]) -> Result<u8, Failure> {
     let (settings, measured, image) = run_settings(args)?;
-    let secrets = match settings.mode {
-        Mode::Claude => Secrets::default(),
-        Mode::Opencode => {
-            let secrets = Secrets::parse(&read_stdin()?).map_err(|e| refused(&e))?;
-            secrets.require_both().map_err(|e| refused(&e))?;
-            secrets
-        }
-    };
+    let secrets = run_secrets(settings.mode, &read_stdin()?)?;
     let redactor = Redactor::new(&secrets).map_err(|e| refused(&e))?;
     let bwrap = gate(measured, image)?;
     start(&settings, &secrets, &redactor, &bwrap)
@@ -278,9 +288,23 @@ fn dispatch(args: &[String]) -> Result<u8, Failure> {
         "run" => run(rest),
         "check" => check(rest),
         "bwrap-gate" => bwrap_gate(rest),
+        // Hidden: parts of check 3 the program runs under another uid or inside srt.
+        checks::c3::PROBE => checks::c3::probe_main(rest).map_err(usage),
+        checks::c3::SETTINGS => checks::c3::settings_main(rest).map_err(usage),
+        // Hidden: a part of check 6 under another uid.
+        checks::c6::PROBE => Ok(checks::c6::probe(rest)),
+        // Hidden: what check 7 reads under another uid.
+        checks::c7::helper::NAME => Ok(checks::c7::helper::main(rest)),
         // Hidden: probes the program runs under another uid.
+        checks::C2_HELPER => Ok(checks::c2_helper(rest)),
+        checks::c7::fixed::PROBE => Ok(checks::c7::fixed::probe_command(rest)),
         #[cfg(unix)]
         crate::exec::KILL_GROUP => kill_group(rest),
+        #[cfg(unix)]
+        checks::C8_PROBE => {
+            print!("{}", checks::c8_probe(rest).map_err(|e| refused(&e))?);
+            Ok(0)
+        }
         _ => Err(usage("unknown subcommand")),
     }
 }
@@ -355,6 +379,45 @@ mod tests {
         }
         for bad in ["", "Slow", "a b", "../x", "a.yaml"] {
             assert_eq!(with(bad), REFUSED, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_control_url_is_a_stdin_line_and_not_a_flag() {
+        for mode in [Mode::Claude, Mode::Opencode] {
+            let text = "upstream=http://models.example.com/v1\nkey-pattern=[k]\n\
+                        control-url=https://control.test\n";
+            let secrets = run_secrets(mode, text).ok().unwrap();
+            assert_eq!(secrets.control_url.as_deref(), Some("https://control.test"));
+            assert_eq!(secrets.upstream.is_some(), mode == Mode::Opencode);
+        }
+        assert!(run_secrets(Mode::Claude, "").is_ok());
+        let failure = run_secrets(Mode::Claude, "control-url=https://u@hidden.test")
+            .err()
+            .unwrap();
+        assert_eq!(failure.code, REFUSED);
+        assert!(!failure.message.contains("hidden"));
+
+        for flag in [
+            "--control-url https://hidden.test",
+            "--control-url=https://hidden.test",
+        ] {
+            let line = args(&format!("--bed pod --mode claude {REST} {flag}"));
+            let failure = run_settings(&line).err().unwrap();
+            assert_eq!(failure.code, USAGE);
+            assert!(!failure.message.contains("hidden"), "{}", failure.message);
+        }
+    }
+
+    #[test]
+    fn a_usage_error_echoes_no_value() {
+        assert_eq!(named("--key=sk-test-not-a-real-key"), "--key");
+        assert_eq!(named("--bed"), "--bed");
+        assert_eq!(named("sk-test-not-a-real-key"), "(not a flag)");
+        for line in ["--key=hidden", "--key=hidden x"] {
+            let failure = Flags::parse(&args(line), &["--bed"]).err().unwrap();
+            assert!(failure.message.contains("--key"));
+            assert!(!failure.message.contains("hidden"), "{}", failure.message);
         }
     }
 

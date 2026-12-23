@@ -7,5 +7,7 @@ do:
   - s:
       run:
         shell:
-          command: 'sleep 300'
+          # The run input `nap` makes the process of this run recognisable.
+          command: 'sleep "$1"'
+          arguments: ['${ $workflow.input.nap // "300" }']
       timeout: { after: PT5S }

@@ -1,5 +1,7 @@
 //! HTTP through `curl`, with the whole request in a config on stdin (`-K -`), so that no token is
-//! ever in an argument. There is no time limit: see [`crate::guard::HANG_GUARD`].
+//! ever in an argument. The only limit set here is the connect timeout a caller asks for; a real
+//! hang is ended by [`crate::guard::HANG_GUARD`]. Check 3 makes its own requests and limits each
+//! as a whole, because silence is a possible answer there and is judged as "no answer".
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -38,7 +40,27 @@ pub enum HttpError {
 ///
 /// When curl cannot be run or gets no HTTP answer.
 pub fn send(request: &Request) -> Result<Response, HttpError> {
-    let config = config(request)?;
+    transfer(&config(request)?)
+}
+
+/// [`send`] for a port that may be silent: a connection that is not made within `seconds` is "no
+/// answer". This function limits the connect only, not the wait for the response.
+///
+/// # Errors
+///
+/// As [`send`].
+pub fn send_with_connect_timeout(request: &Request, seconds: u32) -> Result<Response, HttpError> {
+    transfer(&limited_config(request, seconds)?)
+}
+
+fn limited_config(request: &Request, seconds: u32) -> Result<String, HttpError> {
+    Ok(format!(
+        "{}connect-timeout = \"{seconds}\"\n",
+        config(request)?
+    ))
+}
+
+fn transfer(config: &str) -> Result<Response, HttpError> {
     let mut child = Command::new("curl")
         // -q first: no .curlrc adds to the request.
         .args(["-q", "-K", "-"])
@@ -60,18 +82,7 @@ pub fn send(request: &Request) -> Result<Response, HttpError> {
 
 fn config(request: &Request) -> Result<String, HttpError> {
     let mut config = String::from("silent\nwrite-out = \"\\n%{http_code}\"\n");
-    let mut line = |name: &str, value: &str| {
-        if value.contains('\0') {
-            return Err(HttpError::BadRequest);
-        }
-        let value = value
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-            .replace('\r', "\\r");
-        config = format!("{config}{name} = \"{value}\"\n");
-        Ok(())
-    };
+    let mut line = |name: &str, value: &str| config_line(&mut config, name, value);
     line("request", &request.method)?;
     line("url", &request.url)?;
     if request.no_proxy {
@@ -89,6 +100,20 @@ fn config(request: &Request) -> Result<String, HttpError> {
         line("data-raw", body)?;
     }
     Ok(config)
+}
+
+/// Adds `name = "value"` to a curl config, quoted so that the value stays one value.
+pub(crate) fn config_line(config: &mut String, name: &str, value: &str) -> Result<(), HttpError> {
+    if value.contains('\0') {
+        return Err(HttpError::BadRequest);
+    }
+    let value = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    *config = format!("{config}{name} = \"{value}\"\n");
+    Ok(())
 }
 
 fn response(mut out: Vec<u8>) -> Option<Response> {
@@ -117,6 +142,18 @@ mod tests {
              url = \"http://example.com/v1\"\n\
              header = \"authorization: Bearer a\\\"b\\\\c\"\ndata-raw = \"@x\\n{}\"\n"
         );
+    }
+
+    #[test]
+    fn a_connect_timeout_is_the_only_limit_set_here() {
+        let request = Request::default();
+        let limited = limited_config(&request, 15).unwrap();
+        assert_eq!(
+            limited,
+            config(&request).unwrap() + "connect-timeout = \"15\"\n"
+        );
+        assert!(!config(&request).unwrap().contains("timeout"));
+        assert!(!limited.contains("max-time"));
     }
 
     #[test]

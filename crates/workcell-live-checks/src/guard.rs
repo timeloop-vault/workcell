@@ -1,9 +1,10 @@
-//! The one time limit of the live checks.
+//! The hang guard: the one limit on a whole check. A probe of a port that may be silent has its own
+//! limit, and its outcome is then "no answer".
 
 use std::time::Duration;
 
 /// The hang guard of one check. It is not a performance bound and no verdict depends on how long a
-/// check takes: it is only there so that a real hang does not block a shared host.
+/// whole check takes: it is only there so that a real hang does not block a shared host.
 pub const HANG_GUARD: Duration = Duration::from_mins(30);
 
 /// What the parent does next with a running check.

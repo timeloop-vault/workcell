@@ -275,6 +275,7 @@ mod tests {
             Mode::Opencode => Secrets {
                 upstream: Some("http://models.example.com/v1".into()),
                 key_pattern: Some("[k][e][y][1]".into()),
+                control_url: Some("https://control.test".into()),
             },
         };
         let redactor = Redactor::new(&secrets).unwrap();
@@ -307,7 +308,9 @@ mod tests {
             );
             assert_eq!(stdin.starts_with("upstream="), *n == 1);
             assert_eq!(stdin.starts_with("key-pattern="), *n == 2);
-            assert_eq!(stdin.is_empty(), *n > 2);
+            assert_eq!(stdin.starts_with("control-url="), *n == 8);
+            assert!(!args.join(" ").contains("control.test"));
+            assert_eq!(stdin.is_empty(), ![1, 2, 8].contains(n));
         }
     }
 

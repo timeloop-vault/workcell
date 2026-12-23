@@ -9,12 +9,16 @@ use crate::verdict::Verdict;
 
 mod c1;
 mod c2;
-mod c3;
+pub(crate) mod c3;
 mod c4;
 mod c5;
-mod c6;
-mod c7;
+pub(crate) mod c6;
+pub(crate) mod c7;
 mod c8;
+
+pub(crate) use c2::{HELPER as C2_HELPER, helper as c2_helper};
+#[cfg(unix)]
+pub(crate) use c8::{PROBE as C8_PROBE, probe_main as c8_probe};
 
 /// serve's API token file (`start.sh`), readable by the serve uid only.
 pub const API_TOKEN_FILE: &str = "/var/lib/wce2e/state/serve/api-token";

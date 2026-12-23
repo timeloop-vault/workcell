@@ -2,19 +2,32 @@
 //! command and the choice of which settings file to use.
 //!
 //! `engine.json` does not list serve's API token file in `deny_read`: `workcell serve` adds it at
-//! start-up (`deny_token_file` in the binary crate). [`SandboxRun::hide_token_file`] does the same.
+//! start-up. [`SandboxRun::hide_token_file`] adds it with the same engine function.
 
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
 use workcell_engine::acp::{
     LaunchSpec, PLACEHOLDER_CREDENTIAL, SessionDir, SessionError, harness_user_command,
     srt_settings_json, wrap_command,
 };
 use workcell_engine::{EngineConfig, EngineConfigError, HarnessUser, SandboxConfig};
+
+/// The engine config the bed stages.
+pub const ENGINE_CONFIG: &str = "/stage/gen/engine.json";
+/// The agent of the bed's `hello` workflow, and the directory its step works in.
+pub const AGENT: &str = "coder";
+pub const WORK_DIR: &str = "/work";
+
+/// Where check 4 puts its copy of the settings file the engine wrote for run `run_id`.
+#[must_use]
+pub fn captured_settings_path(run_id: &str) -> PathBuf {
+    PathBuf::from(format!(
+        "/var/lib/wce2e/state/serve/captured-srt-settings-{run_id}.json"
+    ))
+}
 
 /// The model proxy, as the harness sees it.
 const BASE_URL: &str = "http://model-proxy.workcell.internal:4000";
@@ -107,16 +120,25 @@ impl SandboxRun {
     pub fn hide_token_file(&mut self, file: &Path) -> Result<(), SandboxError> {
         let absolute = std::path::absolute(file).map_err(SandboxError::TokenPath)?;
         let resolved = std::fs::canonicalize(file).map_err(SandboxError::TokenPath)?;
-        let SandboxConfig::Srt { deny_read, .. } = &mut self.sandbox else {
-            return Err(SandboxError::NoSrt);
-        };
-        for path in [absolute, resolved] {
-            let entry = path.to_str().ok_or(SandboxError::TokenPathNotUtf8)?;
-            if !deny_read.iter().any(|listed| listed == entry) {
-                deny_read.push(entry.to_owned());
-            }
-        }
-        Ok(())
+        self.sandbox
+            .deny_token_file(&absolute, &resolved)
+            .map_err(|_| SandboxError::TokenPathNotUtf8)
+    }
+
+    /// Who the harness runs as, from the config.
+    #[must_use]
+    pub fn user(&self) -> HarnessUser {
+        self.user
+    }
+
+    /// Makes the session directories again as the engine made them, for a caller that runs as
+    /// serve's uid. The engine removes them when a run ends.
+    ///
+    /// # Errors
+    ///
+    /// When the engine's code cannot make them.
+    pub fn recreate_dirs(&self) -> Result<(), SandboxError> {
+        Ok(self.dir.prepare_as(&[], Some(self.user))?)
     }
 
     /// The settings the engine would write for this run.
@@ -238,34 +260,6 @@ impl Source {
             Self::Live => "live session file",
             Self::Reproduced => "reproduced from engine.json",
         }
-    }
-}
-
-/// Whether two settings files say the same, once each one's session directory is set aside.
-///
-/// # Errors
-///
-/// When a text is not JSON.
-pub fn same_settings(
-    first: &str,
-    first_session: &Path,
-    second: &str,
-    second_session: &Path,
-) -> Result<bool, serde_json::Error> {
-    let neutral = |text: &str, session: &Path| {
-        let mut value: Value = serde_json::from_str(text)?;
-        replace(&mut value, &session.to_string_lossy());
-        Ok::<_, serde_json::Error>(value)
-    };
-    Ok(neutral(first, first_session)? == neutral(second, second_session)?)
-}
-
-fn replace(value: &mut Value, session: &str) {
-    match value {
-        Value::String(text) => *text = text.replace(session, "@"),
-        Value::Array(items) => items.iter_mut().for_each(|v| replace(v, session)),
-        Value::Object(map) => map.values_mut().for_each(|v| replace(v, session)),
-        _ => {}
     }
 }
 
@@ -393,17 +387,9 @@ mod tests {
     }
 
     #[test]
-    fn source_order_and_comparison() {
+    fn source_order() {
         assert_eq!(Source::choose(true, true), Source::Captured);
         assert_eq!(Source::choose(false, true), Source::Live);
         assert_eq!(Source::choose(false, false), Source::Reproduced);
-        let settings = |session: &str, deny: &str| {
-            format!(r#"{{"filesystem":{{"allowWrite":["{session}/home"],"denyRead":["{deny}"]}}}}"#)
-        };
-        let same = |a: &str, b: &str| {
-            same_settings(a, Path::new("/s/a"), b, Path::new("/probe/b")).unwrap()
-        };
-        assert!(same(&settings("/s/a", "x"), &settings("/probe/b", "x")));
-        assert!(!same(&settings("/s/a", "x"), &settings("/probe/b", "y")));
     }
 }

@@ -136,6 +136,7 @@ mod tests {
         let secrets = Secrets {
             upstream: Some("http://models.example.com:8000/v1".into()),
             key_pattern: Some("[f][a][k][e][.][*]".into()),
+            ..Secrets::default()
         };
         let redactor = Redactor::new(&secrets).unwrap();
         assert_eq!(
@@ -151,8 +152,8 @@ mod tests {
     fn a_key_holding_a_shape_is_hidden_whole() {
         let key = "a".repeat(64) + "tail";
         let secrets = Secrets {
-            upstream: None,
             key_pattern: Some("[a]".repeat(64) + "[t][a][i][l]"),
+            ..Secrets::default()
         };
         let redactor = Redactor::new(&secrets).unwrap();
         assert_eq!(redact(&redactor, &key), "[REDACTED]");

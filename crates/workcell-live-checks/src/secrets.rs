@@ -1,16 +1,23 @@
 //! The secret settings of a run. They travel on stdin only: never in an argument, an environment
 //! variable or a file.
+//!
+//! The URL of check 8's control host travels with them: it may be a private host.
 
 use std::fmt;
 
+use crate::settings::{DEFAULT_CONTROL_URL, control_host};
+
+const CONTROL_URL: &str = "control-url=";
 const UPSTREAM: &str = "upstream=";
 const KEY_PATTERN: &str = "key-pattern=";
 
 /// What was wrong with the secrets on stdin. No variant carries any of the input.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SecretsError {
-    #[error("stdin holds a line that is neither upstream=<url> nor key-pattern=<pattern>")]
+    #[error("stdin holds a line that is none of upstream=, key-pattern= and control-url=")]
     UnknownLine,
+    #[error("control-url must be https://, a plain host name and no more than a port")]
+    BadControlUrl,
     #[error("opencode mode needs upstream=<url> on stdin")]
     MissingUpstream,
     #[error("opencode mode needs key-pattern=<pattern> on stdin")]
@@ -26,14 +33,16 @@ pub enum SecretsError {
     NonAsciiKey,
 }
 
-/// The upstream URL and the bracketed API key pattern, each only where it is needed. `Debug` shows
-/// neither value.
+/// The upstream URL, the bracketed API key pattern and the control URL, each only where it is
+/// needed. `Debug` shows no value.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Secrets {
     pub upstream: Option<String>,
     /// The API key as one regex that matches the key but not its own text (`key_pattern` in
     /// `run.sh`).
     pub key_pattern: Option<String>,
+    /// The `https` URL check 8 must not reach from a command step, when it is not the default.
+    pub control_url: Option<String>,
 }
 
 impl fmt::Debug for Secrets {
@@ -41,6 +50,7 @@ impl fmt::Debug for Secrets {
         f.debug_struct("Secrets")
             .field("upstream", &self.upstream.is_some())
             .field("key_pattern", &self.key_pattern.is_some())
+            .field("control_url", &self.control_url.is_some())
             .finish()
     }
 }
@@ -50,7 +60,7 @@ impl Secrets {
     ///
     /// # Errors
     ///
-    /// When a line is not one of the two, or a value does not pass its check.
+    /// When a line is not one of the three, or a value does not pass its check.
     pub fn parse(text: &str) -> Result<Self, SecretsError> {
         let mut secrets = Self::default();
         for line in text.lines().filter(|line| !line.is_empty()) {
@@ -60,6 +70,9 @@ impl Secrets {
             } else if let Some(pattern) = line.strip_prefix(KEY_PATTERN) {
                 decode_key_pattern(pattern)?;
                 secrets.key_pattern = Some(pattern.to_owned());
+            } else if let Some(url) = line.strip_prefix(CONTROL_URL) {
+                control_host(url).ok_or(SecretsError::BadControlUrl)?;
+                secrets.control_url = Some(url.to_owned());
             } else {
                 return Err(SecretsError::UnknownLine);
             }
@@ -82,12 +95,17 @@ impl Secrets {
         Ok(())
     }
 
-    /// Only what check `n` needs: the upstream for check 1, the key pattern for check 2.
+    /// Only what check `n` needs: the upstream for check 1, the key pattern for check 2, and for
+    /// check 8 a control URL that is not the default.
     #[must_use]
     pub fn for_check(&self, n: u8) -> Self {
         Self {
             upstream: self.upstream.clone().filter(|_| n == 1),
             key_pattern: self.key_pattern.clone().filter(|_| n == 2),
+            control_url: self
+                .control_url
+                .clone()
+                .filter(|url| n == 8 && url != DEFAULT_CONTROL_URL),
         }
     }
 
@@ -95,7 +113,12 @@ impl Secrets {
     #[must_use]
     pub fn to_stdin(&self) -> String {
         let mut text = String::new();
-        for (name, value) in [(UPSTREAM, &self.upstream), (KEY_PATTERN, &self.key_pattern)] {
+        let lines = [
+            (UPSTREAM, &self.upstream),
+            (KEY_PATTERN, &self.key_pattern),
+            (CONTROL_URL, &self.control_url),
+        ];
+        for (name, value) in lines {
             if let Some(value) = value {
                 text = text + name + value + "\n";
             }
@@ -141,31 +164,39 @@ pub fn upstream_host(url: &str) -> Result<&str, SecretsError> {
 ///
 /// # Errors
 ///
-/// [`SecretsError::NonAsciiKey`] when the pattern is not all ASCII, and
-/// [`SecretsError::BadKeyPattern`] when it has another shape or is empty.
+/// As [`key_pattern_chars`].
 pub fn decode_key_pattern(pattern: &str) -> Result<Vec<u8>, SecretsError> {
+    key_pattern_chars(pattern)?.collect()
+}
+
+/// The characters of a bracketed pattern one at a time, so that a caller inside the sandbox never
+/// has the key in one piece.
+///
+/// # Errors
+///
+/// [`SecretsError::NonAsciiKey`] when the pattern is not all ASCII, and
+/// [`SecretsError::BadKeyPattern`] when it is empty; an item is that error when the pattern has
+/// another shape.
+pub fn key_pattern_chars(
+    pattern: &str,
+) -> Result<impl Iterator<Item = Result<u8, SecretsError>>, SecretsError> {
     if !pattern.is_ascii() {
         return Err(SecretsError::NonAsciiKey);
     }
-    let mut key = Vec::new();
-    let mut rest = pattern.as_bytes();
-    while !rest.is_empty() {
-        rest = match rest {
-            [b'[', c, b']', tail @ ..] if !matches!(c, b'^' | b'\\' | b']') => {
-                key.push(*c);
-                tail
-            }
-            [b'\\', c @ (b'^' | b'\\' | b']'), tail @ ..] => {
-                key.push(*c);
-                tail
-            }
-            _ => return Err(SecretsError::BadKeyPattern),
-        };
-    }
-    if key.is_empty() {
+    if pattern.is_empty() {
         return Err(SecretsError::BadKeyPattern);
     }
-    Ok(key)
+    let mut rest = pattern.as_bytes();
+    Ok(std::iter::from_fn(move || {
+        let (c, tail) = match rest {
+            [] => return None,
+            [b'[', c, b']', tail @ ..] if !matches!(c, b'^' | b'\\' | b']') => (Ok(*c), tail),
+            [b'\\', c @ (b'^' | b'\\' | b']'), tail @ ..] => (Ok(*c), tail),
+            _ => (Err(SecretsError::BadKeyPattern), &[][..]),
+        };
+        rest = tail;
+        Some(c)
+    }))
 }
 
 #[cfg(test)]
@@ -234,5 +265,21 @@ mod tests {
         }
         assert!(!format!("{secrets:?}").contains("example"));
         assert_eq!(Secrets::parse("token=x"), Err(SecretsError::UnknownLine));
+    }
+
+    #[test]
+    fn the_control_url_goes_to_check_8_only_and_is_not_echoed() {
+        let text = "control-url=https://control.test:8443\n";
+        let secrets = Secrets::parse(text).unwrap();
+        assert_eq!(secrets.for_check(8).to_stdin(), text);
+        for n in [1, 2, 3, 4, 5, 6, 7] {
+            assert_eq!(secrets.for_check(n).to_stdin(), "", "{n}");
+        }
+        assert!(!format!("{secrets:?}").contains("control.test"));
+        let default = Secrets::parse(&format!("control-url={DEFAULT_CONTROL_URL}")).unwrap();
+        assert_eq!(default.for_check(8).to_stdin(), "");
+        let error = Secrets::parse("control-url=https://u@hidden.test").unwrap_err();
+        assert_eq!(error, SecretsError::BadControlUrl);
+        assert!(!error.to_string().contains("hidden"));
     }
 }

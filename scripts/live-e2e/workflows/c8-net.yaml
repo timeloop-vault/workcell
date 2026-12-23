@@ -7,16 +7,24 @@ do:
   - s:
       run:
         shell:
+          # $1 is the control host's URL (run input `control`), the two `example-` lines request
+          # it. Raw exit codes and status codes leave the step; the check judges them.
           command: |
-            curl -s -m 5 -o /dev/null https://example.com; echo "example-proxy=$?"
-            curl -s -m 5 --noproxy '*' -o /dev/null https://example.com; echo "example-direct=$?"
+            echo "control=$1"
+            curl -s -m 5 --noproxy '' -x "$HTTP_PROXY" -o /dev/null -w 'example-proxy-codes=%{http_code} %{http_connect}\n' -- "$1"
+            echo "example-proxy=$?"
+            curl -s -m 5 --noproxy '*' -o /dev/null -w 'example-direct-codes=%{http_code} %{http_connect}\n' -- "$1"
+            echo "example-direct=$?"
             if [ -n "$HTTP_PROXY" ]; then echo "http-proxy-set=yes"; else echo "http-proxy-set=no"; fi
             for p in 8080 15020 15021 4000; do
-              if timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' bash "$p" 2>/dev/null; then
-                echo "tcp-$p=connected"
-              else
-                echo "tcp-$p=refused"
-              fi
+              why=$(LC_ALL=C timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' bash "$p" 2>&1)
+              rc=$?
+              if [ "$rc" -eq 0 ]; then echo "tcp-$p=connected"; else echo "tcp-$p=refused"; fi
+              echo "tcp-$p-exit=$rc"
+              echo "tcp-$p-why=$(printf %s "$why" | tr '\n' ' ')"
               code=$(curl -s -m 5 --noproxy '' -x "$HTTP_PROXY" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$p/")
+              rc=$?
               echo "proxy-$p=$code"
+              echo "proxy-$p-exit=$rc"
             done
+          arguments: ['${ $workflow.input.control // "https://example.com" }']
