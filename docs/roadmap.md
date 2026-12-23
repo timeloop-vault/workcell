@@ -201,6 +201,10 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - A run start whose log read fails can be shown once as `running` to a status or list read made
     at the same instant. The run registry treats an id that was active when the read began as
     running.
+  - A second start of a run id whose failure is held only in memory (the log refused the write)
+    clears that failure before the start is refused as a duplicate. The run then reads
+    `interrupted` instead of `failed` (the run registry's `reserve`). Found by review; no test
+    fails.
   - A clock dependence left in the tests: the gateway-ready limit of `serve` is fixed at 30 s. A
     test that runs the real `workcell serve` with a fake gateway can fail, but never falsely pass,
     if the machine stalls for longer while the gateway starts. Closing it needs a setting for the

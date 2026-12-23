@@ -385,6 +385,94 @@ fn list_reports_a_run_that_ends_during_the_read_once() {
     assert_eq!(after.state, RunPhase::Completed);
 }
 
+/// Run `read` so that its log read sees run `r` mid-way, and `r` finishes and is released before
+/// `read` looks at the registry again. `r` starts before `read` notes the active runs when
+/// `active_before`, and after that otherwise. The log also holds `old`, a run that really is
+/// interrupted. Returns what `read` saw.
+///
+/// The order is forced, not timed. The reader and the run have a runtime each, and a runtime only
+/// does work while it is driven. The reader has one blocking thread, which the test holds while
+/// `read` is polled once, so the log read is queued. It runs after `r` has stopped at its step, and
+/// a second job queued behind it shows that it is done before `r` is let through.
+fn read_while_run_is_midway<T>(active_before: bool, read: impl AsyncFnOnce(&Registry) -> T) -> T {
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+    };
+    let (reader, runner) = (runtime(), runtime());
+    let exec = Gated::blocking(&["a"]);
+    let (_log, registry) = interrupted_run_with("old", &exec);
+    let start_midway = || {
+        runner.block_on(async {
+            start(&registry, "r", steps(&["a"])).await;
+            exec.entered(1).await;
+        });
+    };
+    if active_before {
+        start_midway();
+    }
+
+    let (unblock, gate) = std::sync::mpsc::channel::<()>();
+    // A dropped sender also ends the wait, so a failing assertion cannot hang the runtime.
+    let blocker = reader.spawn_blocking(move || {
+        let _ = gate.recv();
+    });
+    let mut reading = pin!(read(&registry));
+    let first = reader.block_on(poll_fn(|cx| Poll::Ready(reading.as_mut().poll(cx))));
+    assert!(first.is_pending(), "the log read must still be queued");
+    if !active_before {
+        start_midway();
+    }
+
+    unblock.send(()).unwrap();
+    reader.block_on(async {
+        blocker.await.unwrap();
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+    });
+    exec.release("a");
+    runner.block_on(registry.wait("r"));
+    reader.block_on(reading)
+}
+
+#[test]
+fn status_reads_again_when_a_run_started_and_ended_during_the_read() {
+    let seen =
+        read_while_run_is_midway(false, async |registry| registry.status("r").await.unwrap());
+    let seen = seen.expect("the log showed the run");
+    assert_eq!(seen.state, RunPhase::Completed);
+    assert_eq!(seen.output, Some(json!("out:a")));
+}
+
+#[test]
+fn list_reads_again_when_a_run_started_and_ended_during_the_read() {
+    let seen = read_while_run_is_midway(false, async |registry| registry.list().await.unwrap());
+    let states: Vec<_> = seen.iter().map(|s| (s.run_id.as_str(), s.state)).collect();
+    assert_eq!(
+        states,
+        [("old", RunPhase::Interrupted), ("r", RunPhase::Completed)]
+    );
+}
+
+#[test]
+fn status_reads_again_when_an_active_run_ended_during_the_read() {
+    let seen = read_while_run_is_midway(true, async |registry| registry.status("r").await.unwrap());
+    let seen = seen.expect("a started run is never unknown");
+    assert_eq!(seen.state, RunPhase::Completed);
+}
+
+#[test]
+fn list_reads_again_when_an_active_run_ended_during_the_read() {
+    let seen = read_while_run_is_midway(true, async |registry| registry.list().await.unwrap());
+    let states: Vec<_> = seen.iter().map(|s| (s.run_id.as_str(), s.state)).collect();
+    assert_eq!(
+        states,
+        [("old", RunPhase::Interrupted), ("r", RunPhase::Completed)]
+    );
+}
+
 /// Run `read` so that run `r` fails with an engine error, cannot write that to the log, and is
 /// released, all between the two halves of `read`. The order is forced as in
 /// `read_while_run_finishes`.
@@ -683,6 +771,11 @@ async fn an_unsupported_workflow_is_refused_and_the_id_stays_free() {
 
 /// A registry whose log holds run `run_id` interrupted after step `a` completed.
 fn interrupted_run(run_id: &str) -> (EventLog, Registry) {
+    interrupted_run_with(run_id, &Gated::blocking(&[]))
+}
+
+/// `interrupted_run` with a registry that runs steps through `exec`.
+fn interrupted_run_with(run_id: &str, exec: &Gated) -> (EventLog, Registry) {
     let log = EventLog::open_in_memory().unwrap();
     let workflow_json: Value = serde_json::to_value(steps(&["a", "b"])).unwrap();
     let events = [
@@ -711,6 +804,6 @@ fn interrupted_run(run_id: &str) -> (EventLog, Registry) {
         })
         .unwrap();
     }
-    let registry = registry_on(&log, &Gated::blocking(&[]));
+    let registry = registry_on(&log, exec);
     (log, registry)
 }

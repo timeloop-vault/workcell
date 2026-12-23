@@ -242,7 +242,8 @@ impl<E: Engine + 'static> RunRegistry<E> {
 
     /// The status of one run, or `None` when it is neither active nor in the log. A run that was
     /// active when the call began is never `None`: if it finished before the log showed any of it,
-    /// it still counts as running.
+    /// it still counts as running. A run that the log shows mid-way and that is no longer active is
+    /// read a second time, so one that ended during the call is not reported as interrupted.
     ///
     /// # Errors
     ///
@@ -256,6 +257,7 @@ impl<E: Engine + 'static> RunRegistry<E> {
         if !events.is_empty() {
             statuses.push(RunStatus::from_events(run_id, &events)?);
         }
+        let statuses = self.reread_stale(statuses, read_status).await?;
         let statuses = self.overlay(statuses, &before);
         Ok(statuses.into_iter().find(|s| s.run_id == run_id))
     }
@@ -263,7 +265,8 @@ impl<E: Engine + 'static> RunRegistry<E> {
     /// The status of every run in the log, ordered by first event, then active runs that have no
     /// events yet. This is the full status, steps included. A run that was active when the call
     /// began is always listed: if it finished before the log showed any of it, it still counts as
-    /// running.
+    /// running. As in [`RunRegistry::status`], a run that the log shows mid-way and that is no
+    /// longer active is read a second time.
     ///
     /// # Errors
     ///
@@ -274,36 +277,70 @@ impl<E: Engine + 'static> RunRegistry<E> {
         let statuses = tokio::task::spawn_blocking(move || {
             let mut statuses = Vec::new();
             for run_id in log.run_ids()? {
-                let events = log.events(&run_id)?;
-                // One unreadable run must not hide the others; report it as failed.
-                statuses.push(
-                    RunStatus::from_events(&run_id, &events).unwrap_or_else(|_| {
-                        RunStatus::failed_in_memory(
-                            &run_id,
-                            "event log for this run cannot be read",
-                        )
-                    }),
-                );
+                statuses.push(read_listed_status(&log, &run_id)?);
             }
             Ok::<_, EngineError>(statuses)
         })
         .await??;
+        let statuses = self.reread_stale(statuses, read_listed_status).await?;
         Ok(self.overlay(statuses, &before))
     }
 
-    /// Turn log-only statuses into what this process knows. `before` is the active set read before
-    /// the log. A run is active when it is in `before` or is active now, so a run that finished in
-    /// between still counts as running, whether or not the log showed any of its events. One case
-    /// is already known better: a run with no events that is not active now and has a failure in
-    /// memory is reported as failed, once.
+    /// Settle the statuses that the log shows as interrupted. A run that is active now is marked
+    /// running. Any other one is read again with `read`, because the first read may have been made
+    /// while the run was still going.
+    ///
+    /// The order matters: first see that the run is not active, then read. A run is released only
+    /// after its last append, so a read that starts after that sees all of the run. A run that is
+    /// still interrupted then really is, or has its failure in memory.
+    async fn reread_stale(
+        &self,
+        mut statuses: Vec<RunStatus>,
+        read: fn(&EventLog, &str) -> Result<RunStatus, EngineError>,
+    ) -> Result<Vec<RunStatus>, EngineError> {
+        let mut stale = Vec::new();
+        {
+            let shared = self.inner.shared();
+            for (index, status) in statuses.iter_mut().enumerate() {
+                if status.state != RunPhase::Interrupted {
+                    continue;
+                }
+                if shared.active.contains(&status.run_id) {
+                    status.state = RunPhase::Running;
+                } else {
+                    stale.push(index);
+                }
+            }
+        }
+        if stale.is_empty() {
+            return Ok(statuses);
+        }
+        let log = self.inner.log.clone();
+        tokio::task::spawn_blocking(move || {
+            for index in stale {
+                statuses[index] = read(&log, &statuses[index].run_id)?;
+            }
+            Ok(statuses)
+        })
+        .await?
+    }
+
+    /// Add what this process knows to statuses from [`RunRegistry::reread_stale`]. A status that
+    /// is still interrupted comes from a complete read, unless the run was resumed during the call
+    /// (resume runs once at start-up, before any read is served). It is running if the run is
+    /// active by now, failed if its failure is in memory, and interrupted otherwise.
+    ///
+    /// Runs the log showed nothing of come from the registry. `before` is the active set read
+    /// before the log, so a run in it that finished in between still counts as running. One case is
+    /// already known better: such a run that is not active now and has a failure in memory is
+    /// reported as failed, once.
     fn overlay(&self, mut statuses: Vec<RunStatus>, before: &HashSet<String>) -> Vec<RunStatus> {
         let shared = self.inner.shared();
-        let is_active = |run_id: &String| before.contains(run_id) || shared.active.contains(run_id);
         for status in &mut statuses {
             if status.state != RunPhase::Interrupted {
                 continue;
             }
-            if is_active(&status.run_id) {
+            if shared.active.contains(&status.run_id) {
                 status.state = RunPhase::Running;
             } else if let Some(message) = shared.failures.get(&status.run_id) {
                 *status = RunStatus::failed_in_memory(&status.run_id, message);
@@ -409,4 +446,17 @@ impl<E: Engine + 'static> RunRegistry<E> {
         }
         Ok(report)
     }
+}
+
+/// The status of a run that has events, going by the log alone.
+fn read_status(log: &EventLog, run_id: &str) -> Result<RunStatus, EngineError> {
+    RunStatus::from_events(run_id, &log.events(run_id)?)
+}
+
+/// [`read_status`] for a list: one unreadable run must not hide the others, so report it as failed.
+fn read_listed_status(log: &EventLog, run_id: &str) -> Result<RunStatus, EngineError> {
+    let events = log.events(run_id)?;
+    Ok(RunStatus::from_events(run_id, &events).unwrap_or_else(|_| {
+        RunStatus::failed_in_memory(run_id, "event log for this run cannot be read")
+    }))
 }
