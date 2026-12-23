@@ -24,7 +24,9 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{Agent, ByteStreams, Client};
 use serde_json::{Value, json};
-use workcell_workflow::path::{ROOT_LIST, nested_list_path, task_path};
+use workcell_workflow::path::{
+    ROOT_LIST, catch_list_path, for_pass_path, nested_list_path, task_path, try_attempt_path,
+};
 
 use super::agents::{AgentDefinition, AgentTable};
 use super::approver::{ApprovalRequest, Approver, resolve_ask};
@@ -110,14 +112,30 @@ impl AcpExecutor {
         Ok(())
     }
 
+    /// Check every agent step in the tree. No pass or attempt has run yet, so a step in a `for` or
+    /// a `try` is named by the first one, as the static workflow checks do.
     fn validate_tasks(&self, tasks: &[Task], list_path: &str) -> Result<(), AcpError> {
         for (index, task) in tasks.iter().enumerate() {
             let path = task_path(list_path, index, task);
             match &task.kind {
                 TaskKind::AgentSession(call) => self.validate_step(&path, call)?,
                 TaskKind::Do(inner) => self.validate_tasks(inner, &nested_list_path(&path))?,
-                // The engine rejects every other construct before it runs a step.
-                _ => {}
+                TaskKind::For(spec) => {
+                    self.validate_tasks(&spec.tasks, &for_pass_path(&path, 0))?;
+                }
+                TaskKind::Try(spec) => {
+                    self.validate_tasks(&spec.tasks, &try_attempt_path(&path, 0))?;
+                    if let Some(tasks) = &spec.catch.tasks {
+                        self.validate_tasks(tasks, &catch_list_path(&path))?;
+                    }
+                }
+                // The first three hold no tasks. The static workflow checks refuse `fork` and
+                // `listen` before the executor is asked.
+                TaskKind::Set(_)
+                | TaskKind::Switch(_)
+                | TaskKind::Wait(_)
+                | TaskKind::Fork(_)
+                | TaskKind::Listen(_) => {}
             }
         }
         Ok(())

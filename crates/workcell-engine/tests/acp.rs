@@ -11,7 +11,7 @@ use workcell_engine::executor::EmitFuture;
 use workcell_engine::{
     Engine, EngineError, Event, EventKind, EventKind::*, EventLog, EventSink, NewEvent,
     PermissionAction::*, PermissionKind::*, RunOutcome, StepError, StepEvents, StepEventsError,
-    StepExecutor, StepRequest, TaskKind,
+    StepExecutor, StepRequest, TaskKind, parse_workflow,
 };
 
 const RUN: &str = "r1";
@@ -993,6 +993,52 @@ async fn the_session_field_fails_before_anything_is_logged() {
     let rig = Rig::new("v-session", json!({}));
     let workflow = workflow_yaml(AGENT, "", "        session: shared\n");
     assert_rejected(&rig, &workflow, "`session` field is not supported yet").await;
+}
+
+/// A workflow whose task list is `tasks`, in YAML flow style. In it, `GOOD` and `BAD` stand for the
+/// body of an agent step with a known and an unknown agent.
+fn workflow_of(tasks: &str) -> workcell_engine::Workflow {
+    let step = |agent: &str| {
+        format!(
+            "{{ call: 'agent-session:1.0.0@default', \
+             with: {{ agent: {agent}, prompt: p, cwd: /work }} }}"
+        )
+    };
+    let tasks = tasks
+        .replace("GOOD", &step(AGENT))
+        .replace("BAD", &step("nobody"));
+    parse_workflow(&format!(
+        "document: {{ dsl: 1.0.0, namespace: example, name: t, version: 0.1.0 }}\ndo: {tasks}\n"
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_bad_step_in_any_container_is_refused_at_run_start_with_its_path() {
+    let rig = Rig::new("v-nested", json!({}));
+    let cases = [
+        (
+            "[{ loop: { for: { each: x, in: '${ [1, 2] }' }, do: [{ a: GOOD }, { b: BAD }] } }]",
+            "step `/do/0/loop/for/0/do/1/b`: ",
+        ),
+        (
+            "[{ t: { try: [{ a: GOOD }, { b: BAD }], catch: { do: [{ c: GOOD }] } } }]",
+            "step `/do/0/t/try/0/do/1/b`: ",
+        ),
+        (
+            "[{ t: { try: [{ a: GOOD }], catch: { do: [{ b: GOOD }, { c: BAD }] } } }]",
+            "step `/do/0/t/catch/do/1/c`: ",
+        ),
+        // Containers inside containers.
+        (
+            "[{ g: { do: [{ loop: { for: { each: x, in: '${ [1] }' }, do: [\
+             { t: { try: [{ a: GOOD }], catch: { do: [{ b: BAD }] } } }] } }] } }]",
+            "step `/do/0/g/do/0/loop/for/0/do/0/t/catch/do/0/b`: ",
+        ),
+    ];
+    for (tasks, path) in cases {
+        assert_rejected(&rig, &workflow_of(tasks), path).await;
+    }
 }
 
 // j. Process hygiene ----------------------------------------------------------------------------
