@@ -7,8 +7,9 @@
 //!
 //! `AGENTGATEWAY_BIN=/usr/local/bin/agentgateway cargo test -p workcell-config --test gateway_headers -- --nocapture`
 //!
-//! The readiness (15021) and stats (15020) ports are fixed in the generated config, so the
-//! variants run one after another inside a single test.
+//! The readiness (15021) and stats (15020) ports are fixed in the generated config. The test
+//! rewrites them, and every other port it hands to the gateway, to ports it has claimed, so it
+//! does not collide with another gateway or test run. It has no time limits of its own.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,7 +18,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use workcell_config::{AGENTGATEWAY_CONFIG_PATH, generate_for, load};
 use workcell_engine::HarnessKind;
@@ -25,7 +26,9 @@ use workcell_engine::HarnessKind;
 const FAKE_KEY: &str = "sk-test-not-a-real-key";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 const SESSION_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const READY: &str = "127.0.0.1:15021";
+/// The addresses the generator fixes. Unit tests in `src/gateway.rs` pin them.
+const FIXED_READY: &str = "127.0.0.1:15021";
+const FIXED_STATS: &str = "127.0.0.1:15020";
 
 /// Headers the gateway or the HTTP stack adds on its own. They are not part of the allowlist
 /// and are ignored. Any other header the stub receives that the variant does not expect fails.
@@ -76,12 +79,32 @@ impl Drop for TempDir {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// A port that belongs to this test until this is dropped.
+struct Port {
+    number: u16,
+    /// Listens on the port below `number`. Whoever holds it owns the pair.
+    _claim: TcpListener,
+}
+
+/// Claims a port for the gateway. The test cannot listen on it, because the gateway must, so the
+/// claim is held on the neighbouring port instead. The pairs lie below the ephemeral ranges, and
+/// the scheme is that of `claim_ready_addr` in the `workcell` crate, so the two never pick the
+/// same port.
+fn claim_port() -> Port {
+    let at = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
+    (10_000..15_000)
+        .step_by(2)
+        .find_map(|port| {
+            let claim = TcpListener::bind(at(port)).ok()?;
+            // Skip a pair whose second port some other program uses. Windows lets a test listen
+            // beside a program on 0.0.0.0, so look for an answer too.
+            TcpListener::bind(at(port + 1)).ok()?;
+            TcpStream::connect(at(port + 1)).is_err().then_some(Port {
+                number: port + 1,
+                _claim: claim,
+            })
+        })
+        .expect("a free pair of ports")
 }
 
 /// Reads one HTTP request from `stream`: the lowercased headers (the request line is skipped)
@@ -136,7 +159,6 @@ fn start_stub() -> (u16, Arc<Mutex<Vec<Headers>>>) {
             let Ok(mut stream) = stream else { continue };
             let record = Arc::clone(&record);
             std::thread::spawn(move || {
-                stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
                 while let Some(headers) = read_request(&mut stream) {
                     record.lock().unwrap().push(headers);
                     let body = r#"{"id":"stub","type":"message","role":"assistant","model":"stub","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
@@ -157,9 +179,7 @@ fn start_stub() -> (u16, Arc<Mutex<Vec<Headers>>>) {
 /// Sends one request with `headers` and returns the raw answer.
 fn send(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> String {
     use std::fmt::Write as _;
-    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut req = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
     for (n, v) in headers {
         write!(req, "{n}: {v}\r\n").unwrap();
@@ -176,16 +196,18 @@ fn send(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn wait_ready(child: &mut Gateway) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
+/// Waits until the gateway answers 200 on its readiness port. Fails only when the gateway exits
+/// first, with what it wrote to `log`.
+fn wait_ready(child: &mut Gateway, port: u16, log: &Path) {
+    loop {
         if let Some(status) = child.0.try_wait().unwrap() {
-            panic!("agentgateway exited early: {status}");
+            let output = fs::read(log).unwrap_or_default();
+            panic!(
+                "agentgateway exited before it was ready on port {port}: {status}\n{}",
+                String::from_utf8_lossy(&output)
+            );
         }
-        if let Ok(mut s) =
-            TcpStream::connect_timeout(&READY.parse().unwrap(), Duration::from_secs(1))
-        {
-            s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
             s.write_all(b"GET /healthz/ready HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
                 .ok();
             let mut out = String::new();
@@ -194,12 +216,21 @@ fn wait_ready(child: &mut Gateway) {
                 return;
             }
         }
-        std::thread::sleep(Duration::from_millis(200));
+        // Only spaces out the polls; it cannot change the result.
+        std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("agentgateway was not ready on {READY} within 30 s");
 }
 
-fn render(variant: &Variant, dir: &Path, model_port: u16, stub_port: u16) -> PathBuf {
+/// The ports the rendered config uses in place of the generated ones.
+struct Ports {
+    model: u16,
+    ready: u16,
+    stats: u16,
+    stub: u16,
+}
+
+fn render(variant: &Variant, dir: &Path, ports: &Ports) -> PathBuf {
+    let stub_port = ports.stub;
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let yaml = fs::read_to_string(fixtures.join(variant.fixture).join("workcell.yaml")).unwrap();
     let files = generate_for(&load(&yaml).unwrap(), variant.harness).unwrap();
@@ -211,12 +242,17 @@ fn render(variant: &Variant, dir: &Path, model_port: u16, stub_port: u16) -> Pat
         .clone();
     let key_file = dir.join("model-key");
     fs::write(&key_file, FAKE_KEY).unwrap();
-    // The generator emits fixed secret paths, listener port and upstream URLs; point them at
-    // this test's key file, free port and stub.
+    // The generator emits fixed secret paths, ports and upstream URLs; point them at this
+    // test's key file, claimed ports and stub.
+    for fixed in [FIXED_READY, FIXED_STATS] {
+        assert!(text.contains(fixed), "no {fixed} in the config:\n{text}");
+    }
     let key_path = key_file.to_string_lossy().replace('\\', "/");
     for (from, to) in [
         (variant.secret.to_owned(), key_path),
-        ("port: 4000".to_owned(), format!("port: {model_port}")),
+        ("port: 4000".to_owned(), format!("port: {}", ports.model)),
+        (FIXED_READY.to_owned(), format!("127.0.0.1:{}", ports.ready)),
+        (FIXED_STATS.to_owned(), format!("127.0.0.1:{}", ports.stats)),
         (
             "https://api.example.com/v1".to_owned(),
             format!("http://127.0.0.1:{stub_port}/v1"),
@@ -231,6 +267,10 @@ fn render(variant: &Variant, dir: &Path, model_port: u16, stub_port: u16) -> Pat
     assert!(
         !text.contains("example.com") && !text.contains("/run/secrets"),
         "unrewritten placeholder in the config:\n{text}"
+    );
+    assert!(
+        !text.contains(FIXED_READY) && !text.contains(FIXED_STATS),
+        "a fixed management address is left in the config:\n{text}"
     );
     let path = dir.join("config.yaml");
     fs::write(&path, text).unwrap();
@@ -305,8 +345,19 @@ fn run_variant(bin: &str, variant: &Variant) {
     )));
     fs::create_dir_all(&tmp.0).unwrap();
     let (stub_port, seen) = start_stub();
-    let model_port = free_port();
-    let config = render(variant, &tmp.0, model_port, stub_port);
+    // Held to the end of the variant; the gateway, declared later, is dropped first.
+    let (model, ready, stats) = (claim_port(), claim_port(), claim_port());
+    let model_port = model.number;
+    let ports = Ports {
+        model: model_port,
+        ready: ready.number,
+        stats: stats.number,
+        stub: stub_port,
+    };
+    let config = render(variant, &tmp.0, &ports);
+    // A file, not a pipe: the gateway never blocks on it and nothing has to drain it.
+    let log = tmp.0.join("gateway.log");
+    let output = fs::File::create(&log).unwrap();
 
     let mut gateway = Gateway(
         Command::new(bin)
@@ -314,12 +365,12 @@ fn run_variant(bin: &str, variant: &Variant) {
             .arg(&config)
             .env("SESSION_KEY", SESSION_KEY)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
             .spawn()
             .expect("cannot start AGENTGATEWAY_BIN"),
     );
-    wait_ready(&mut gateway);
+    wait_ready(&mut gateway, ready.number, &log);
 
     let (path, body) = match variant.kind {
         Kind::OpenAi => (
