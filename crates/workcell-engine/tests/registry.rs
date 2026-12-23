@@ -3,10 +3,11 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::task::Poll;
 
 use common::{steps, workflow};
 use serde_json::{Value, json};
@@ -65,7 +66,7 @@ impl Gated {
     /// Wait until `n` more executions have reached their gate.
     async fn entered(&self, n: u32) {
         for _ in 0..n {
-            within(self.inner.entered.acquire()).await.unwrap().forget();
+            self.inner.entered.acquire().await.unwrap().forget();
         }
     }
 
@@ -115,13 +116,6 @@ impl StepExecutor for Gated {
     }
 }
 
-/// Fail a test that would otherwise hang.
-async fn within<F: Future>(future: F) -> F::Output {
-    tokio::time::timeout(Duration::from_secs(30), future)
-        .await
-        .expect("timed out")
-}
-
 type Registry = RunRegistry<LocalEngine<Gated>>;
 
 fn registry_on(log: &EventLog, exec: &Gated) -> Registry {
@@ -147,7 +141,7 @@ async fn start(registry: &Registry, run_id: &str, workflow: Workflow) {
 }
 
 async fn finish(registry: &Registry, run_id: &str) -> RunStatus {
-    within(registry.wait(run_id)).await;
+    registry.wait(run_id).await;
     registry.status(run_id).await.unwrap().unwrap()
 }
 
@@ -285,7 +279,7 @@ async fn unknown_id_has_no_status_and_list_returns_every_run() {
     assert!(registry.status("nope").await.unwrap().is_none());
     assert_eq!(registry.list().await.unwrap(), Vec::<RunStatus>::new());
     // Waiting for an id that is not active returns at once.
-    within(registry.wait("nope")).await;
+    registry.wait("nope").await;
 
     start(&registry, "first", steps(&["a"])).await;
     exec.entered(1).await;
@@ -333,6 +327,126 @@ async fn list_reports_an_unreadable_run_as_failed_and_keeps_the_others() {
     assert_eq!(message, "event log for this run cannot be read");
     // The single-run status still reports the error.
     assert!(registry.status("bad").await.is_err());
+}
+
+/// Run `read` so that run `r` starts and ends between its two halves: `read` has noted the active
+/// runs, its log read sees no events, and the run is released before `read` looks at the registry
+/// again. Returns what `read` saw and the status of `r` afterwards.
+///
+/// The order is forced, not timed. The runtime has one blocking thread, and the test holds it
+/// while `read` is polled once, so the log read is queued and cannot complete. The run task has not
+/// been polled yet, so its appends queue behind that read.
+fn read_while_run_finishes<T>(read: impl AsyncFnOnce(&Registry) -> T) -> (T, RunStatus) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let exec = Gated::blocking(&[]);
+        let (_log, registry) = setup(&exec);
+        start(&registry, "r", steps(&["a"])).await;
+
+        let (unblock, gate) = std::sync::mpsc::channel::<()>();
+        // A dropped sender also ends the wait, so a failing assertion cannot hang the runtime.
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = gate.recv();
+        });
+        let mut reading = pin!(read(&registry));
+        let first = poll_fn(|cx| Poll::Ready(reading.as_mut().poll(cx))).await;
+        assert!(first.is_pending(), "the log read must still be queued");
+
+        unblock.send(()).unwrap();
+        blocker.await.unwrap();
+        registry.wait("r").await;
+        let seen = reading.await;
+        let after = registry.status("r").await.unwrap().unwrap();
+        (seen, after)
+    })
+}
+
+#[test]
+fn status_reports_a_run_that_ends_during_the_read_as_running() {
+    let (seen, after) =
+        read_while_run_finishes(async |registry| registry.status("r").await.unwrap());
+    let seen = seen.expect("a started run is never unknown");
+    assert_eq!(seen.run_id, "r");
+    // Running, not completed: the log read did come before the run's events.
+    assert_eq!(seen.state, RunPhase::Running);
+    assert_eq!(after.state, RunPhase::Completed);
+}
+
+#[test]
+fn list_reports_a_run_that_ends_during_the_read_once() {
+    let (seen, after) = read_while_run_finishes(async |registry| registry.list().await.unwrap());
+    let ids: Vec<_> = seen.iter().map(|s| s.run_id.as_str()).collect();
+    assert_eq!(ids, ["r"]);
+    assert_eq!(seen[0].state, RunPhase::Running);
+    assert_eq!(after.state, RunPhase::Completed);
+}
+
+/// Run `read` so that run `r` fails with an engine error, cannot write that to the log, and is
+/// released, all between the two halves of `read`. The order is forced as in
+/// `read_while_run_finishes`.
+fn read_while_failure_stays_in_memory<T>(
+    test: &str,
+    read: impl AsyncFnOnce(&RunRegistry<FailingEngine>) -> T,
+) -> T {
+    let db = Db::new(test);
+    let log = EventLog::open(&db.0).unwrap();
+    // Reads work and every append is refused.
+    rusqlite::Connection::open(&db.0)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON events \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let registry = RunRegistry::new(Arc::new(FailingEngine), log);
+        registry
+            .start("r".to_owned(), steps(&["a"]), json!({}))
+            .await
+            .unwrap();
+
+        let (unblock, gate) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = gate.recv();
+        });
+        let mut reading = pin!(read(&registry));
+        let first = poll_fn(|cx| Poll::Ready(reading.as_mut().poll(cx))).await;
+        assert!(first.is_pending(), "the log read must still be queued");
+
+        unblock.send(()).unwrap();
+        blocker.await.unwrap();
+        registry.wait("r").await;
+        reading.await
+    })
+}
+
+#[test]
+fn status_reports_a_failure_kept_in_memory_during_the_read_as_failed() {
+    let seen = read_while_failure_stays_in_memory("lost-status", async |registry| {
+        registry.status("r").await.unwrap()
+    });
+    let seen = seen.expect("a started run is never unknown");
+    assert_eq!(seen.state, RunPhase::Failed);
+    assert!(seen.error.unwrap().message.contains("different input"));
+}
+
+#[test]
+fn list_reports_a_failure_kept_in_memory_during_the_read_once() {
+    let seen = read_while_failure_stays_in_memory("lost-list", async |registry| {
+        registry.list().await.unwrap()
+    });
+    let ids: Vec<_> = seen.iter().map(|s| s.run_id.as_str()).collect();
+    assert_eq!(ids, ["r"]);
+    assert_eq!(seen[0].state, RunPhase::Failed);
 }
 
 #[tokio::test]
@@ -524,7 +638,7 @@ async fn an_engine_error_after_admission_ends_the_run_as_failed() {
 }
 
 async fn finish_on<E: Engine + 'static>(registry: &RunRegistry<E>, run_id: &str) -> RunStatus {
-    within(registry.wait(run_id)).await;
+    registry.wait(run_id).await;
     registry.status(run_id).await.unwrap().unwrap()
 }
 

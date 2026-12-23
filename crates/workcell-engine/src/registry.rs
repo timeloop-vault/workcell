@@ -240,7 +240,9 @@ impl<E: Engine + 'static> RunRegistry<E> {
         }
     }
 
-    /// The status of one run, or `None` when it is neither active nor in the log.
+    /// The status of one run, or `None` when it is neither active nor in the log. A run that was
+    /// active when the call began is never `None`: if it finished before the log showed any of it,
+    /// it still counts as running.
     ///
     /// # Errors
     ///
@@ -259,7 +261,9 @@ impl<E: Engine + 'static> RunRegistry<E> {
     }
 
     /// The status of every run in the log, ordered by first event, then active runs that have no
-    /// events yet. This is the full status, steps included.
+    /// events yet. This is the full status, steps included. A run that was active when the call
+    /// began is always listed: if it finished before the log showed any of it, it still counts as
+    /// running.
     ///
     /// # Errors
     ///
@@ -288,24 +292,29 @@ impl<E: Engine + 'static> RunRegistry<E> {
     }
 
     /// Turn log-only statuses into what this process knows. `before` is the active set read before
-    /// the log, so a run that finished in between still counts as running.
+    /// the log. A run is active when it is in `before` or is active now, so a run that finished in
+    /// between still counts as running, whether or not the log showed any of its events. One case
+    /// is already known better: a run with no events that is not active now and has a failure in
+    /// memory is reported as failed, once.
     fn overlay(&self, mut statuses: Vec<RunStatus>, before: &HashSet<String>) -> Vec<RunStatus> {
         let shared = self.inner.shared();
+        let is_active = |run_id: &String| before.contains(run_id) || shared.active.contains(run_id);
         for status in &mut statuses {
             if status.state != RunPhase::Interrupted {
                 continue;
             }
-            if before.contains(&status.run_id) || shared.active.contains(&status.run_id) {
+            if is_active(&status.run_id) {
                 status.state = RunPhase::Running;
             } else if let Some(message) = shared.failures.get(&status.run_id) {
                 *status = RunStatus::failed_in_memory(&status.run_id, message);
             }
         }
         let known: HashSet<String> = statuses.iter().map(|s| s.run_id.clone()).collect();
-        let mut extra: Vec<&String> = shared.active.iter().collect();
+        let mut extra: Vec<&String> = shared.active.union(before).collect();
         extra.sort();
         for run_id in extra {
-            if !known.contains(run_id) {
+            let failed = !shared.active.contains(run_id) && shared.failures.contains_key(run_id);
+            if !known.contains(run_id) && !failed {
                 statuses.push(RunStatus::running_without_events(run_id));
             }
         }
