@@ -353,8 +353,8 @@
       reaches only what the work needs.</li>
       <li><code>personal</code> is a person's own working machine and is never used by default.
       Agent code has that account's rights. A cell refuses to use it for a run that was not
-      started by its owner. That check depends on authentication on the control plane API, which is
-      not built.</li>
+      started by its owner. That check needs the control plane to know who started a run. The API's
+      single bearer token does not tell callers apart, so the rule cannot be enforced yet.</li>
       <li>A signing key, a notarisation credential or a store API key lives in an environment that
       runs no agent code: a protected CI job or a signing service. It takes an artifact by digest,
       signs it and returns it. Signing is never an agent-facing tool. Only an engine-run step (an

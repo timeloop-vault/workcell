@@ -577,9 +577,10 @@ Recommendation, from the evidence above:
   on a network that reaches only what the work needs.
 - **`personal` is never used by default.** An operator may bind it for their own interactive
   work, knowing that the agent then acts with their rights on that machine. A cell refuses to
-  use a `personal` environment for a run that was not started by its owner. That check depends
-  on authentication on the control plane API, which is not built
-  ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md), Consequences).
+  use a `personal` environment for a run that was not started by its owner. That check needs
+  the control plane to know who started a run. The REST API requires a bearer token
+  ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)), but one token may do
+  everything and there are no user accounts, so the rule cannot be enforced yet.
 
 The rule for environments that run agent code. A `personal` environment cannot meet it, which is
 why it is opt-in only:

@@ -115,8 +115,9 @@ sources.
      re-flashed with a known image before each use where the device allows it.
    - An operator may bind a `personal` environment for their own interactive work. The agent then
      acts with their rights. A cell refuses it for a run that its owner did not start. That check
-     depends on authentication on the control plane API, which is not built
-     ([ADR-0022](0022-separate-uids-for-gateway-serve-and-harness.md), Consequences).
+     needs the control plane to know who started a run. The REST API requires a bearer token
+     ([ADR-0032](0032-rest-api-bearer-token-authentication.md)), but one token may do everything
+     and there are no user accounts, so the rule cannot be enforced yet.
    - An environment that runs agent code holds none of the cell's secrets; at most its own
      read-only forge access for one repository, and the credential check of the tool server or its
      front process. The operator provisions that forge access, short-lived where the forge allows.
@@ -289,7 +290,8 @@ Bad or costly:
   by one loopback port when that route is decided.
 - The tool route is a confused deputy, bounded per placement as in decision 13.
 - Restart handling for engine-started runs depends on durable waits, which are on the roadmap.
-- The owner rule for `personal` depends on control plane API authentication, which is not built.
+- The owner rule for `personal` cannot be enforced yet: the REST API's bearer token (ADR-0032) does
+  not tell callers apart.
 
 Open:
 
