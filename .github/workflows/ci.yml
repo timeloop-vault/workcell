@@ -37,6 +37,8 @@ jobs:
         run: cargo test --workspace
       - name: Format
         run: cargo fmt --check
+      - name: File size
+        run: cargo run -q --locked -p workcell-file-size
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build workflow crate for wasm

@@ -20,7 +20,7 @@ and rebased on `main`. One logical change per commit.
 
 ## Before you open a PR
 
-- `just check` runs build, test, fmt check and clippy with warnings denied.
+- `just check` runs build, test, fmt check, the file size check and clippy with warnings denied.
 - `just wasm` builds `workcell-workflow` for wasm32. Run it when you change that crate. It needs
   `rustup target add wasm32-unknown-unknown` once.
 - `just leaks` scans the full history with
@@ -29,8 +29,8 @@ and rebased on `main`. One logical change per commit.
   one. Install [shellcheck](https://github.com/koalaman/shellcheck#installing) first.
 - `just driver-test` runs the stub tests of the live bed's shell drivers. Run it when you change
   one of them. It needs Linux, but no root, docker or k3s.
-- `just hooks` enables the git hooks. Pre-commit runs a staged gitleaks scan, a fmt check and
-  clippy. Pre-push runs a full-history gitleaks scan.
+- `just hooks` enables the git hooks. Pre-commit runs a staged gitleaks scan, a fmt check, the file
+  size check and clippy. Pre-push runs a full-history gitleaks scan.
 - `just editor-check` builds, tests, format-checks and lints `workcell-editor`. A change to
   `crates/workcell-editor` must also pass it.
 - `just stress` runs every test binary many at a time. Tests follow the "Testing" rules in

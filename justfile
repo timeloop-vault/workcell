@@ -55,5 +55,9 @@ hooks:
 stress procs="32" rounds="10":
     cargo run -p workcell-stress -- --procs {{procs}} --rounds {{rounds}}
 
-# Run all four verification commands in order.
-check: build test fmt-check clippy
+# Check the size of the Rust files against the file size rule.
+file-size:
+    cargo run -q -p workcell-file-size
+
+# Run all five verification commands in order.
+check: build test fmt-check file-size clippy

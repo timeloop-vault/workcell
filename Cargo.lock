@@ -1946,6 +1946,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "workcell-file-size"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "workcell-live-checks"
 version = "0.0.0"
 dependencies = [

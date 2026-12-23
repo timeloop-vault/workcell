@@ -1,0 +1,33 @@
+# Rust files under crates/ that were over 1,000 lines when the file size rule began.
+# One `<count> <path>` per line, sorted by path. `just file-size` requires each count to match
+# the file exactly. Lower a count when its file shrinks, and remove the entry at 1,000 or fewer.
+# Never raise a count or add an entry.
+1746 crates/workcell-config/src/gateway.rs
+1405 crates/workcell-config/src/generate.rs
+1066 crates/workcell-config/src/validate.rs
+1168 crates/workcell-engine/src/acp/executor.rs
+1214 crates/workcell-engine/src/acp/process.rs
+2677 crates/workcell-engine/src/acp/session.rs
+1011 crates/workcell-engine/src/command.rs
+1781 crates/workcell-engine/src/config.rs
+3418 crates/workcell-engine/src/engine.rs
+1210 crates/workcell-engine/src/git_guard/tests.rs
+1440 crates/workcell-engine/tests/acp.rs
+1175 crates/workcell-engine/tests/command.rs
+1269 crates/workcell-engine/tests/control_flow.rs
+1286 crates/workcell-engine/tests/try_catch.rs
+1112 crates/workcell-live-checks/src/checks/c10.rs
+1045 crates/workcell-live-checks/src/checks/c3.rs
+1493 crates/workcell-live-checks/src/checks/c6.rs
+1417 crates/workcell-live-checks/src/checks/c7/fixed.rs
+1520 crates/workcell-live-checks/src/checks/c7/watch.rs
+1536 crates/workcell-live-checks/src/checks/c8.rs
+1432 crates/workcell-live-checks/src/checks/c9.rs
+1179 crates/workcell-workflow/src/edit/tests.rs
+1278 crates/workcell-workflow/src/parse.rs
+1505 crates/workcell-workflow/src/parse/tests.rs
+1125 crates/workcell-workflow/tests/diagnostics.rs
+1885 crates/workcell-workflow/tests/edits.rs
+1132 crates/workcell/src/api/tests.rs
+1460 crates/workcell/src/serve/tests.rs
+1749 crates/workcell/tests/serve.rs

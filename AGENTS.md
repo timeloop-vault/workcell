@@ -37,6 +37,7 @@ crates/workcell-workflow/ lib: workflow model, strict YAML parser, expressions, 
                           step paths, source positions, task addresses, text edits; no async,
                           storage or process dependencies, builds for wasm32
 crates/workcell-config/   lib: generic config loader, validation and generator
+crates/workcell-file-size/ bin: the file size check and its allowlist; behind `just file-size`
 crates/workcell-live-checks/ lib+bin: the live end-to-end checks, and the bed's start, stop,
                           egress wait, config rendering and isolation probe
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
@@ -60,10 +61,12 @@ scripts/live-e2e/         live end-to-end bed: shell drivers for a k3s pod (run.
 cargo build --workspace
 cargo test --workspace
 cargo fmt --check
+cargo run -q -p workcell-file-size
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-`just check` runs all four. All four must pass before you call any change done.
+`just check` runs all five. All five must pass before you call any change done. `just file-size`
+runs the file size check alone (see "Rust conventions").
 
 `just check` and the git hooks do not build `workcell-editor`, because it is outside the
 workspace. The CI job `editor` does. A change to it must also pass `just editor-check`.
@@ -94,8 +97,8 @@ land on `main` or push anything. Run `just hooks` once per clone to enable the g
 
 `just hooks` sets `core.hooksPath` to `.githooks` for the clone.
 
-- pre-commit runs a gitleaks scan of the staged changes, `cargo fmt --check` and clippy with
-  warnings denied (which compiles the workspace).
+- pre-commit runs a gitleaks scan of the staged changes, `cargo fmt --check`, the file size check
+  and clippy with warnings denied (which compiles the workspace).
 - pre-push runs the full-history gitleaks scan, the same as `just leaks`.
 
 gitleaks is required. The hooks fail with an install hint if it is missing.
@@ -119,6 +122,13 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 ## Rust conventions
 
 - Edition 2024, stable toolchain.
+- Rust files have at most 1,000 lines, tests included. New files aim for at most 600. One concern
+  per file.
+- `just file-size` blocks a tracked `*.rs` file under `crates/` (the editor too, `spikes/` not)
+  that is over 1,000 lines and not in `crates/workcell-file-size/allowlist.txt`.
+- A listed file may only shrink. Its entry states its exact line count: lower it when the file
+  shrinks, and remove it at 1,000 lines or fewer. Never raise an entry or add one. When a listed
+  file moves, change the path in its entry.
 - `cargo fmt` clean. Clippy with warnings denied, and `clippy::pedantic` denied workspace-wide
   (`[workspace.lints.clippy]` in the root `Cargo.toml`,
   `pedantic = { level = "deny", priority = -1 }`). Every workspace crate inherits workspace lints
@@ -183,12 +193,13 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 
 ## CI
 
-GitHub Actions runs on every push to `main` and every pull request: build, test, fmt check,
-clippy, a wasm32 build of `workcell-workflow`, shellcheck and gitleaks over the full history, on
-Linux. The workflow is `.github/workflows/ci.yml`. Actions are pinned by commit SHA and the
-workflow has read-only permissions. Keep it that way. Pin a new action by its full SHA, with the
-tag in a comment. A separate job, `editor`, builds, tests, format-checks and lints
-`workcell-editor`. Build, test and clippy use `--locked`; `cargo fmt` has no such flag. It opens no
+GitHub Actions runs on every push to `main` and every pull request: build, test, fmt check, the
+file size check, clippy, a wasm32 build of `workcell-workflow`, shellcheck and gitleaks over the
+full history, on Linux. The workflow is `.github/workflows/ci.yml`. Actions are pinned by commit
+SHA and the workflow has read-only permissions. Keep it that way. Pin a new action by its full SHA,
+with the tag in a comment. A separate job, `editor`, builds, tests, format-checks and lints
+`workcell-editor`. Build, test, clippy and the file size check use `--locked`; `cargo fmt` has no
+such flag. It opens no
 window. The job `shellcheck` runs the command of `just shellcheck` with the shellcheck that comes
 with the `ubuntu-latest` runner image, prints its version and fails if it is missing. The same job
 then runs the command of `just driver-test`. The `check`,

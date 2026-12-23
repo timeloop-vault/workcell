@@ -1,6 +1,6 @@
 #!/bin/sh
 # Pre-commit hook. Runs, in order: a gitleaks scan of staged changes, `cargo fmt --check`,
-# and `cargo clippy` with warnings denied. Enabled by `just hooks`.
+# the file size check, and `cargo clippy` with warnings denied. Enabled by `just hooks`.
 # Never bypass it with --no-verify.
 set -eu
 
@@ -15,6 +15,9 @@ gitleaks git --pre-commit --staged --config .gitleaks.toml --redact --no-banner 
 
 echo "pre-commit: cargo fmt --check"
 cargo fmt --check
+
+echo "pre-commit: file size"
+cargo run -q -p workcell-file-size
 
 echo "pre-commit: cargo clippy"
 cargo clippy --workspace --all-targets -- -D warnings

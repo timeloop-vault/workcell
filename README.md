@@ -66,12 +66,13 @@ curl -H @api-auth.header http://127.0.0.1:8080/v1/runs/demo-1
 just check
 ```
 
-This runs the four commands below. All must pass.
+This runs the five commands below. All must pass.
 
 ```
 cargo build --workspace
 cargo test --workspace
 cargo fmt --check
+cargo run -q -p workcell-file-size
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 

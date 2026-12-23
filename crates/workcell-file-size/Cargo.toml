@@ -1,0 +1,13 @@
+[package]
+name = "workcell-file-size"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The binary's errors.
+anyhow.workspace = true
