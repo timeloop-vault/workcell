@@ -13,14 +13,16 @@
 #          isolation-probe` in short-lived containers of the same image under the same strict
 #          flags, followed by the kernel audit lines since each run. Needs `up` to have built the
 #          image and loaded the profile.
-#   check  eight live checks in the running container (`workcell-live-checks run`). Output is also
+#   check  eight live checks in the running container (`workcell-live-checks run`). Refused unless
+#          the last `up` finished, with the same image. Output is also
 #          saved under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL, or the run was refused
 #            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7 or 8 is NOT RUN
 #            0  otherwise (check 5 is always NOT RUN here and does not change the code)
 #   down   stop the processes, remove the container, the token copy and the stage dir, unload the
 #          AppArmor profile if the bed loaded it and pod mode does not use it. A failing step
-#          warns, the rest still runs, the exit code is 1.
+#          warns, the rest still runs, the exit code is 1. If docker cannot say whether the
+#          container is there, nothing is changed (`purge` then stops too).
 #   purge  down, then remove the image, the buildx builder `workcell-e2e-container` (with its base
 #          images and build cache) and the work dir. No machine-wide prune. A failed `down` does not
 #          stop purge; the exit code is then non-zero. If `up` loaded a profile under another
@@ -114,10 +116,15 @@ strict_flags() {
 # Run a command in the container. Stdin is passed through.
 px() { docker exec -i "$CTR" "$@"; }
 
-ctr_label() {
-  docker inspect --type container -f "{{index .Config.Labels \"$LABEL_KEY\"}}" "$CTR" 2>/dev/null || true
+# Whose is the container? Prints absent, ours or foreign; fails if docker cannot be asked. The list
+# tells "not there" from "cannot tell", which a failing `inspect` does not.
+ctr_owner() {
+  local names label
+  names=$(docker ps -a --format '{{.Names}}') || return 1
+  if ! grep -qxF -- "$CTR" <<< "$names"; then echo absent; return 0; fi
+  label=$(docker inspect --type container -f "{{index .Config.Labels \"$LABEL_KEY\"}}" "$CTR") || return 1
+  if [ "$label" = "$LABEL_VAL" ]; then echo ours; else echo foreign; fi
 }
-ctr_exists() { docker inspect --type container "$CTR" >/dev/null 2>&1; }
 ctr_running() {
   [ "$(docker inspect --type container -f '{{.State.Running}}' "$CTR" 2>/dev/null || true)" = true ]
 }
@@ -141,10 +148,10 @@ preflight() {
   [ -f "$HERE/Dockerfile" ] || die "missing $HERE/Dockerfile"
   [ -f "$HERE/measured-versions" ] || die "missing $HERE/measured-versions"
   echo "docker $(docker version -f '{{.Server.Version}}' 2>/dev/null), repo $REPO"
-  if ctr_exists; then
-    [ "$(ctr_label)" = "$LABEL_VAL" ] \
-      || die "a container named $CTR exists and was not made by this script; leaving it alone"
-  fi
+  local owner
+  owner=$(ctr_owner) || die "cannot ask docker about container $CTR"
+  [ "$owner" != foreign ] \
+    || die "a container named $CTR exists and was not made by this script; leaving it alone"
   ensure_work
   echo "work dir $WORK"
   ensure_builder
@@ -178,7 +185,10 @@ make_token() {
 
 run_container() {
   stage "container: docker run $CTR (strict ADR-0012 flags, systempaths=$SYSTEMPATHS)"
-  if ctr_exists; then docker rm -f "$CTR" >/dev/null; fi
+  local owner
+  owner=$(ctr_owner) || die "cannot ask docker about container $CTR"
+  [ "$owner" != foreign ] || die "a container named $CTR was not made by this script; leaving it alone"
+  if [ "$owner" = ours ]; then docker rm -f "$CTR" >/dev/null; fi
   strict_flags
   # tmpfs for the writable dirs: `exec` for the state dir (the binaries are copied there). The mount
   # roots belong to root, mode 0755: `workcell-live-checks start` (root, no CAP_CHOWN or
@@ -216,6 +226,8 @@ up_failed_cleanup() {
 }
 
 cmd_up() {
+  guard_paths
+  setup_clear || die "could not remove $WORK/completed"
   preflight
   aa_acquire
   build
@@ -227,6 +239,7 @@ cmd_up() {
   run_container
   start_procs
   wait_egress
+  setup_mark
   trap - EXIT
   stage "up: done (container $CTR, token state $(token_state))"
 }
@@ -258,9 +271,12 @@ cmd_probe() {
 
 cmd_check() {
   guard_paths
-  ctr_exists || die "container $CTR does not exist; run: container.sh up"
-  [ "$(ctr_label)" = "$LABEL_VAL" ] || die "container $CTR was not made by this script"
+  local owner
+  owner=$(ctr_owner) || die "cannot ask docker about container $CTR"
+  [ "$owner" != absent ] || die "container $CTR does not exist; run: container.sh up"
+  [ "$owner" = ours ] || die "container $CTR was not made by this script"
   ctr_running || die "container $CTR is not running; run: container.sh up"
+  setup_require
   restage
   run_checks "$(token_state)"
 }
@@ -269,21 +285,25 @@ cmd_down() {
   guard_paths
   PATH="$PATH:/usr/sbin:/sbin"
   # A step that fails prints a warning and the rest still runs; the exit code is 1 at the end.
-  local rc=0 left=
+  local rc=0 left= owner
+  UNSURE=
   stage "down: stop processes and remove the container"
-  if ctr_exists; then
-    if [ "$(ctr_label)" = "$LABEL_VAL" ]; then
+  if ! owner=$(ctr_owner); then
+    echo "WARNING: cannot tell whether container $CTR is there; nothing was changed" >&2
+    UNSURE=1
+    return 1
+  fi
+  setup_clear || rc=1
+  case "$owner" in
+    ours)
       if ctr_running; then
         stop_procs || echo "stop failed; removing the container anyway" >&2
       fi
       if docker rm -f "$CTR" >/dev/null; then echo "removed container $CTR"
-      else echo "WARNING: could not remove container $CTR" >&2; rc=1; left=1; fi
-    else
-      echo "container $CTR was not made by this script; left alone" >&2
-    fi
-  else
-    echo "no container $CTR"
-  fi
+      else echo "WARNING: could not remove container $CTR" >&2; rc=1; left=1; fi ;;
+    foreign) echo "container $CTR was not made by this script; left alone" >&2 ;;
+    absent) echo "no container $CTR" ;;
+  esac
   stage "down: remove the token copy and the stage dir"
   # The token copy goes whenever it exists under the work dir, marker or not.
   if remove_token_copy; then echo "no token copy left"; else rc=1; fi
@@ -303,6 +323,7 @@ cmd_purge() {
   guard_paths
   local rc=0 down_rc=0 keep=
   cmd_down || down_rc=$?
+  [ -z "$UNSURE" ] || { echo "WARNING: purge stops here; nothing was removed" >&2; return 1; }
   [ "$down_rc" = 0 ] || { echo "WARNING: down failed (exit $down_rc); purge goes on and exits non-zero" >&2; rc=1; }
   stage "purge: image, builder, work dir"
   purge_docker

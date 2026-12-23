@@ -7,14 +7,16 @@
 #   up     preflight, load the AppArmor profile, install the seccomp profile, build the image and
 #          import it into k3s, run `workcell generate`, Secret, stage /stage, pod, start the two
 #          processes (`workcell-live-checks start`), wait for egress
-#   check  eight live checks in the running pod (`workcell-live-checks run`). Output is also saved
+#   check  eight live checks in the running pod (`workcell-live-checks run`). Refused unless the last
+#          `up` finished, in the same mode and with the same image. Output is also saved
 #          under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL, or the run was refused
 #            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7 or 8 is NOT RUN (in opencode mode also 5)
 #            0  otherwise (outside opencode mode NOT RUN of check 5 does not change the code)
 #   down   stop the processes, delete the pod and the Secret, remove the stage dir, unload the
 #          AppArmor profile if the bed loaded it and container mode does not use it. A failing step
-#          warns, the rest still runs, the exit code is 1.
+#          warns, the rest still runs, the exit code is 1. If the cluster cannot say whether the pod
+#          is there, nothing is changed (`purge` then stops too).
 #   purge  down, then remove the imported image from k3s, the Docker image, the buildx builder
 #          `workcell-e2e-pod` (with its base images and build cache), the seccomp profile if this
 #          script installed it and no pod uses it, and the work dir. No machine-wide prune. If `up`
@@ -225,15 +227,32 @@ ref_digest() { # ref
 }
 
 # $WORK/imported holds "<name> <digest>" of every import: only those are this script's.
-# $WORK/importing holds the name while an import runs. It is written only when the name was free or
-# ours, so what an interrupted import left under it is ours: note it as imported.
+# $WORK/importing holds "<name> <digest>" while an import runs: the digest the archive being
+# imported gives the name. What an interrupted import left under it is ours only with that digest.
 adopt_import() {
   [ -f "$WORK/importing" ] || return 0
-  local ref digest
-  ref=$(cat "$WORK/importing") || return 1
+  local ref= want= digest
+  read -r ref want < "$WORK/importing" || true
   digest=$(ref_digest "$ref") || return 1
-  [ -z "$digest" ] || echo "$ref $digest" >> "$WORK/imported" || return 1
+  if [ -n "$digest" ]; then
+    if [ "$digest" = "$want" ]; then
+      echo "$ref $digest" >> "$WORK/imported" || return 1
+    elif ! grep -qxF -- "$ref $digest" "$WORK/imported" 2>/dev/null; then
+      echo "WARNING: $ref in k3s is not what the interrupted import was bringing; not taken as this script's" >&2
+    fi
+  fi
   rm -f "$WORK/importing"
+}
+
+# The digest the one manifest of a saved image's index.json names. Prints nothing if the archive has
+# no index.json or does not name exactly one: then an interrupted import is not adopted.
+archive_digest() { # tar
+  local found
+  found=$(tar -xOf "$1" index.json 2>/dev/null | tr -d ' \t\r\n' \
+    | grep -o '"digest":"sha256:[0-9a-f]*"') || return 0
+  [ "$(printf '%s\n' "$found" | wc -l)" -eq 1 ] || return 0
+  found=${found#*:}
+  printf '%s\n' "${found//\"/}"
 }
 
 import_image() {
@@ -246,8 +265,11 @@ import_image() {
     grep -qxF -- "$ref $digest" "$WORK/imported" 2>/dev/null \
       || die "image $ref is already in k3s and was not imported by this script; leaving it alone"
   fi
-  printf '%s\n' "$ref" > "$WORK/importing"
-  docker save "$IMAGE" | k3s ctr -n k8s.io images import - || die "the image import failed"
+  local tar=$WORK/image.tar
+  docker save -o "$tar" "$IMAGE" || die "could not save image $IMAGE"
+  printf '%s %s\n' "$ref" "$(archive_digest "$tar")" > "$WORK/importing"
+  ctr_images import - < "$tar" || die "the image import failed"
+  rm -f "$tar"
   digest=$(ref_digest "$ref") || die "cannot list the images of k3s"
   [ -n "$digest" ] || die "the import did not make $ref"
   echo "$ref $digest" >> "$WORK/imported"
@@ -364,6 +386,8 @@ pod_up() {
 }
 
 cmd_up() {
+  guard_paths
+  setup_clear || die "could not remove $WORK/completed"
   preflight
   aa_acquire
   install_seccomp
@@ -378,6 +402,7 @@ cmd_up() {
   pod_up
   start_procs
   wait_egress
+  setup_mark
   stage "up: done (pod $POD, token state $(cat "$WORK/token-state"))"
 }
 
@@ -389,6 +414,7 @@ cmd_check() {
   owner=$(kube_owner pod "$POD") || die "cannot ask the cluster about pod $POD"
   [ "$owner" != absent ] || die "pod $POD does not exist; run: run.sh up"
   [ "$owner" = ours ] || die "pod $POD was not made by this script"
+  setup_require
   restage
   # The mark `up` left on the Secret; empty if it cannot be read.
   tok=$(kube get secret "$SECRET" -o 'jsonpath={.metadata.labels.workcell-e2e/token}' 2>/dev/null) || tok=
@@ -400,9 +426,15 @@ cmd_down() {
   PATH="$PATH:/usr/sbin:/sbin"
   # A step that fails prints a warning and the rest still runs; the exit code is 1 at the end.
   local rc=0 left= owner
+  UNSURE=
   stage "down: stop processes, delete the pod and the Secret"
   command -v k3s >/dev/null || die "k3s not on PATH"
-  owner=$(kube_owner pod "$POD") || owner=unknown
+  if ! owner=$(kube_owner pod "$POD"); then
+    echo "WARNING: cannot tell whether pod $POD is there; nothing was changed" >&2
+    UNSURE=1
+    return 1
+  fi
+  setup_clear || rc=1
   if [ "$owner" = ours ]; then
     stop_procs || echo "stop failed; deleting the pod anyway" >&2
   fi
@@ -423,6 +455,7 @@ cmd_purge() {
   guard_paths
   local rc=0 down_rc=0 keep=
   cmd_down || down_rc=$?
+  [ -z "$UNSURE" ] || { echo "WARNING: purge stops here; nothing was removed" >&2; return 1; }
   [ "$down_rc" = 0 ] || { echo "WARNING: down failed (exit $down_rc); purge goes on and exits non-zero" >&2; rc=1; }
   stage "purge: imported image, Docker image, builder, seccomp, work dir"
   purge_imported || { echo "WARNING: could not remove the imported image from k3s" >&2; rc=1; keep=1; }

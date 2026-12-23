@@ -123,15 +123,17 @@ aa_loaded() { grep -q "^$AA_NAME " "$AA_PROFILES"; }
 
 # Identifies the load of $AA_NAME that is in the kernel now: its directory under policy/profiles,
 # whose number is new when a profile is unloaded and loaded again, and the kernel's hash of the
-# loaded policy if it keeps one. Prints nothing if that cannot be read; then no load is ever taken
-# for the bed's own.
+# loaded policy. Prints nothing if either cannot be read (a directory name alone says too little);
+# then no load is ever taken for the bed's own.
 aa_identity() {
-  local d h
+  local d h out=
   for d in "$AA_POLICY/$AA_NAME".*; do
     [ -d "$d" ] || continue
     h=$(cat "$d/sha256" "$d/sha1" 2>/dev/null | tr '\n' ' ') || true
-    printf '%s %s\n' "${d##*/}" "$h"
+    [ -n "${h// /}" ] || return 0
+    out+="${d##*/} $h"$'\n'
   done
+  printf '%s' "$out"
 }
 
 # Succeeds if the loaded profile is still the one the bed recorded in $1/load.
@@ -211,7 +213,36 @@ aa_no_other_names() {
   return "$rc"
 }
 
+# -- the completed `up` ----------------------------------------------------------------------------
+
+# $WORK/completed holds the mode, the image tag and the image id of the last `up`, and is there only
+# if that `up` finished. `check` runs on nothing else.
+setup_clear() {
+  [ -f "$WORK/$WORK_MARK" ] || return 0
+  rm -f "$WORK/completed" "$WORK/completed.new"
+}
+
+# BUILT_ID is set by `build`.
+setup_mark() {
+  printf '%s\n' "$MODE" "$IMAGE" "$BUILT_ID" > "$WORK/completed.new" \
+    && mv "$WORK/completed.new" "$WORK/completed" || die "could not write $WORK/completed"
+}
+
+setup_require() {
+  local mode image id now
+  [ -f "$WORK/completed" ] \
+    || die "no completed up is recorded in $WORK (up did not finish, or down ran); run: $SELF up"
+  { read -r mode && read -r image && read -r id; } < "$WORK/completed" \
+    || die "$WORK/completed is incomplete; run: $SELF up"
+  [ "$mode" = "$MODE" ] || die "up ran in $mode mode, check is in $MODE mode; use the same mode, or run: $SELF up"
+  [ "$image" = "$IMAGE" ] || die "up ran with image $image, check has $IMAGE; use the same tag, or run: $SELF up"
+  now=$(image_id) || die "cannot read the id of image $IMAGE"
+  [ "$now" = "$id" ] || die "the tag $IMAGE names another image than the one up completed with; run: $SELF up"
+}
+
 # -- the bed's builder and image -------------------------------------------------------------------
+
+image_id() { docker image inspect -f '{{.Id}}' "$IMAGE"; }
 
 image_label() {
   docker image inspect -f "{{index .Config.Labels \"$LABEL_KEY\"}}" "$IMAGE"
@@ -276,7 +307,8 @@ build() {
     "$ctx" > "$WORK/build.log" 2>&1 \
     || { tail -n 30 "$WORK/build.log" >&2; die "docker build failed (full log: $WORK/build.log)"; }
   tail -n 3 "$WORK/build.log"
-  echo "built $IMAGE ($(docker image inspect -f '{{.Id}}' "$IMAGE" | cut -c1-19))"
+  BUILT_ID=$(image_id) || die "cannot read the id of the built image $IMAGE"
+  echo "built $IMAGE ($(printf '%s\n' "$BUILT_ID" | cut -c1-19))"
 }
 
 # Removes the image (if this script built it) and the builder (if the bed made it), and with the
