@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Platforms and hardware</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfaf7;
+    --fg: #1f2328;
+    --muted: #57606a;
+    --accent: #0b5fc4;
+    --accent-2: #b35900;
+    --surface: #ffffff;
+    --border: #c9ced6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c;
+      --fg: #e6e8eb;
+      --muted: #a3acb8;
+      --accent: #6cb0ff;
+      --accent-2: #ffb454;
+      --surface: #1d2229;
+      --border: #3a424d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 2rem 1rem 4rem;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 1.125rem;
+    line-height: 1.6;
+    text-align: left;
+  }
+  main { max-width: 64rem; margin: 0 auto; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; }
+  h2 { font-size: 1.4rem; margin: 2.5rem 0 1rem; }
+  a { color: var(--accent); }
+  .lede { color: var(--muted); margin: 0 0 1rem; }
+  .scene {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+    align-items: start;
+  }
+  @media (min-width: 52rem) {
+    .scene { grid-template-columns: 3fr 2fr; }
+  }
+  figure {
+    margin: 0;
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+  }
+  figure svg { width: 100%; height: auto; display: block; color: var(--fg); }
+  figcaption { margin-top: .75rem; font-weight: 600; }
+  .source { margin: .5rem 0 0; font-size: .9rem; color: var(--muted); }
+  .risk { border-left: 4px solid var(--accent-2); padding-left: 1rem; }
+  ol.steps { margin: 0; padding-left: 1.75rem; }
+  ol.steps li { margin-bottom: .9rem; padding-left: .25rem; }
+  ol.steps li::marker { color: var(--accent); font-weight: 700; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; background: var(--surface); }
+  th, td { border: 1px solid var(--border); padding: .5rem .75rem; text-align: left; vertical-align: top; }
+
+  /* Box, badge and arrow styling: variables and currentColor only. */
+  .box { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
+  .zone { fill: none; stroke: var(--muted); stroke-width: 2; stroke-dasharray: 8 6; }
+  .wall { fill: none; stroke: var(--fg); stroke-width: 3; }
+  .door { fill: var(--surface); stroke: var(--accent-2); stroke-width: 4; }
+  .warn { fill: var(--surface); stroke: var(--accent-2); stroke-width: 2.5; stroke-dasharray: 8 6; }
+  .badge { fill: var(--accent); }
+  .badge-n { fill: var(--bg); font: 700 16px system-ui, sans-serif; text-anchor: middle; }
+  .label { fill: currentColor; font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+  .small { fill: currentColor; font: 400 13px system-ui, sans-serif; text-anchor: middle; }
+  .left { text-anchor: start; }
+  .right { text-anchor: end; }
+  .tag { fill: var(--muted); font: 600 14px system-ui, sans-serif; text-anchor: start; }
+  .arrow { stroke: var(--accent); color: var(--accent); stroke-width: 3; fill: none; }
+
+  /* Optional animation. The static state is the complete picture. */
+  @media (prefers-reduced-motion: no-preference) {
+    .arrow { animation: fade-in .8s ease-out both; }
+  }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Platforms and hardware</h1>
+  <p class="lede">A Workcell cell (the engine, the gateway and the sandboxed harness) runs on Linux
+  only. Work that needs Windows, macOS or particular hardware runs in a named external environment
+  outside the cell. With the tool server in the environment, the cell reaches it only through the
+  gateway. With a tool server in the cell, its SSH connection must leave through the cell's
+  controlled egress; that route is undecided.</p>
+  <p class="risk">This design is accepted and not built. Nothing in it was tested on a machine. The
+  decision is in the ADR "Linux cells and named external environments" (Accepted).</p>
+  <p class="source">Renders docs/platforms-and-hardware.md (sections "The question", "Where a cell
+  runs", "Named external environments", "How an agent uses an environment", "Where the tool server
+  sits, and SSH", "Trust" and "The cases, walked through"). The document is authoritative; this page is not normative.
+  <a href="../platforms-and-hardware.md">Read the document</a>.</p>
+
+  <h2>Where a cell runs</h2>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 660 430" role="img" aria-label="A cell runs on Linux only: directly on a Linux host, or inside a Linux virtual machine on a Windows or macOS host, while a native Windows build is for development and tests only with no sandbox and native macOS is not supported or tested.">
+          <rect class="zone" x="16" y="24" width="300" height="250" rx="14"/>
+          <text class="tag" x="46" y="50">Linux host</text>
+          <rect class="box" x="36" y="135" width="260" height="100" rx="12"/>
+          <text class="label" x="166" y="166">Cell: one Linux container</text>
+          <text class="small" x="166" y="192">engine, gateway,</text>
+          <text class="small" x="166" y="212">sandboxed harness</text>
+
+          <rect class="zone" x="344" y="24" width="300" height="250" rx="14"/>
+          <text class="tag" x="374" y="50">Windows or macOS host</text>
+          <rect class="box" x="360" y="72" width="268" height="186" rx="12"/>
+          <text class="label" x="494" y="96">Linux VM</text>
+          <text class="small" x="494" y="116">WSL 2, colima or Podman machine</text>
+          <rect class="box" x="376" y="135" width="236" height="100" rx="12"/>
+          <text class="label" x="494" y="166">Cell: one Linux container</text>
+          <text class="small" x="494" y="192">engine, gateway,</text>
+          <text class="small" x="494" y="212">sandboxed harness</text>
+
+          <rect class="warn" x="16" y="306" width="628" height="108" rx="14"/>
+          <text class="label" x="330" y="339">Native Windows build of workcell</text>
+          <text class="small" x="330" y="364">development and tests only: no sandbox, no security promise</text>
+          <text class="small" x="330" y="394">native macOS: not supported or tested</text>
+
+          <circle class="badge" cx="22" cy="30" r="15"/><text class="badge-n" x="22" y="36">1</text>
+          <circle class="badge" cx="350" cy="30" r="15"/><text class="badge-n" x="350" y="36">2</text>
+          <circle class="badge" cx="364" cy="76" r="15"/><text class="badge-n" x="364" y="82">3</text>
+          <circle class="badge" cx="22" cy="310" r="15"/><text class="badge-n" x="22" y="316">4</text>
+        </svg>
+        <figcaption>Figure 1: the cell is always Linux; a Windows or macOS host supplies a Linux VM for it.</figcaption>
+      </figure>
+      <p class="source">Source. Renders the section "Where a cell runs". Non-normative: the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li>On a Linux host the cell runs as today. A cell is one Linux container.</li>
+      <li>On a Windows or macOS host the cell runs in a Linux VM (WSL 2, or a container machine
+      such as colima or Podman machine). The sandbox guarantees are those of the Linux guest.</li>
+      <li>The Linux VM on such a host has no USB devices by default and, on macOS,
+      no real GPU. This is inferred; only Docker Desktop was checked.</li>
+      <li>A native Windows build of <code>workcell</code> is for development and tests only, with no
+      sandbox and no security promise. Native macOS is not supported or tested. Neither is a
+      supported way to run agent work.</li>
+    </ol>
+  </section>
+
+  <h2>How an agent reaches an environment</h2>
+  <p>An environment is a place outside the cell where work can run, such as a throwaway Windows VM,
+  a Mac with Xcode or a desktop with a game editor. The operator registers it under a name. A
+  workflow never names a machine.</p>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 660 770" role="img" aria-label="Commit and push steps with no agent put the work on the forge, the sandboxed agent's tool call names that commit and reaches an environment only through the gateway, and the engine then starts a run on the pushed commit.">
+          <defs>
+            <marker id="head2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+          <rect class="wall" x="10" y="10" width="640" height="410" rx="16"/>
+          <text class="tag" x="26" y="34">Cell: one Linux container</text>
+          <rect class="zone" x="25" y="48" width="380" height="202" rx="12"/>
+          <text class="tag" x="37" y="68">Zone 1: sandboxes (srt), one per step</text>
+          <rect class="box" x="40" y="140" width="130" height="60" rx="10"/>
+          <text class="label" x="105" y="166">Harness</text>
+          <text class="small" x="105" y="186">agent step</text>
+          <rect class="box" x="250" y="136" width="145" height="68" rx="10"/>
+          <text class="label" x="322" y="158">Commit and push</text>
+          <text class="label" x="322" y="176">steps</text>
+          <text class="small" x="322" y="196">no agent</text>
+          <rect class="zone" x="420" y="48" width="220" height="202" rx="12"/>
+          <text class="tag" x="432" y="68">Zone 3: engine</text>
+          <rect class="box" x="460" y="80" width="170" height="157" rx="10"/>
+          <text class="label" x="545" y="155">Engine and</text>
+          <text class="label" x="545" y="175">control plane</text>
+          <rect class="door" x="30" y="330" width="600" height="75" rx="12"/>
+          <text class="label" x="330" y="363">Zone 2: gateway (agentgateway)</text>
+          <text class="small" x="330" y="388">the door out of the cell for tool calls</text>
+          <rect class="box" x="20" y="520" width="120" height="60" rx="10"/>
+          <text class="label" x="80" y="555">Forge</text>
+          <rect class="box" x="495" y="520" width="150" height="80" rx="10"/>
+          <text class="label" x="570" y="547">CI system,</text>
+          <text class="label" x="570" y="567">or a run in an</text>
+          <text class="label" x="570" y="587">environment</text>
+          <rect class="zone" x="235" y="500" width="235" height="260" rx="14"/>
+          <rect class="box" x="255" y="540" width="180" height="50" rx="10"/>
+          <text class="label" x="345" y="570">Tool server</text>
+          <rect class="box" x="245" y="642" width="205" height="55" rx="10"/>
+          <text class="label" x="347" y="675">Build, run, editor, device</text>
+          <text class="tag" x="250" y="730">Environment: outside the cell,</text>
+          <text class="tag" x="250" y="748">own trust class</text>
+
+          <path class="arrow" d="M458 96 H65 V135" marker-end="url(#head2)"/>
+          <path class="arrow" d="M458 124 H140 V135" marker-end="url(#head2)"/>
+          <line class="arrow" x1="458" y1="170" x2="399" y2="170" marker-end="url(#head2)"/>
+          <line class="arrow" x1="330" y1="206" x2="330" y2="326" marker-end="url(#head2)"/>
+          <line class="arrow" x1="60" y1="407" x2="60" y2="515" marker-end="url(#head2)"/>
+          <line class="arrow" x1="55" y1="202" x2="55" y2="326" marker-end="url(#head2)"/>
+          <line class="arrow" x1="290" y1="407" x2="290" y2="536" marker-end="url(#head2)"/>
+          <line class="arrow" x1="253" y1="562" x2="144" y2="550" marker-end="url(#head2)"/>
+          <line class="arrow" x1="345" y1="592" x2="345" y2="638" marker-end="url(#head2)"/>
+          <line class="arrow" x1="400" y1="538" x2="400" y2="409" marker-end="url(#head2)"/>
+          <line class="arrow" x1="160" y1="328" x2="160" y2="204" marker-end="url(#head2)"/>
+          <line class="arrow" x1="480" y1="239" x2="480" y2="326" marker-end="url(#head2)"/>
+          <line class="arrow" x1="590" y1="407" x2="590" y2="515" marker-end="url(#head2)"/>
+          <line class="arrow" x1="590" y1="239" x2="590" y2="326" marker-end="url(#head2)"/>
+
+          <circle class="badge" cx="235" cy="96" r="14"/><text class="badge-n" x="235" y="102">1</text>
+          <text class="small left" x="255" y="90">starts agent step</text>
+          <circle class="badge" cx="235" cy="124" r="14"/><text class="badge-n" x="235" y="130">3</text>
+          <text class="small left" x="255" y="118">starts next agent step</text>
+          <circle class="badge" cx="429" cy="170" r="14"/><text class="badge-n" x="429" y="176">2</text>
+          <circle class="badge" cx="330" cy="280" r="14"/><text class="badge-n" x="330" y="286">2</text>
+          <text class="small left" x="348" y="285">git push</text>
+          <circle class="badge" cx="60" cy="462" r="14"/><text class="badge-n" x="60" y="468">2</text>
+          <text class="small left" x="78" y="505">push + forge token</text>
+          <circle class="badge" cx="55" cy="265" r="14"/><text class="badge-n" x="55" y="271">3</text>
+          <text class="small left" x="72" y="287">names the</text>
+          <text class="small left" x="72" y="304">commit</text>
+          <circle class="badge" cx="290" cy="462" r="14"/><text class="badge-n" x="290" y="468">4</text>
+          <text class="small right" x="272" y="467">call + credential</text>
+          <circle class="badge" cx="195" cy="556" r="14"/><text class="badge-n" x="195" y="562">5</text>
+          <text class="small" x="188" y="586">fetch commit</text>
+          <text class="small" x="188" y="603">read-only</text>
+          <circle class="badge" cx="345" cy="615" r="14"/><text class="badge-n" x="345" y="621">6</text>
+          <text class="small left" x="365" y="620">builds or runs</text>
+          <circle class="badge" cx="400" cy="462" r="14"/><text class="badge-n" x="400" y="468">7</text>
+          <text class="small left" x="418" y="467">result + commit id</text>
+          <circle class="badge" cx="160" cy="265" r="14"/><text class="badge-n" x="160" y="271">7</text>
+          <text class="small left" x="177" y="270">result</text>
+          <circle class="badge" cx="480" cy="265" r="14"/><text class="badge-n" x="480" y="271">8</text>
+          <text class="small left" x="498" y="270">HTTP step</text>
+          <circle class="badge" cx="590" cy="462" r="14"/><text class="badge-n" x="590" y="468">9</text>
+          <text class="small right" x="572" y="500">starts run</text>
+          <circle class="badge" cx="590" cy="300" r="14"/><text class="badge-n" x="590" y="306">10</text>
+          <text class="small right" x="570" y="298">records id,</text>
+          <text class="small right" x="570" y="315">polls</text>
+        </svg>
+        <figcaption>Figure 2: the agent stays in the sandbox and builds a pushed commit; with the tool server in the environment, the gateway is the only door out of the cell.</figcaption>
+      </figure>
+      <p class="source">Source. Renders the section "How an agent uses an environment", Figure 1. Non-normative: the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li>The engine starts an agent step. The harness runs inside the sandbox, as today, and the
+      agent edits the workspace there.</li>
+      <li>The engine runs the commit and push steps. They have no agent. The push goes through the
+      gateway, which adds the forge token, to the forge.</li>
+      <li>The engine starts the next agent step. The agent calls a tool of the environment, for
+      example "build this" or "run the test scene", and names the pushed commit. The call goes to
+      the gateway's MCP route.</li>
+      <li>The gateway adds the environment's credential and forwards the call to the tool server.
+      The sandbox is not given that credential, and it cannot reach the environment any other
+      way.</li>
+      <li>The tool server fetches that commit from the forge with its own read-only access.</li>
+      <li>It builds or runs on the real system, editor or device.</li>
+      <li>The result, with the commit id it built, returns through the gateway to the harness. The
+      agent reads it and edits again. A workflow loop returns to step 2.</li>
+      <li>For the result that counts, the engine runs an HTTP step.</li>
+      <li>Through the gateway, which injects the target's credential, the engine starts a run on
+      the pushed commit in a CI system or in an environment.</li>
+      <li>The engine records the run id and polls through the gateway until the run ends.</li>
+    </ol>
+  </section>
+  <p>This loop is coarse: one build per pass of a workflow loop. A faster inner loop, inside one
+  agent step, is undecided.</p>
+  <p>Tool results are feedback for the agent; the engine relies only on runs it starts on a pushed
+  commit.</p>
+  <p>Behind a tool there can be SSH. The sandbox never holds the key or opens the connection. The
+  tool server sits either in the environment (needed for an editor's or Xcode's own server, and
+  shown in Figure 2) or in the cell beside the gateway, speaking SSH to the environment, so the
+  key stays in the cell. In the second place it could also send the workspace straight to the
+  environment; that is a candidate for a faster loop, not verified and not decided.</p>
+
+  <h2>Trust classes</h2>
+  <p>Agent-written code runs in the environment, outside our sandbox. The operator gives each
+  environment a trust class. It is shown in run status. It is recorded per bound name for each run,
+  and with each result of a run that the engine started.</p>
+  <section class="scene">
+    <div>
+      <figure>
+        <svg viewBox="0 0 660 470" role="img" aria-label="Each environment has a trust class, disposable, dedicated or personal, by how well it is cleaned, an environment that runs agent code holds none of the cell's secrets, and signing keys live in a separate environment that runs no agent code.">
+          <rect class="box" x="16" y="24" width="200" height="215" rx="12"/>
+          <text class="label" x="116" y="52">disposable</text>
+          <text class="small" x="116" y="76">fresh VM or container</text>
+          <text class="small" x="116" y="94">per run</text>
+          <text class="tag" x="30" y="126">Cleaning</text>
+          <text class="small left" x="30" y="146">destroyed afterwards</text>
+          <text class="tag" x="30" y="178">Use for</text>
+          <text class="small left" x="30" y="198">the default</text>
+
+          <rect class="box" x="230" y="24" width="200" height="215" rx="12"/>
+          <text class="label" x="330" y="52">dedicated</text>
+          <text class="small" x="330" y="76">long-lived machine, agent</text>
+          <text class="small" x="330" y="94">work only, low privilege</text>
+          <text class="tag" x="244" y="126">Cleaning</text>
+          <text class="small left" x="244" y="146">best effort</text>
+          <text class="tag" x="244" y="178">Use for</text>
+          <text class="small left" x="244" y="198">hardware that cannot</text>
+          <text class="small left" x="244" y="216">be thrown away</text>
+
+          <rect class="warn" x="444" y="24" width="200" height="215" rx="12"/>
+          <text class="label" x="544" y="52">personal</text>
+          <text class="small" x="544" y="76">a person's own</text>
+          <text class="small" x="544" y="94">working machine</text>
+          <text class="tag" x="458" y="126">Cleaning</text>
+          <text class="small left" x="458" y="146">none</text>
+          <text class="tag" x="458" y="178">Use for</text>
+          <text class="small left" x="458" y="198">development convenience</text>
+          <text class="small left" x="458" y="216">only</text>
+
+          <rect class="zone" x="16" y="252" width="414" height="80" rx="12"/>
+          <text class="small" x="223" y="270">Holds none of the cell's secrets; at most its own</text>
+          <text class="small" x="223" y="288">read-only forge access for one repository, and the</text>
+          <text class="small" x="223" y="306">credential check of the tool server or its</text>
+          <text class="small" x="223" y="324">front process</text>
+          <rect class="warn" x="444" y="252" width="200" height="80" rx="12"/>
+          <text class="small" x="544" y="289">cannot meet</text>
+          <text class="small" x="544" y="309">that rule</text>
+
+          <rect class="door" x="16" y="350" width="628" height="108" rx="14"/>
+          <text class="label" x="330" y="383">Signing: a separate environment that runs no agent code</text>
+          <text class="small" x="330" y="411">signing keys live here; an artifact goes in by digest and comes back signed</text>
+          <text class="small" x="330" y="437">asked for only by a gated, engine-run step, never an agent tool</text>
+
+          <circle class="badge" cx="22" cy="30" r="15"/><text class="badge-n" x="22" y="36">1</text>
+          <circle class="badge" cx="236" cy="30" r="15"/><text class="badge-n" x="236" y="36">2</text>
+          <circle class="badge" cx="450" cy="30" r="15"/><text class="badge-n" x="450" y="36">3</text>
+          <circle class="badge" cx="22" cy="354" r="15"/><text class="badge-n" x="22" y="360">4</text>
+        </svg>
+        <figcaption>Figure 3: three trust classes for where agent code runs, and signing kept apart from all of it.</figcaption>
+      </figure>
+      <p class="source">Source. Renders the section "Trust". Non-normative: the text is authoritative.</p>
+    </div>
+    <ol class="steps">
+      <li><code>disposable</code> is a fresh VM or container per run, destroyed afterwards. It is
+      the default, and the only class for unattended runs on code the operator does not fully
+      trust. It covers C1, C2 in a macOS VM, C3 as a job pod and most of C5.</li>
+      <li><code>dedicated</code> is a long-lived machine used only for agent work, with a
+      low-privilege account. A run can leave things behind. It is accepted where hardware forces
+      it: C4, a GPU host, a Mac beyond its two VMs. The run record shows that a reused machine was
+      used. It holds none of the cell's secrets; at most its own read-only forge access for one
+      repository, and the credential check of the tool server or its front process. Its network
+      reaches only what the work needs.</li>
+      <li><code>personal</code> is a person's own working machine and is never used by default.
+      Agent code has that account's rights. A cell refuses to use it for a run that was not
+      started by its owner. That check depends on authentication on the control plane API, which is
+      not built.</li>
+      <li>A signing key, a notarisation credential or a store API key lives in an environment that
+      runs no agent code: a protected CI job or a signing service. It takes an artifact by digest,
+      signs it and returns it. Signing is never an agent-facing tool. Only an engine-run step (an
+      HTTP step) asks for it, behind a gate: a human approval or a workflow condition. The agent
+      never sees the key.</li>
+    </ol>
+  </section>
+
+  <h2>The five cases</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">Case</th><th scope="col">How it runs under this design</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">C1 Windows build and test</th><td>With an agent: a tool server in a <code>disposable</code> Windows VM. Without one: an HTTP step that starts a CI run on a hosted Windows runner.</td></tr>
+        <tr><th scope="row">C2 Xcode build with signing</th><td>Build and test in a <code>disposable</code> macOS VM on a Mac (at most two per Mac). Signing and notarisation in a separate environment that runs no agent code, asked for by a gated HTTP step.</td></tr>
+        <tr><th scope="row">C3 Linux GPU job</th><td>A job pod or runner on a GPU node, started by a tool or an HTTP step. The cell itself holds no GPU.</td></tr>
+        <tr><th scope="row">C4 Attached device</th><td>A <code>dedicated</code> environment in front of a board manager that leases the device. Re-flash before use. The run record shows a reused machine.</td></tr>
+        <tr><th scope="row">C5 Interactive work</th><td>A tool server next to the editor, simulator or game. The agent stays in the Linux sandbox and works through tool calls, one build per loop pass. <code>disposable</code> where the system can be virtualised; <code>personal</code> only for the owner's own session. A game that needs a GPU: develop in the cell, commit and push, then a GPU environment builds and runs that commit and returns logs and a screenshot. A direct transfer of the workspace is a candidate, not decided.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="source">Source. Renders the section "The cases, walked through". Non-normative: the text is authoritative.</p>
+</main>
+</body>
+</html>

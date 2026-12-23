@@ -254,6 +254,50 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     workflow), keeping sidecar entries in step. Depends on stage 4.
   - Stage 6, later and optional: run status on the diagram. Depends on the control plane's REST
     API.
+- Platforms and hardware: work that needs Windows, macOS or particular hardware. The design is in
+  [`platforms-and-hardware.md`](platforms-and-hardware.md), with the decision in
+  [ADR-0033](adr/0033-linux-cells-and-named-external-environments.md). Nothing is built. Stages 1
+  and 2 are independent of each other.
+  - Stage 0, done: the design, ADR-0033 (accepted) and the platform-support statement in the
+    README.
+  - Stage 1, spike `spikes/remote-tools/`: a game project is developed in the cell and must run
+    on a Windows machine with a GPU. Which machine is the target, a throwaway VM or a dedicated
+    one, is decided when the spike is set up. The spike sends the work there, runs the game for a
+    short scripted
+    session, and brings back the log and a screenshot. It does this in two ways: a pushed commit
+    with a tool server in the environment, and SSH from the cell with a direct transfer of the
+    workspace. For each it reports what had to be installed on the target, the time a change takes
+    to arrive (a thing to measure), whether job code can read a credential and what the sandbox
+    allow-list needed. It also looks at agentgateway carrying the session with an injected
+    credential, at a job that is started, leased and asked about, at a timeout and an explicit
+    cancel, and at whether one build per loop pass is usable. It needs no unbuilt engine code. It
+    makes the commit, the push, the MCP route and the cell-side server by hand or as spike code,
+    because the route is undecided in
+    [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md) and
+    [ADR-0024](adr/0024-a-workcell-runs-one-task.md). It is the smallest useful first step: it
+    tests the main mechanism before anything is built, and stage 3 needs it.
+  - Stage 2, CI over HTTP: an HTTP step starts a run in an existing CI system on a pushed commit,
+    records the run id, polls and cancels. Starting a run has its own endpoint credential in the
+    gateway, not a wider forge token. For a run that holds secrets, the CI definition is outside
+    the agent's control. Depends on N2, N5 and N11. It needs neither spike. It is the first stage
+    that delivers a Windows or macOS build.
+  - Stage 3, environments in the cell configuration: names, route through the gateway or the SSH
+    target for a tool server in the cell, credential reference, trust class (`disposable`,
+    `dedicated`, `personal`) and labels, and a check before a run that every name is bound. The
+    trust class is shown in run status and recorded per bound name for each run, and with each
+    result of a run that the engine started. Depends on stage 1 and on the MCP proxy route for
+    agent steps being decided.
+  - Stage 4, results tied to a commit: for a run that the engine started, it records the commit id
+    asked for and the one the result names, fails the step when they differ, and records artifact
+    digests. Depends on stage 3 and N10.
+  - Stage 5, spike: one configured environment end to end, a throwaway Windows or macOS VM with a
+    real tool server for a build or an editor. Depends on stage 3.
+  - Later, each only when a case needs it: a faster inner loop inside one agent step (the leading
+    candidate is a transfer of the workspace over SSH by a tool server in the cell; it needs its
+    own decision), a signing environment pattern, a device lease through an existing board manager
+    (spike), a remote command step, a remote harness, and a device passed into the cell on Linux.
+    The last needs its own ADR, because it changes
+    [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md).
 - Test what ADR-0012 leaves untested: arm64, SELinux hosts, and a comparison against containerd's
   own default profile. (A model round trip in a harness was done in the live run of 2026-12-20,
   and a Docker-only host in the plain-container run of the same day.)

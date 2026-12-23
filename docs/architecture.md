@@ -1477,6 +1477,20 @@ read deny-list, `crates/workcell/src/serve.rs` (`deny_token_file`)
 ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed). Non-normative: the text
 is authoritative.
 
+## Platforms and hardware
+
+Accepted, not built:
+
+- A cell runs on Linux only. On a Windows or macOS host it runs inside a Linux VM.
+- Work that needs another system or a device runs in a named external environment outside the
+  cell. With the tool server in the environment, it is reached only through the gateway. With the
+  tool server in the cell, the SSH connection must leave through the cell's controlled egress, and
+  that route is undecided.
+
+The design, its figure and the trust classes are in
+[platforms-and-hardware.md](platforms-and-hardware.md). The decision is in
+[ADR-0033](adr/0033-linux-cells-and-named-external-environments.md) (Accepted).
+
 ## Spikes
 
 Seven spikes are done. Each is throwaway code in its own directory under `spikes/` and ended with
@@ -1612,6 +1626,11 @@ policy (ADR-0013).
 - **The proxy config.** The model proxy consumes the named secrets by reference
   ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Open: the same for the
   MCP proxy and the egress allowlist, and how srt's proxy chains to the CONNECT egress.
+- **External environments** ([platforms-and-hardware.md](platforms-and-hardware.md), accepted, not
+  built). Two spikes, neither run: `spikes/remote-tools/`, a game run on a Windows machine with a
+  GPU from inside srt, once through a tool server there and once over SSH from the cell, and one
+  configured Windows or macOS environment end to end (roadmap, "Platforms and hardware", stages 1
+  and 5).
 
 ## Placeholders
 

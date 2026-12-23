@@ -38,6 +38,17 @@ curl -X POST http://127.0.0.1:8080/v1/runs -H @api-auth.header \
 curl -H @api-auth.header http://127.0.0.1:8080/v1/runs/demo-1
 ```
 
+## Platform support
+
+- A cell runs in a Linux container. Only x86_64 has been measured; arm64 is untested.
+- On a Windows or macOS host, a cell runs inside a Linux VM (WSL 2, or a container machine).
+  A cell under WSL 2 has not been measured.
+- The `workcell` binary also builds and runs its tests on Windows, for development only. There is
+  no sandbox there and no security promise. CI runs on Linux only.
+- Native macOS is not supported or tested.
+- Work that needs Windows, macOS or particular hardware is not supported yet. The design is in
+  [docs/platforms-and-hardware.md](docs/platforms-and-hardware.md).
+
 ## Docs
 
 - [docs/architecture.md](docs/architecture.md): components, data flows, open questions
