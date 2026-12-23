@@ -52,7 +52,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0033 | [Linux cells and named external environments](0033-linux-cells-and-named-external-environments.md) | Accepted | 2026-12-23 |
 | 0034 | [The command step: `run: shell`](0034-command-step.md) | Accepted | 2026-12-23 |
 | 0035 | [bubblewrap 0.12.0: one more AppArmor mount rule, and a version policy](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) | Accepted | 2026-12-23 |
-| 0036 | [Workflow positions, task addresses and text edits](0036-workflow-positions-and-text-edits.md) | Proposed | 2026-12-23 |
+| 0036 | [Workflow positions, task addresses and text edits](0036-workflow-positions-and-text-edits.md) | Accepted | 2026-12-23 |
 
 ## Status vocabulary
 

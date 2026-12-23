@@ -293,7 +293,7 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - Stage 1, done: `workcell-workflow` gives parse and static check errors a source span and a
     task address, and has an `edit` module that splices changes into the YAML text and refuses
     what it cannot do safely
-    ([ADR-0036](adr/0036-workflow-positions-and-text-edits.md), Proposed).
+    ([ADR-0036](adr/0036-workflow-positions-and-text-edits.md), Accepted).
     Deferred: a static check error at run start shows no line in the API, because the engine
     keeps no text. `check_workflow` already has the position.
   - Stage 2, done on Windows: a GPUI canvas prototype, one `for` container with an agent box and a

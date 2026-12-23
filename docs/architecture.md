@@ -305,7 +305,7 @@ original text. It is its own binary crate, on GPUI. See
 not show the editor, because it is not part of the running cell.
 
 The library side that the editor needs is in `workcell-workflow`
-([ADR-0036](adr/0036-workflow-positions-and-text-edits.md), Proposed;
+([ADR-0036](adr/0036-workflow-positions-and-text-edits.md), Accepted;
 [explainer](explainers/workflow-positions-and-edits.html)):
 
 - Positions. A parse or static check error can carry a line, a column and a task address. The
