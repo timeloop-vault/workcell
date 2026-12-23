@@ -36,8 +36,8 @@ crates/workcell-workflow/ lib: workflow model, strict YAML parser, expressions, 
                           step paths, source positions, task addresses, text edits; no async,
                           storage or process dependencies, builds for wasm32
 crates/workcell-config/   lib: generic config loader, validation and generator
-crates/workcell-live-checks/ lib+bin: shared core of the live end-to-end checks; bodies not yet
-                          ported from scripts/live-e2e
+crates/workcell-live-checks/ lib+bin: the live end-to-end checks, and the bed's start, stop,
+                          egress wait, config rendering and isolation probe
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
 crates/workcell-editor/   bin+lib: visual editor canvas prototype on GPUI; excluded from the
                           workspace, own Cargo.lock; checked with `just editor-check`
@@ -47,8 +47,8 @@ docs/adr/README.md        index + how to add an ADR
 docs/adr/template.md
 docs/adr/NNNN-title.md
 spikes/<name>/            throwaway; each ends with a proposed ADR (eight done, see Spikes)
-scripts/live-e2e/         live end-to-end bed: a colima/k3s pod (run.sh) or a plain Docker
-                          container (container.sh), eight live checks, README
+scripts/live-e2e/         live end-to-end bed: thin glue for a k3s pod (run.sh) or a plain
+                          Docker container (container.sh), one image, README, CHECKS.md
 ```
 
 ## Build, test, lint

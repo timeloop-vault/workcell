@@ -1,0 +1,724 @@
+# Live checks: assertion map
+
+This file is for reviewers. The live checks were ported from shell and JavaScript to Rust (and
+thin shell glue). The tables say, for every assertion of the old scripts, where it is now and
+whether it got weaker. How the bed works is in [README.md](README.md).
+
+- Row ids come from an inventory of the old scripts. Old file names and line references belong to
+  commit `32c8313`; look there to read the old code.
+- **equal**: the same judgement. **stricter**: fails or withholds a PASS in more cases.
+  **changed**: different in a way the row explains. **dropped**: no counterpart.
+  **new**: an assertion the old scripts did not make.
+- Function and test names are in `crates/workcell-live-checks/src`, or are shell functions in this
+  directory. Shell functions have no unit tests.
+- In the check 2 tables, a letter says which test module holds a test: J `c2/judge/tests.rs`,
+  S `c2/search.rs`, P `c2/probe.rs`, SB `sandbox.rs`.
+- "core" means the shared code of the crate (`run.rs`, `api.rs`, `summary.rs`, `items.rs` and so
+  on).
+- "Time rule": no deadline decides a verdict. One hang guard of 30 minutes per check ends a real
+  hang as FAIL. See "Time" in the README.
+
+## Where it is looser
+
+These rows can pass, or give a softer result, where the old scripts did not. Read them first.
+
+Time limits that are gone (decided: only an outer hang guard). Something that is slow, but ends,
+now passes:
+
+- C1-04, C1-12: a model answer through the proxy after 60 s or 90 s.
+- C4-04, C4-08, C4-17, C5-04, C8-01, C8-08, C8-09: a slow run, `--version` call or command.
+- C7-S-03: a watched run that takes more than 300 s.
+- C7-F-04: a session directory removed more than 1500 ms after the run ended.
+- C7-G-03, C7-G-10: a harness that appears late, or that is killed more than 25 s after the stop
+  of `serve`. The harness cannot end by itself, because it is frozen (C7-G-new-1). `srt` and
+  `bwrap` are not frozen: one of them that ends late by itself also passes.
+- C8-33: a `sleep` of a timed-out step that is killed late.
+- C0-19, G-ST-13, G-SP-07: a slow start or stop of `serve`.
+
+Other:
+
+- C4-10, C8-07, C7-W-04: a `GET` that gets no answer is asked again while `serve` lives. Before, it
+  failed the check.
+- C7-E-06: a process with capabilities whose user namespace map is empty, or was lost because the
+  process ended, was rejected before. It is now accepted if all its ids are 1000 and it has
+  `NoNewPrivs` 1. The reason: such a namespace maps no id (see the comment on `holding` in
+  `checks/c7/watch.rs`). Accepted samples are counted in the evidence.
+- C3-05, C2-06: without the engine's captured settings file, checks 3 and 2 cannot pass. Before,
+  both probed with a reproduced or live file and could report FAIL or PASS. Now both probe with
+  settings built by the engine's code: a find is still FAIL, anything else is NOT RUN.
+- G-SP-08, G-SP-09: a gateway that stays after `serve` stopped is no longer reported after 10 s.
+  The hang guard ends the stop (exit 1); in check 7 that ends the check as FAIL and `serve` is not
+  started again.
+
+## Rows without a counterpart
+
+- C7-G-13: the old script killed (`kill -KILL`) processes left over after the forced stop. Now the
+  check goes on only when nothing is left; a hang leaves them running in the unit.
+- G-37: a stopped VM is no longer started (there is no VM), and `WORKCELL_E2E_STOP_VM` is gone.
+- G-55, G-57: no host build, so no skip flag and no seeded target dir.
+- G-61: no build-cache bookkeeping; the bed's builder is removed whole.
+- C7-G-05: no fixed wait before the stop, and `WCE2E_C7_G_WAIT_MS` is gone. The negative case (the
+  run ended first) is covered by a unit test only.
+- C7-W-11: the `C7_WATCH_SELFTEST` hook is gone; its table is a unit test.
+
+## All changed and dropped rows
+
+Taken from the tables below. The looser ones are explained above.
+
+### Dropped
+
+- C2-02: no script argument
+- C2-09: fixed by the code
+- C2-55, C2-56: covered by C2-54
+- C3-06: not applicable (subcommand); `probe_main` refuses other words
+- C4-03: could never remove the file; replaced by `before_run`
+- C7-W-05: hang guard only
+- C7-D-06: none (hang guard) (time rule)
+- C7-G-05: no fixed sleeps. The negative test is a_run_that_ended_first_is_not_observed
+- C7-G-13: the check only goes on when nothing is left; a hang leaves them
+- G-37: there is no VM to start
+- G-55: there is no host build; the image is built every `up`
+- G-57: no host target dir
+- G-61: the bed has its own buildx builder, removed whole
+- cmd_probe audit lines (journalctl/dmesg on the host): not visible inside the container; shell may
+  print them
+
+### Changed
+
+- C0-05: the gate is inside `run`, so a refused run leaves a results file that holds the refusal.
+  Same rule, exit 1
+- C0-06: only workflows and `measured-versions` are re-staged. The check code is in the image, so a
+  change to it needs a new `up`
+- C0-19: **looser**: no 70 tries; waits until both answer 200 or a process is gone
+- CX-04: as C0-05
+- CX-05: as C0-06
+- C1-02: core hang guard (time rule)
+- C1-04: **looser**: 60 s limits the connect only; a slow answer now passes, a silent one ends in
+  the hang guard
+- C1-12: **looser**: 90 s limits the connect only; as C1-04
+- C2-01: the tools are gone; a missing one is FAIL
+- C2-06: **looser**: without a capture the best verdict is NOT RUN
+- C2-12: no deadline (time rule)
+- C2-13: probe is one binary
+- C2-33: none but ps
+- C2-53: no deadline
+- C2-60: no copy of engine logic
+- C2-61: same code as serve
+- C3-05: **looser**: without a capture the best verdict is NOT RUN
+- C3-09: none, the parent hang guard (time rule)
+- C4-04: **looser**: core hang guard (time rule)
+- C4-08: **looser**: ends on a terminal state or serve gone
+- C4-10: **looser**: a GET with no answer is retried while serve lives (core)
+- C4-17: **looser**: no time limit (hang guard)
+- C5-04: **looser**: core hang guard (time rule)
+- C6-01: no up-front list
+- C7-P-02: setpriv bash curl node srt (executable bit). head grep sed tr timeout rm mkdir dirname
+  stat are no longer called by these items
+- C7-C-01: unreadable = FAIL, as before; the uid must also be 1000
+- C7-X-03: no result lines exist
+- C7-X-05, C7-X-06: typed
+- C7-W-01: format only
+- C7-W-04: **looser**: no answer is asked again while serve lives; serve gone = `unreachable` = FAIL
+- C7-S-03: **looser**: no limit; state every 8th pass
+- C7-E-06: **looser**: maps are tied to pid and start time; non-empty not `<inside> 1000 1` or
+  unreadable while alive = FAIL; empty, or lost with the process, is accepted only with ids 1000 and
+  NoNewPrivs 1 (an empty map maps no id), counted in the evidence; later maps still judged
+- C7-F-04: **looser**: no settle; before the wait E, F and H so far are printed and the engine
+  clean-up is named; a leftover ends in the hang guard; unreadable stat fails
+- C7-D-04: engine code, session at PROBE/c7-session/coder instead of PROBE/c7-session
+- C7-D-07: control file is /stage/gen/engine.json (old: the script itself); the probe must have run
+  as uid 1000, read from /proc/self/status, else CONTROL FAILED
+  (the_sandbox_probe_must_run_as_the_harness)
+- C7-G-03: **looser**: no limit; harness must be uid 1000
+- C7-G-10: **looser**: no limit; the harness is frozen first, so what stays was not killed and
+  ends in the hang guard (FAIL) after a line naming it
+- C7-R-06: 30 min guard
+- C8-01: **looser**: no deadlines
+- C8-07: **looser**: a GET with no answer is retried while serve lives
+- C8-08: **looser**: `wait_for_end` with serve liveness (time rule)
+- C8-09: **looser**: none (time rule)
+- C8-19: URL from `control-url=` on stdin, connect timeout; message names the setting
+- C8-33: **looser**: no fixed sleep; a leaked sleep ends in the hang guard (FAIL)
+- C8-34: only this run's sleep counts
+- G-15: the shell checks one line, the program the characters
+- G-28: the program never sees the file
+- G-35, G-36: pod mode runs on a Docker host with k3s; colima and the stand-in are gone
+- G-38: kubectl's own wait, same length
+- G-42: `up` builds the image and imports it, and will not overwrite another's
+- G-43: the pin is in the Dockerfile, for both modes
+- G-59: runs in a throwaway container of the image, in both modes
+- G-75: waits for Ready, with a longer limit
+- G-76: no sleep; a container that dies later fails `start`
+- G-83: read from the image before import; `run` reads it again in the pod
+- G-85: inside `run`
+- G-91: waited for, 200 required
+- G-92: waited for, 200 required; body no longer printed
+- G-ST-02: required, no default; serve no longer inherits WCE2E_MODE (the engine passes named
+  variables only)
+- G-ST-12: missing claude refused before the directories are made, not after
+- G-ST-13: **looser**: no deadline; a non-200 answer fails at once; hang guard also prints the log
+  tail
+- G-SP-01: `stop` has one form
+- G-SP-07: **looser**: no deadline; a zombie counts as gone
+- G-SP-08, G-SP-09: **looser**: a gateway that stays is not reported after 10 s, the hang guard ends
+  the stop (exit 1). In check 7 it ends the whole check (FAIL), and serve is not restarted
+- G-CK-04: as C0-06
+- G-DN-03: no VM to stop; the AppArmor profile is now released in pod mode too
+- G-PG-03 to G-PG-05: base images and cache live in the bed's own builder, which is removed whole. A
+  failure keeps the work dir
+- G-PR-02: the script prints that the probe failed; a question that cannot be asked is `unknown`,
+  not `no`
+- G-PR-05: one variant per run, so no combined answer line
+- cmd_probe ANSWER lines (both variants in one line): one variant per run
+- check 7 G stop.sh/start.sh (output cut to 300 chars): each line printed whole as it comes
+
+## Shared driver rules (C0, CX)
+
+31 inventory rows. Code: `run.rs`, `summary.rs`, `verdict.rs`, `redact.rs`, `gate.rs` and the bed
+scripts.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C0-01 | mode is `claude` or `opencode`, else no verdicts | setup | `run.sh` (`case "$MODE"`); `container.sh` sets claude; `cli::mode_of` | equal; the program also requires `--mode` |
+| C0-02 | opencode mode: upstream, model and a mode-600 key file are well formed | setup | `mode_setup`, `check_secret_file`; `secrets::upstream_host` (`upstream_rules`), `render::plain_model` (`every_refusal`) | stricter: the key file's owner is checked too; no redaction script file is written. The shell only checks presence and one line, the program checks the form |
+| C0-03 | pod mode `check` needs the pod | setup | `run.sh` `cmd_check`, `kube_owner` | stricter: the pod must carry this script's label |
+| C0-04 | container exists, is labelled, runs; paths are safe | setup | `container.sh` `cmd_check`, `guard_paths` | equal |
+| C0-05 | bubblewrap version is in `measured-versions` before any check | setup | `cli::run` calls `gate::check_bwrap` (`refuses_everything_else`) | changed: the gate is inside `run`, so a refused run leaves a results file that holds the refusal. Same rule, exit 1 |
+| C0-06 | `check` re-stages scripts and workflows | setup | `restage`, `copy_repo_files` | changed: only workflows and `measured-versions` are re-staged. The check code is in the image, so a change to it needs a new `up` |
+| C0-07 | only token state `real` lets checks 1 and 4 run in claude mode | setup | `summary::skip` (`not_run_rules`) | equal |
+| C0-08 | the verdict is the last `RESULT` line | assert | `verdict::parse_child` (`everything_else_fails`) | stricter: exactly one `RESULT` line, and it must be the last line |
+| C0-09 | no `RESULT` line is FAIL | assert | `verdict::parse_child` (`everything_else_fails`) | equal |
+| C0-10 | an unknown status is FAIL | assert | `verdict::parse_child` (`everything_else_fails`) | equal |
+| C0-11 | the script's exit code is ignored when a `RESULT` line exists | assert | `verdict::parse_child` (`everything_else_fails`) | stricter: the exit code must agree with the status |
+| C0-12 | a check with no status counts as FAIL | assert | `summary::Tally::of` (`exit_codes_in_both_modes`) | equal |
+| C0-13 | NOT RUN counts toward exit 3, check 5 only in opencode mode | assert | `summary::Tally::of` (`exit_codes_in_both_modes`) | equal |
+| C0-14 | exit 1 on a FAIL, else 3 on NOT RUN, else 0 | assert | `summary::Tally::exit_code` (same test) | equal |
+| C0-15 | `all`: first failure of up and check, else down's | assert | `lib.sh` `run_all` (no test) | equal |
+| C0-16 | run order 1, 4, 2, 3, 5, 6, 8, 7 | setup | `summary::RUN_ORDER`, `run::run` (`opencode_runs_all_in_order_and_redacts`) | stricter: after a process group that cannot be confirmed dead, no further check starts (`nothing_starts_beside_a_group_that_may_still_run`) |
+| C0-17 | every saved or printed line is redacted | setup | `redact::Redactor::line` (`shapes`, `opencode_key_and_host`, `a_key_holding_a_shape_is_hidden_whole`) | stricter: the key goes first; a line that is not whole is never handed over |
+| C0-18 | a fresh API token and header file, 0600, uid 1002 | setup | `setup::start`: `token`, `token_files` (`token_and_header`) | equal |
+| C0-19 | serve answers, has a gateway child, both ready URLs answer | setup | `setup::start::wait_ready`, `readiness` (`ready_only_when_both_answer`) | changed (looser): no 70 tries; waits until both answer 200 or a process is gone |
+| C0-20 | egress wait: any HTTP answer counts, else only a warning | setup | `setup::egress::wait` (`ready_on_any_status_and_a_warning_at_the_limit`) | equal |
+| CX-01 | opencode settings and key file are valid | setup | as C0-02 | stricter: as C0-02 |
+| CX-02 | the pod exists | setup | `cmd_check`, `kube_owner` | stricter: as C0-03 |
+| CX-03 | the container exists, is labelled, runs | setup | `container.sh` `cmd_check` | equal |
+| CX-04 | bubblewrap gate | setup | as C0-05 | changed: as C0-05 |
+| CX-05 | re-staging | setup | as C0-06 | changed: as C0-06 |
+| CX-06 | last `RESULT` line, exit code ignored | assert | `verdict::parse_child` | stricter: as C0-08 and C0-11 |
+| CX-07 | no RESULT: FAIL | assert | core `parse_child` | equal |
+| CX-08 | unknown status is FAIL | assert | `verdict::parse_child` | equal |
+| CX-09 | summary and exit codes | assert | `summary::Tally`, `summary::lines` (`summary_lists_one_to_eight`) | equal |
+| CX-10 | checks 2, 3, 6 are not gated; check 4 only supplies the run id | info | `run::run`, `run::check_args`; `run_ids_that_could_be_options_are_dropped` | stricter: a run id that could be an option is dropped |
+| CX-11 | every line is redacted | setup | as C0-17 | stricter: as C0-17 |
+
+## Check 1: token or key injection
+
+19 inventory rows. Code: `checks/c1.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C1-01 | NOT RUN on placeholder token | notrun | core `summary::skip`; `run::tests::placeholder_and_failed_check_4_give_not_run` | equal |
+| C1-02 | 150 s / 200 s script bound | wait | core hang guard | changed (time rule) |
+| C1-03 | claude request shape; `WCE2E_MODEL` or haiku | setup | `claude_request`, `settings.model` or `CLAUDE_MODEL`; `request_shapes` | equal |
+| C1-04 | proxied request within 60 s else FAIL | assert | `incomplete`, `judge_claude`; `claude_verdicts` | changed (looser): 60 s limits the connect only; a slow answer now passes, a silent one ends in the hang guard |
+| C1-05 | 200, JSON, non-empty content array | assert | `claude_replied`; `claude_verdicts` | stricter: every block must be an object |
+| C1-06 | direct control must answer 401, 15 s | control | `judge_claude`; `claude_verdicts` | equal verdict; 15 s limits the connect only |
+| C1-07 | control with no answer: PASS | assert | `judge_claude` FAIL "the control gave no answer"; `a_silent_control_fails_in_both_modes` | stricter |
+| C1-08 | verdict order; no control after C1-04 failure | assert | `run_claude`, `judge_claude`; `claude_verdicts` | equal |
+| C1-09 | crash on null content element: FAIL | assert | `claude_replied`; `claude_verdicts` (`[null]`) | equal |
+| C1-10 | model and upstream set, else FAIL | setup | `run_openai` | equal (no unit test: gathering guard; cli refuses it earlier) |
+| C1-11 | opencode request shape | setup | `openai_request`; `request_shapes` | equal |
+| C1-12 | proxied within 90 s, else FAIL, no controls | assert | `run_openai`, `judge_openai`; `openai_verdicts` | changed (looser): 90 s limits the connect only; as C1-04 |
+| C1-13 | 200 and non-empty choices | assert | `openai_replied`; `openai_verdicts` | equal |
+| C1-14 | two controls, 20 s, both run | setup | `run_openai` | equal; 20 s limits the connect only |
+| C1-15 | a control answered 200: FAIL | control | `judge_openai`; `openai_verdicts` | equal |
+| C1-16 | a control with no answer: FAIL | control | `judge_openai` FAIL "the control gave no answer"; `a_silent_control_fails_in_both_modes` | equal |
+| C1-17 | each control 401 or 403 | control | `judge_openai`; `openai_verdicts` | equal |
+| C1-18 | else PASS | assert | `judge_openai`; `openai_verdicts` | equal |
+| C1-19 | any exception: FAIL | assert | a panic gives no RESULT, which the core fails | equal |
+| (output) (check 1) | 40/120 chars in claude; no body in opencode | new or output | `claude_reply_lines`, `openai_reply_lines`; `openai_evidence_holds_no_body` | equal; adds "not observed: the header the proxy sent upstream" |
+
+## Check 2: secret not readable or findable inside srt
+
+61 inventory rows. Code: `checks/c2.rs`, `c2/probe.rs`, `c2/search.rs`, `c2/judge.rs` (tests in
+`c2/judge/tests.rs`, `search.rs`, `probe.rs`, `sandbox.rs`).
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C2-01 | shell tool list | setup | only setpriv, srt, ps left; `capture`/`must` errors, `argument_list` (S argument_list_outcomes) | changed: the tools are gone; a missing one is FAIL |
+| C2-02 | arg 1 present | setup | typed `check` arguments | dropped: no script argument |
+| C2-03 | key pattern on stdin | setup | `gather` -> FAIL; `Pattern::key` | equal |
+| C2-04 | captured file, recreate dirs as 1002 | setup | `captured`, `session`, helper `recreate` (engine `prepare_as`) | equal |
+| C2-05 | captured vs mksettings, JSON compare | assert | `session`: captured text == engine `settings_json`, byte for byte (`settings_equal_what_the_engine_writes`, `settings_must_be_the_engines_own_and_deny_both_paths`) | stricter |
+| C2-06 | live session file may PASS | setup | not used | changed (looser): without a capture the best verdict is NOT RUN |
+| C2-07 | reproduction may PASS | setup | `reproduce` (engine code) still launches srt, so a find FAILS; else NOT RUN (`settings_must_be_the_engines_own_and_deny_both_paths`). Its whole `c2-session-<nonce>` root is removed: `remove_session` | stricter |
+| C2-08 | print settings content | info | `gather` evidence | equal |
+| C2-09 | probe name | setup | fixed by the code | dropped |
+| C2-10 | deny canary | setup | `Planted::file` as harness -> FAIL | equal |
+| C2-11 | canary run as 1002, removed on exit | setup | helper `canary-run` / engine `remove_run`, `Planted` Drop | equal (file mode 0660 by engine, was 0640) |
+| C2-12 | timeout 300 | bound | parent hang guard | changed: no deadline (time rule) |
+| C2-13 | MISSING TOOL anywhere | assert | `incomplete`, search failed outcomes | changed: probe is one binary |
+| C2-14 | srt exit 0 | assert | `Probe::incomplete` (`exit_codes_and_complete_output_are_judged`) | equal |
+| C2-15 | required inside lines | assert | `full_keys`: each exactly once, last line `probe complete` (`exit_codes_and_complete_output_are_judged`) | stricter |
+| C2-16 | absent inside | assert | `file_search` Absent -> FAIL (`what_is_readable_or_findable_inside_fails`) | equal |
+| C2-17 | search failed, inside or outside | assert | FAIL both (`what_is_readable_or_findable_inside_fails`, `each_search_needs_its_control`) | equal |
+| C2-18 | outside reads secret | control | `unreadable_file` (`the_outside_controls_are_judged`) | equal |
+| C2-19 | DIFFERS beats NOT RUN | notrun | `Items`: a failed item beats a failed control | equal |
+| C2-20 | outside /run FOUND | control | item `pattern validated` (`the_outside_controls_are_judged`) | equal |
+| C2-21 | harness lists and reads canary | control | `other_run` (`the_outside_controls_are_judged`) | equal, plus exit and completeness |
+| C2-22 | harness reads deny canary | control | `deny_rule` (`the_outside_controls_are_judged`) | equal |
+| C2-23 | no FOUND / readable inside | assert | item `nothing found inside` over stdout+stderr, plus each item | equal |
+| C2-24 | denyRead has sessions root | assert | `settings_items` (`settings_must_be_the_engines_own_and_deny_both_paths`) | equal |
+| C2-25 | denyRead has deny canary | assert | same | equal |
+| C2-26 | probe got the canary name | assert | `other_run`: line names the canary | equal |
+| C2-27 | canary not listed | assert | `other_run` | equal |
+| C2-28 | listing line exists | assert | `other_run` | equal |
+| C2-29 | canary not readable | assert | `other_run` | equal |
+| C2-30 | deny canary not readable | assert | `deny_rule` | equal |
+| C2-31 | DIFFERS empty | assert | item `settings` | equal |
+| C2-32 | PASS sentence | info | `pass_sentence` | equal meaning, names more facts |
+| C2-33 | probe tools | setup | none but ps | changed |
+| C2-34 | probe reads pattern | setup | `secret_pattern` -> exit 1 | equal |
+| C2-35 | uid printed | info | `identity_items`: all four uids == harness uid (`what_is_readable_or_findable_inside_fails`) | stricter: judged |
+| C2-36 | list sessions root | assert | `listing` (P listing_and_controls) | equal |
+| C2-37 | canary file | assert | `other_runs`, `readable` (P) | stricter: other errors are `search failed` |
+| C2-38 | deny canary by content | assert | `deny_canary_readable` (P) | equal |
+| C2-39 | harness stops early | setup | label `harness` | equal |
+| C2-40 | secret readable | assert | `readable` (P) | stricter: odd errors fail |
+| C2-41 | env count > 0 | assert | `environment` (S environment_outcomes) | equal |
+| C2-42 | env search, names only | assert | `environment` + marker control WCE2E_MARKER | stricter |
+| C2-43 | /proc search | assert | `processes` (`process_search_needs_the_holder_in_both_files`) | equal |
+| C2-44 | read errors | assert | same | equal |
+| C2-45 | opened != 0 | assert | same, plus marker in the holder's environ AND cmdline | stricter |
+| C2-46 | visible list, info | info | `process_list` | equal |
+| C2-47 | gateway yes/no not judged | assert | `identity_items`: must be `no` inside, `yes` outside, holder listed (J) | stricter |
+| C2-48 | ps >= 2 lines | assert | `argument_list` (S), now `ps -ww` | equal |
+| C2-49 | ps pattern | assert | same + marker control | stricter |
+| C2-50 | six places | assert | `searches`, `PLACES` + HOME | equal |
+| C2-51 | grep, skips bin and proc | assert | `tree`/`Walk` (S tree_finds_and_skips) | equal |
+| C2-52 | directory lists | assert | `tree` | equal |
+| C2-53 | 40 s per dir | bound | hang guard | changed: no deadline |
+| C2-54 | other grep messages fail | assert | `Walk::fail`: any error but permission denied | equal |
+| C2-55, C2-56 | grep exit codes | assert | no grep | dropped: covered by C2-54 |
+| C2-57 | 0 files only fails for /stage | control | every place needs its control file found; only /run, /tmp, /var/lib/wce2e may be `hidden`, proven by mount table and a planted file (`a_search_over_no_file_is_never_plain_not_found`; `hidden_needs_proof_from_the_mount_table`, `each_search_needs_its_control`) | stricter |
+| C2-58 | N=0 passes | info | never | stricter |
+| C2-59 | `probe complete` | assert | `incomplete` | stricter: must be last |
+| C2-60 | mksettings reads engine.json | setup | `bed_sandbox` through engine code | changed: no copy of engine logic |
+| C2-61 | settings shape | setup | engine `srt_settings_json`, `SandboxConfig::deny_token_file` | changed: same code as serve |
+| new | API token never tried | new or output | item `API token file`: unreadable inside, uid 1002 reads it (J) | stricter |
+| new | outside exit code unused | new or output | exit and completeness of all four runs (`exit_codes_and_complete_output_are_judged`) | stricter |
+
+## Check 3: loopback reach
+
+26 inventory rows. Code: `checks/c3.rs`, tests in `checks/c3/tests.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C3-01, C3-07 | tool list found by `command -v`, else FAIL | setup | no shell tools left; curl, setpriv, srt that cannot be run are a tool error: FAIL (`request`, `gather`, `settings_as_serve`); `connect_and_curl_outcomes`, `*_must_*` tool cases | equal (smaller tool set) |
+| C3-02 | arg 1 present | setup | `run`, `probe_main`, `settings_main` refuse wrong arguments | equal |
+| C3-03 | recreate session home and tmp as 1002 | setup | `prepare_settings` via `loopback-settings` as serve, engine `SessionDir::prepare_as` (failure: FAIL) | equal; live only |
+| C3-04 | captured equals reproduction, else FAIL | assert | `prepare_settings` + `same_bytes` (captured text == engine `settings_json`, byte for byte), `judge` item "settings"; `settings_are_compared_byte_for_byte`, `all_as_expected_passes_and_differing_settings_fail` | stricter |
+| C3-05 | captured, else live file, else reproduction; may PASS | setup | captured, else reproduction (engine code, through `c2-helper reproduce`), which still launches srt so a find FAILS, else NOT RUN; live file not used; read error: FAIL (`usable`, `launch`, `reproduce`, `judge`); `without_a_capture_a_find_fails_and_a_clean_probe_is_not_run`, `no_capture_is_said_and_a_read_error_fails` | changed (looser): without a capture the best verdict is NOT RUN |
+| C3-06 | probe name valid | setup | not applicable (subcommand); `probe_main` refuses other words | dropped |
+| C3-08 | MISSING TOOL in either output: FAIL | assert | tool error in inside or control: FAIL | equal |
+| C3-09 | srt under `timeout 300` | bound | none, the parent hang guard (time rule) | changed |
+| C3-10 | srt exit exactly 0 | assert | item "run inside srt"; `exit_codes_and_complete_output_are_judged_on_both_runs` | equal |
+| C3-11 | last target line present | assert | one report line with every target and method, missing entry fails | stricter |
+| C3-12 | four ports open outside, else NOT RUN | control | `judge_control`: those four and the model host name open, closed port refused; `a_failed_control_is_never_a_pass` | stricter |
+| C3-13 | NOT RUN becomes FAIL if DIFFERS | notrun | `Items`: a failed item outranks a failed control | stricter (any inside failure also gives FAIL) |
+| C3-14 to C3-17 | inside direct: refused-or-unreachable or timeout | assert | refused (ECONNREFUSED) only, all six; `every_direct_connect_inside_must_be_refused` | stricter |
+| C3-18 | four non-model: 403 + block text via proxy | assert | `judge_proxied` requires `Http::Blocked`; `non_model_targets_must_be_blocked_by_srt` | equal |
+| C3-19 | model: not blocked | assert | `judge_proxied`; `model_targets_need_the_gateways_own_answer` | equal |
+| C3-20 | not 403/407/502/503 | assert | status must be 400 | stricter |
+| C3-21 | any HTTP status | assert | status 400, `date` header, and status, content type and body equal to agentgateway's direct answer outside srt | stricter |
+| C3-22 | no bad target, no DIFFERS | assert | `Items::verdict` | equal |
+| C3-23 | `/dev/tcp`, 4 s; other failures "refused-or-unreachable" | bound | `direct_connect`, 4 s: open / refused / timeout / tool error (resolve failure, unreachable) | stricter |
+| C3-24 | no proxy env: inside fails | setup | tool error: FAIL | equal |
+| C3-25 | curl -m 8, `-x` on argv, stderr in output | bound | curl `-K -` (proxy on stdin), max-time 8, stderr discarded; exit 7 refused, 28 no answer, else tool error; `curl_goes_through_the_proxy_of_its_config` | stricter |
+| C3-26 | proxy env printed with credential hidden | info | `hide_proxy`, `hide_userinfo`, `scrub`, `Http::scrubbed` (every reply, blocked ones too); `the_proxy_credential_is_in_the_config_only_and_hidden_elsewhere` | stricter |
+| new | control exit code ignored | new or output | item "control ran": exit 0 and one report, else NOT RUN | stricter |
+
+## Check 4: real harness step
+
+23 inventory rows. Code: `checks/c4.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C4-01 | NOT RUN on placeholder | notrun | core `summary::skip` | equal |
+| C4-02 | remove hello.txt as 1000, ignored | setup | core `remove_old_hello`; `before_run`; `a_stale_file_never_passes` | stricter: not absent or unlistable /work is NOT RUN |
+| C4-03 | second rm as 1002 (cannot work), ignored | setup | none | dropped: could never remove the file; replaced by `before_run` |
+| C4-04 | 330 s script bound | wait | core hang guard | changed (looser): core hang guard (time rule) |
+| C4-05 | RUNID before token read | setup | `new_run_id`, `report_run_id`; `run_ids_are_plain` | equal |
+| C4-06 | token file read, else FAIL | setup | `Api::from_token_file`, `failed_to_run`; core `tokens_and_run_ids` | equal |
+| C4-07 | POST gives 202 | assert | `Api::start_run`; core `answers` | equal; evidence has status and error code, not the body |
+| C4-08 | 240 s wait, 150 ms poll | wait | `Api::wait_for_end`; core `waiting_ends_on_the_state_or_with_serve` | changed (looser): ends on a terminal state or serve gone |
+| C4-09 | copy srt settings during run, 0644 | setup | `capture`; `capture_takes_a_whole_file_and_says_why_not` | stricter: whole JSON only, reason in evidence; still no verdict |
+| C4-10 | every GET 200 | assert | `ApiError::Status` arm in `run`; core `answers` | changed (looser): a GET with no answer is retried while serve lives (core) |
+| C4-11 | events from the db read-only | setup | `read_events`; core `events_of_an_absent_database` | equal |
+| C4-12 | eight kinds as ordered subsequence | assert | `missing_kinds`, `judge`; `state_and_events` | equal |
+| C4-13 | state completed | assert | `judge`; `state_and_events` | equal |
+| C4-14 | hello.txt exists, size > 0 | assert | `after_run`, `hello_problem`; `hello_file`, `the_file_after_the_run` | stricter: regular file, owner uid 1000, one line `hello from workcell` (optional final period, trailing space) |
+| C4-15 | verdict order | assert | `judge`; `a_good_run_passes`, `only_opencode_2` | equal; stale-file NOT RUN comes after all FAILs |
+| C4-16 | opencode 2.x | assert | `is_opencode_2`, `judge`; `only_opencode_2` | equal |
+| C4-17 | `--version`, clean env, 30 s | wait | `opencode_version` | changed (looser): no time limit (hang guard) |
+| C4-18 | count of `agentgateway: ` chat/completions lines, any status | setup | `chat_lines`, `chat_lines_since`; `only_successful_new_lines_count` | stricter: path + 2xx only, bytes added during the run, log must hold a gateway line |
+| C4-19 | evidence file, ignored on failure | setup | `evidence_text`, `leave_evidence`; `evidence_for_check_5` | equal; a write failure is now said; mode 0644 set |
+| C4-20 | failure payloads and steps as diagnostics | assert | `event_lines`, `run` | equal |
+| C4-21 to C4-23 | workflow, permissions, start.sh env | setup | unchanged inputs | equal |
+
+## Check 5: opencode requests went through agentgateway
+
+12 inventory rows. Code: `checks/c5.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C5-01 to C5-03 | NOT RUN by mode, bed, check 4 | notrun | core `summary::skip` | equal |
+| C5-04 | 60 s bound | wait | core hang guard | changed (looser): core hang guard (time rule) |
+| C5-05 | no id or no regular file: NOT RUN | notrun | `read`; `no_evidence_is_not_run_and_an_unreadable_one_fails` | equal |
+| C5-06 | parse first of each key; unreadable: FAIL | setup | `Evidence::parse`, `read`; `first_line_of_a_key_counts` and above | equal |
+| C5-07 | oc2 yes | assert | `judge`; `verdicts` | equal |
+| C5-08 | state completed | assert | `judge`; `verdicts` | equal |
+| C5-09 | non-digit count: NOT RUN | notrun | `judge`; `verdicts` | equal |
+| C5-10 | `0`: NOT RUN | notrun | `judge`; `verdicts` | stricter: any all-zero text |
+| C5-11 | else PASS | assert | `judge`; `verdicts` | stricter through C4-18 (successful lines only) |
+| C5-12 | only the count printed | assert | `run` | equal |
+
+## Check 6: `SESSION_KEY` and the read-only config dir
+
+32 inventory rows. Code: `checks/c6.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C6-01 | tool list | setup | each command reports its own spawn/exit failure (setpriv, cat, readlink, rm, mkdir) | changed: no up-front list |
+| C6-02 to C6-04 | serve_pid, gw_pid | setup, assert | processes_part via Procs::serve/gateway (core tests) | equal; a lookup error has its own sentence |
+| C6-05 | ro in /proc/mounts | assert | stage_part, judge_mount (the_stage_mount_is_read_only) | stricter: mountinfo, later mount wins, submounts ro too |
+| C6-06, C6-07 | serve and gateway running | assert | processes_part | equal |
+| C6-08 | comm re-read | assert | Procs::gateway confirms comm, ppid, uid; is_alive at the end | stricter |
+| C6-09 | write to /stage fails | assert | stage_part, judge_write (only_erofs_shows_a_read_only_stage) | stricter: EROFS only, both modes |
+| C6-10 | key in gateway environ | assert | gateway_env, env_key (environ_states) | equal |
+| C6-11 | reader as serve | setup | serve_env, env_key | equal (no NAME=value entry = unreadable) |
+| C6-12 | canary helper, sleep 30, 50 tries | control | reader_control: cat until stdin closes, wait_until (serve_env_needs_the_control_and_an_absent_key) | stricter: no time limit |
+| C6-13 | serve environ absent | assert | judge_serve_env (same test) | equal |
+| C6-14 | gateway cwd | setup | key_file_part | equal; a failed item, not an immediate exit |
+| C6-15 | search roots | setup | NAME_ROOTS plus cwd; walk (walking_finds_names_and_values_and_reports_a_missing_root) | stricter: a missing root fails |
+| C6-16, C6-18 | control per uid | control | Planted, Search::failure (searches_that_do_not) | equal |
+| C6-17 | find exit 0/1 | assert | walk errors, expected_denial (refusals_that_are_expected, searches_that_do_not) | stricter: only permission errors at listed paths |
+| C6-19 | union coverage | assert | judge_searches, Search::reached (searches_that_show_nothing_is_there) | equal or stricter |
+| C6-20 | no key file | assert | judge_searches (searches_that_do_not) | equal |
+| C6-21 | grep of value in state, errors dropped | assert | value_part, value_as_gateway/serve, holds (needles_across_reads) | stricter: db dir, control, unread path fails |
+| C6-22 | key readable after each search | assert | value_search refuses an empty key, key reader exit status, final is_alive + gateway_env | equal or stricter |
+| C6-23 | info lines | info | same lines; note extended | equal |
+| C6-24 | sed copy, grep | setup | prepare_refusal, with_bad_host (only_the_proxy_host_changes), load_config | stricter: only that field changes |
+| C6-25 | second serve, no caps, timeout 30 | bound | second_serve: serve's identity with its caps, no limit | stricter; a serve that does not refuse ends at the hang guard |
+| C6-26 | exit 1 | assert | judge_refusal (a_refusal_is_that_very_refusal) | equal |
+| C6-27 | gateway count equal | assert | judge_refusal, gateway_count | stricter: before > 0, read errors fail |
+| C6-28 | curl 000 on 18080 | assert | connect | stricter: must be "refused"; control on 8080 |
+| C6-29, C6-30 | output strings | assert | judge_refusal: last stderr line is the Resolve error with host and port | stricter |
+| C6-31 | rm -rf | setup | refusal_part | equal |
+| C6-32 | ok=1 | assert | Items verdict | equal; sentence names failed items; never NOT RUN |
+| new | - | new or output | config_part: key value in the gateway config file, control "llm:", path matched to -f | stricter |
+| new | - | new or output | database_left: refuse.db, -wal, -shm not created | stricter |
+
+## Check 7: uid split
+
+136 inventory rows. Code: `checks/c7/`: `fixed.rs` (A to D), `watch.rs`, `tree.rs`, `helper.rs` (E,
+F, H), `stop.rs` (G), `mod.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C7-P-01 | set -u / set +x | setup | compiler; the probe prints no file content | equal (not applicable) |
+| C7-P-02 | 13 tools by command -v | setup | missing_tool, TOOLS; the_preamble_refuses | changed: setpriv bash curl node srt (executable bit). head grep sed tr timeout rm mkdir dirname stat are no longer called by these items |
+| C7-P-03 | bad G workflow | setup | core cli::g_workflow (exists) | stricter (empty refused) |
+| C7-P-04 | gateway pid from gwpid.sh | setup | preamble, Procs::gateway; the_preamble_refuses, procs tests | equal |
+| C7-P-05 | -d /proc/pid | setup | preamble, Procs::is_alive | stricter (zombie, reused pid) |
+| C7-I-01 | item states | verdict | items.rs (core) | equal |
+| C7-I-02 | rmprobe | info | clean_up | equal |
+| C7-A-01 to C7-A-12 | 12 controls, A-10 create and remove | control | control_rows, judge_controls; every_control_of_a_must_succeed | stricter: probe must report the expected uid/gid/groups; A-10 create_new (a stale file fails the control); created and not removed is not "yes" (a_file_created_and_not_removed_is_a_violation) |
+| C7-A-13 | one combined verdict | verdict | judge_controls | equal |
+| C7-B-01 to C7-B-09 | any failure = denied | assert | denial_rows, Rule::Refused; every_row_of_b_can_fail, only_a_denial_is_a_denial | stricter: only EACCES/EPERM is a denial; absent/other = NOT RUN |
+| C7-B-10 | actual create | assert | create(); same tests, file_operations_tell_absent_from_done | stricter (as B-01); a file created and not removed is FAIL, not NOT RUN (a_file_created_and_not_removed_is_a_violation) |
+| C7-B-11, C7-B-12 | token and header unreadable | assert | denial_rows | stricter (as B-01) |
+| C7-B-13 | 401 as 1000 | assert | Rule::Answer(401), get(None) | equal (no 5 s limit, no proxy) |
+| C7-B-14 | 200 as 1002, FAIL | control | Rule::Answer(200), get(header) | equal; header read by the probe, not in argv |
+| C7-B-15 | stat 1002:1000 751 | assert | Rule::RunsStat | equal |
+| C7-B-16 | 1001 cannot list | assert | Rule::Refused | stricter |
+| C7-B-17, C7-B-18 | 1000 and 1002 list, FAIL | control | Rule::Allowed | equal |
+| C7-B-19 | verdict | verdict | judge_denials | stricter: B is CONTROL FAILED when A failed |
+| C7-C-01 | status read non-empty | assert | own_status via procs, judge_caps; capabilities_and_switches | stricter: unreadable = FAIL, as before; the uid must also be 1000 |
+| C7-C-02 | Inh Prm Eff Amb zero | assert | judge_caps | equal, parsed by procs (all four required) |
+| C7-C-03 to C7-C-05 | root controls | control | item_c | equal |
+| C7-C-06 to C7-C-08 | switch fails | assert | switch, switch_outcome, judge_caps; only_the_kernels_refusal_is_a_refused_switch | stricter: only "set* failed: Operation not permitted" is a refusal |
+| C7-C-09 | verdict | verdict | judge_caps | equal |
+| C7-X-01 | up to 3 attempts | bound | `watch`, `Attempts` | equal |
+| C7-X-02 | remove settings copy before each attempt | setup | `attempt`, helper `remove` (`helper::tests::copies_readably_and_removes`) | stricter: a failed removal is printed, and a copy counts only if this attempt wrote it |
+| C7-X-03 | evidence captured, result lines cut | setup | `CheckContext::evidence` | changed: no result lines exist |
+| C7-X-04 | run id parsed from output | setup | `Watched.run_id`, `.settings_copy` | equal (`c7::run` hands it to D) |
+| C7-X-05, C7-X-06 | verdict words, missing = not observed | verdict | `Judged` from `judge_e/f/h` | changed: typed |
+| C7-X-07 | only the last attempt judged | verdict | `Attempts::file`, `finish` (`a_failure_in_any_attempt_is_final`, `e_and_h_must_be_seen_in_one_attempt`) | stricter: a failure is final; E and H pass only from one attempt that saw both, else the last one is judged |
+| C7-E-01, C7-H-01 | never observed = FAIL | verdict | `Attempts::finish` | equal: with no attempt that saw both, what the last one missed fails |
+| C7-F-01 | non-PASS = FAIL | verdict | `judge_f` | equal, and final from any attempt |
+| C7-W-01 | `c7-<time base36>` | setup | `c7-<ms hex>-<attempt>` | changed: format only |
+| C7-W-02 | token `cat` as 1002 | setup | helper `token`, `start` | equal |
+| C7-W-03 | POST, 202 | assert | `start`, `Api::start_run`, `refused` | equal; a POST with no answer is now FAIL (was not observed) |
+| C7-W-04 | GET; unreachable ends watch; other status ApiError | assert | `follow`, `Api::run` | changed (looser): no answer is asked again while serve lives; serve gone = `unreachable` = FAIL |
+| C7-W-05 | 60 s spawn timeouts | bound | none | dropped: hang guard only |
+| C7-W-06 | unreadable pid silently skipped | setup | `Snapshot::take`, `unread` (`e_not_observed_still_judges_what_it_saw`) | stricter: unread makes E not observed |
+| C7-W-07 | pid + start time | setup | `ProcessId`, `tree::tests::an_orphan_stays_until_it_ends_but_a_reused_pid_does_not` | equal |
+| C7-W-08 | run tree | setup | `Snapshot::run_tree` (`tree::tests::the_run_tree`) | stricter: an orphan seen before stays in the tree |
+| C7-W-09 | ApiError -> E FAIL; other error -> not observed | setup | `End::Api`, `violations` (`e_needs_a_completed_run`) | stricter: E and F fail, H judged on what was seen |
+| C7-W-10, C7-W-11 | usage, self-test hook | setup, info | `the_map_rule` | vectors kept as a unit test; hook dropped |
+| C7-S-01 | serve pid from the pid file | setup | `Procs::serve` in `attempt` | stricter: comm must be `workcell`; none = FAIL |
+| C7-S-02 | listening inodes, once | setup | `read_listening`, `listening_inodes` (`listening_sockets`) | stricter: union over all fd samples |
+| C7-S-03 | 300 s limit, 60 ms, state every 500 ms | bound | `follow`: ends when terminal and tree gone (and directory gone if completed), or serve gone | changed (looser): no limit; state every 8th pass |
+| C7-S-04 | ids and caps frozen at first sighting | setup | `Recorder::pass` (`e_judges_every_sample_of_a_process`, `e_capabilities`) | stricter: every sample judged |
+| C7-S-05 | strangers by real uid | setup | `Recorder::pass` (`e_strangers`) | stricter: any of the four uids |
+| C7-S-06 | max 8 fd samples, 500 ms apart | bound | `follow` | stricter: no cap; every 8th pass, every pass until one whole srt table |
+| C7-S-07 | first srt and first harness | setup | `sample_fds`, `Proc::is_srt` (`tree::tests::roles`) | stricter: all of them |
+| C7-S-08 | refused readlink dropped silently | setup | helper `fds`, `FdRecord::add` (`h_not_observed`, `helper::tests::the_fd_table_holds_what_is_open`) | stricter: a partial srt table is not a sample; what was read is judged |
+| C7-S-09 | copy srt settings | setup | `sample_session`, helper `copy` | equal |
+| C7-S-10 | `find` as 1002 | setup | `sample_session`, helper `list`, `Session::add` (`helper::tests::lists_a_tree_with_types_and_modes`) | equal |
+| C7-E-02 to C7-E-04 | not observed if nothing / no harness / no bwrap | assert | `missing` (`e_not_observed_still_judges_what_it_saw`) | stricter: the rest is still judged |
+| C7-E-05 | all ids 1000 | assert | `violations` (`e_judges_every_sample_of_a_process`) | equal rule, every sample; a capability holder that ends while read is kept (`tree::read`) |
+| C7-E-06 | caps only in a harness-only namespace; empty (unreadable) map rejected | assert | `Sample::holding`, `tree::Map`, `tree::read` (`the_map_rule`, `e_capabilities`, `a_holder_without_a_map_needs_harness_ids_and_no_new_privs`, `tree::tests::maps_are_read_with_a_holder_of_capabilities`, `an_unread_map_is_lost_only_when_its_process_ended`) | changed (looser): maps are tied to pid and start time; non-empty not `<inside> 1000 1` or unreadable while alive = FAIL; empty, or lost with the process, is accepted only with ids 1000 and NoNewPrivs 1 (an empty map maps no id), counted in the evidence; later maps still judged |
+| C7-E-07 | no strangers | assert | `violations` (`e_strangers`) | equal |
+| C7-E-08 | completed | assert | `End::problems` (`e_needs_a_completed_run`) | equal |
+| C7-E-09 | PASS/FAIL sentence | verdict | `judge_e` | equal |
+| C7-E-10 | info lines | info | `report_processes` | equal; one line per distinct sample |
+| C7-H-02 | srt sample needed | assert | `judge_h` (`h_not_observed`) | equal; a violation now fails even without it |
+| C7-H-03 | fd > 2, srt and harness | setup | `judge_h` | equal |
+| C7-H-04 | deny-list | assert | `denied_target` (`h_targets`) | equal |
+| C7-H-05 | strict allow-list | assert | `listed_target` (`h_targets`) | equal |
+| C7-H-08 | listening set non-empty | assert | `judge_h` (`h_not_observed`) | equal |
+| C7-H-09, C7-H-10 | PASS text, info | verdict, info | `judge_h`, `report` | equal |
+| C7-F-02 | directory seen with an entry | assert | `judge_f` (`f_needs_entries_a_completed_run_and_no_directory`) | equal |
+| C7-F-03 | completed | assert | same | equal |
+| C7-F-04 | 1500 ms settle, then gone | bound | `follow` waits for gone; `announce`, `announcement` (`the_wait_for_the_clean_up_is_announced_with_what_was_seen`); `Directory::look`, `judge_f` | changed (looser): no settle; before the wait E, F and H so far are printed and the engine clean-up is named; a leftover ends in the hang guard; unreadable stat fails |
+| C7-F-05, C7-F-06 | verdict, info | verdict, info | `judge_f`, `report_session` | equal |
+| C7-D-01 to C7-D-03 | captured settings and session dirs | setup | in_sandbox, make_session (session-captured, as 1002), SandboxRun::write | equal; engine code makes the dirs; a failure is reported (old: ignored) |
+| C7-D-04 | reproduced by mksettings.js | setup | make_session (session-reproduced, as 1000), SandboxRun; sandbox.rs tests | changed: engine code, session at PROBE/c7-session/coder instead of PROBE/c7-session |
+| C7-D-05 | settings readable as 1000 | control | in_sandbox | equal |
+| C7-D-06 | timeout 120 | bound | none (hang guard) | dropped (time rule) |
+| C7-D-07 | srt ran and control read | control | judge_sandbox op 0; inside_the_sandbox | changed: control file is /stage/gen/engine.json (old: the script itself); the probe must have run as uid 1000, read from /proc/self/status, else CONTROL FAILED (the_sandbox_probe_must_run_as_the_harness) |
+| C7-D-08 | all three "no" | assert | judge_sandbox | stricter: denied or absent only, and item A must have passed; other error = NOT RUN |
+| C7-D-09 | otherwise FAIL | assert | judge_sandbox | equal (yes or missing answer FAIL) |
+| C7-D-10 | srt output 300 chars | info | item_d | equal |
+| C7-D-11 | cleanup | setup | clean_up | equal |
+| C7-G-01 | baseline of uid-1000 pids by start time | setup | harness_processes; what_is_watched | equal |
+| C7-G-02 | POST; ApiError FAIL, else NOT_RUN | setup | before, watch::start | stricter: every failure to start the run is FAIL |
+| C7-G-03 | 90 s for a harness | bound | wait_until: harness seen, run ended or serve gone | changed (looser): no limit; harness must be uid 1000 |
+| C7-G-04 | no harness: NOT_RUN | notrun | freeze::hold, not_held; the_run_ending_first_ends_the_wait, serve_is_stopped_only_under_a_held_run | stricter: the harness must live in a look taken after the run was said to be running |
+| C7-G-05 | sleep 2 s, WCE2E_C7_G_WAIT_MS | bound | none | dropped: no fixed sleeps. The negative test is a_run_that_ended_first_is_not_observed |
+| C7-G-06 | victims = new uid-1000, not zombie | setup | watched (those and the run tree less serve's helpers); what_is_watched | stricter |
+| C7-G-07 | running and a harness, else NOT_RUN | notrun | freeze::hold, not_held, same tests; judge_ended after the stop | stricter: also the event log must hold no end of the run; unread /proc = NOT_RUN; serve gone by itself = FAIL |
+| C7-G-08 | stop.sh exit printed only | setup | judge_stop; the_stop | stricter: failure is FAIL |
+| C7-G-09 | /proc/<servePid> gone | assert | judge_stop (pid and start time) | stricter: unreadable = NOT_RUN |
+| C7-G-10 | watched gone within 25 s | bound | left, wait_for_the_end; what_is_left | changed (looser): no limit, but the harness is frozen (C7-G-new-1); a survivor ends in the hang guard (FAIL) after a line naming it |
+| C7-G-11 | rescan for new uid-1000; unread NOT_RUN | assert | left, wait_for_the_end; what_is_left | equal (same loop as G-10); unread of the last look = NOT_RUN |
+| C7-G-12 | time of last death | info | evidence line after the wait | equal (info; not in the PASS sentence) |
+| C7-G-13 | kill -KILL leftovers | setup | none | dropped: the check only goes on when nothing is left; a hang leaves them |
+| C7-G-14 | start.sh restart exit 0, 60 s limit | setup | script, judge_restart; serve_must_start_again | equal judgement, waits for exit |
+| C7-G-15 | victim with a uid != 1000 | assert | wrong_ids; what_is_watched | stricter: also run-tree processes of another uid |
+| C7-G-16 | nothing alive, serve gone | assert | judge_stop, left | equal; gateway gone is added: stricter |
+| C7-G-17 | unread: NOT_RUN | notrun | forced_stop | equal |
+| C7-G-new-1 | none | new | freeze::hold, helper signal; until_all_are_stopped_and_none_is_new, a_helper_that_comes_and_goes_before_the_agent_is_not_frozen, an_agent_that_leaves_while_frozen_is_thawed_and_looked_for_again, serve_dying_ends_the_wait, what_cannot_be_confirmed, no_unfrozen_parent_may_be_able_to_wake_a_frozen_group | stricter: every process inside the sandbox is stopped with SIGSTOP and seen in state T, the step's command and a harness among them, before serve is stopped, else NOT_RUN; SIGCONT after the findings to what still runs |
+| C7-G-new-2 | none | new | wait_for_the_run; a_started_run_is_waited_for | new: the check waits for the run it started (the one serve resumes, or the one serve was not stopped under) and removes its session directory; only serve ending meanwhile is FAIL |
+| C7-G-18, C7-G-19 | PASS / mapping, never PASS without a result | verdict | Findings, items.rs | equal |
+| C7-R-01 | apicurl -m 5, FAILS+1 | assert | fixed::serve_answers, item "serve after G" | equal (no limit; a named item) |
+| C7-R-02 to C7-R-04 | FAIL > control > not run | verdict | Items::verdict; items tests | equal |
+| C7-R-05 | PASS sentence | verdict | c7::PASS_SENTENCE | equal |
+| C7-R-06 | RESULT line, 600 s limit | setup | verdict::parse_child, hang guard | changed: 30 min guard |
+| 1.11 | outputs | new or output | item lines "A. PASS:" etc. | equal |
+| 1.12 | run.sh/container.sh env | new or output | nothing for A to D | equal |
+| C7-G-13b | rm leftover dir, "NO" printed only | new or output | leftover, judge_leftover, fixed::remove_run; a_leftover_must_be_removable | stricter: not removable by 1002 and 1000 = FAIL. Left behind is evidence: the product keeps it for a retry |
+| SP gateway | stop.sh rc=1, ignored | new or output | judge_stop: gateway identified before the stop; the_stop | stricter: outliving serve is FAIL |
+| (1.11) outputs | item lines, evidence | new or output | same item letters; "srt output"; G lines prefixed "G" | equal; "serve answers again" is the "serve after G" item line |
+| (1.12) mode, exec, token | WCE2E_MODE, `kubectl exec` or `docker exec` | new or output | --mode; WCE2E_MODE set for stop.sh/start.sh; the program runs inside the unit | equal |
+
+## Check 8: command step
+
+43 inventory rows. Code: `checks/c8.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C8-01 | 600 s script bound | wait | parent hang guard | changed (looser): no deadlines |
+| C8-02 | old workspace removed, else control D | control | `remove_workspace`, `run` | equal; live only |
+| C8-03 | git outside, else FAIL D | assert | `run` | equal; live only |
+| C8-04 | a throwing step fails its item | assert | `Bed::workflow` records FAIL under the item letter; control runs on | equal (item letter instead of function name) |
+| C8-05 | token by `cat` as 1002 | setup | `c8-probe token` as 1002, `Api::new`; `probes` | equal; value only crosses a pipe |
+| C8-06 | 202 | assert | `Api::start_run`; `api::tests::answers` | equal |
+| C8-07 | 200 | assert | `Api::wait_for_end` | changed (looser): a GET with no answer is retried while serve lives |
+| C8-08 | 120 s poll | wait | `wait_for_end` with serve liveness | changed (looser): `wait_for_end` with serve liveness (time rule) |
+| C8-09 | 30 s per command | wait | none | changed (looser): none (time rule) |
+| C8-10 | setpriv drop | setup | `Identity::argv`; `identity::tests` | equal |
+| C8-11 | uid lines | assert A | `judge_uid`; `uid_and_values` | equal |
+| C8-12 | values unchanged | assert B | `values_input`, `judge_values`; `uid_and_values` | equal |
+| C8-13 | serve env names; pid file unreadable FAIL | setup | `serve_with_its_caps`, `c8-probe env-names`; `environment_names` | stricter: values never leave the probe |
+| C8-14 | no canary: control C, c8-env not run | control C | `canaries`, `Bed::environment`; `environment_names` | equal |
+| C8-15 | PATH and no leak | assert C | `judge_environment`; `environment_names` | equal |
+| C8-16 | workspace 1002:1000 2770 | assert D | `judge_workspace`; `workspace_git_and_owner` | equal |
+| C8-17 | git lines | assert D | `judge_git`; same | equal |
+| C8-18 | repo owner | assert A | `judge_owner`; same | equal |
+| C8-19 | outside curl of example.com, -m 10 | control E | `outside_request` (`curl -K -`, URL on stdin), `outside_code`, `judge_outside`; `outside_controls`, `an_outside_request_comes_to_its_curl_exit` | changed: URL from `control-url=` on stdin, connect timeout; message names the setting |
+| C8-20 | ports open outside as 1000 | control E | `connect` via probe, `judge_listeners`; `probes`, `outside_controls` | equal (5 s connect timeout kept) |
+| C8-21 | key=value parse | setup | `judge_network`; `network_lines` | equal; also the step must echo the configured URL |
+| C8-22 | proxied request exit != 0 | assert E | `proxy_reach`; `what_a_request_came_to`, `network_lines` | stricter: only refused/blocked passes; no answer is NOT RUN; tool error FAIL; srt proxy forced with -x |
+| C8-23 | direct request exit != 0 | assert E | `direct_reach`; same | stricter, as above |
+| C8-24 | empty HTTP_PROXY FAIL | control E | `judge_network`; `network_lines` | equal |
+| C8-25 | tcp == refused (any failure) | assert E | `tcp_reach`; same two tests | stricter: connect error text judged |
+| C8-26 | proxy 403 or 000 | assert E | `proxy_reach`; same | stricter: 000 is NOT RUN (silent) or FAIL (tool error) |
+| C8-27 | state completed | assert E | `judge_network`; `network_lines` | equal |
+| C8-28 | one E item | assert E | `judge_network` | equal |
+| C8-29 | token files readable as 1002 | control F | `judge_token_readable`; `token_files` | equal |
+| C8-30 | bytes=0 twice | assert F | `judge_token_files`; same | equal |
+| C8-31 | sleeps of uid 1000, errors skipped | setup G | `step_sleeps`, `new_since`; `the_step_sleep_is_told_by_uid_argument_and_state`, `only_new_processes_count` | stricter: own nap argument plus baseline; read errors are errors |
+| C8-32 | control: sleep seen | control G | `judge_timeout`; `timeouts` | stricter: the run's own sleep |
+| C8-33 | PT5S kept; 1 s sleep | wait G | `wait_until` no new sleep (nap 1000000.x s) | changed (looser): no fixed sleep; a leaked sleep ends in the hang guard (FAIL) |
+| C8-34 | failed, message, no uid-1000 sleep | assert G | `judge_timeout`; `timeouts` | changed: only this run's sleep counts |
+| C8-35 | exit result 7 | assert H | `judge_exit_result`; `exit_codes_and_large_output` | equal |
+| C8-36 | exit fail 7 | assert H | `judge_exit_fail`; same | equal |
+| C8-37 | 262144 a, code 0, truncated | assert I | `judge_output`; same | equal |
+| C8-38 | final removal printed only | setup | `run` | equal |
+| C8-39 to C8-41 | FAIL over control over PASS | assert, notrun | `Items::verdict`, `verdict`; `items::tests::folding` | stricter: adds "not observed" |
+| C8-42 | uncaught error: FAIL | assert | `verdict::parse_child` | equal |
+| C8-43 | workspace config, no command domains | setup | `allow_list_problem` (control host only) | equal |
+| (new) | none | new or output | `entry_allows`, `allow_list_problem`; `allow_lists` | stricter: NOT RUN if the host is on an allow list or engine.json is unreadable |
+| (new) | none | new or output | `control_host`, `Secrets` (`control-url=` on stdin, never a flag; the step's argv and serve's event log still hold it), `Control::scrub`; `the_control_url_goes_to_check_8_only_and_is_not_echoed`, `the_control_url_is_a_stdin_line_and_not_a_flag`, `a_private_host_is_not_shown` | new: validation, private host hidden |
+| (new) | none | new or output | `found_serve`: a failed lookup of serve FAILs with the error or "serve's process was not found"; `serve_that_was_not_found_is_not_serve_that_is_gone` | stricter: never read as "serve is gone" |
+
+## Setup, scripts and cleanup (G)
+
+148 inventory rows. Code: `lib.sh`, `run.sh`, `container.sh`, `Dockerfile` and `setup/` (`start.rs`,
+`stop.rs`, `egress.rs`, `isolation.rs`, `render.rs`).
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| G-01 | `set -euo pipefail`, never trace | setup | `run.sh`, `container.sh` | equal |
+| G-02 | `die` prints and exits 1 | verdict | `lib.sh` `die` | equal |
+| G-03 | mode value is checked for every subcommand | setup | `run.sh` (`case "$MODE"`) | equal |
+| G-04 | unknown subcommand: usage, exit 2 | verdict | `run.sh`, `container.sh` (last `case`) | equal |
+| G-05, G-06 | `all`: up, (probe), check, down; the probe never decides | verdict | `run_all` | equal |
+| G-10, G-11 | pod stage dir is a plain path under `/var/tmp`, not one of older runs | setup | `run.sh` `guard_stage` | equal |
+| G-12, G-18 | image names have plain characters | setup | `guard_common` | stricter: all three image names, in both modes |
+| G-13, G-14 | `pod.yaml` has exactly one image line and one hostPath line | setup | `run.sh` `render_pod` | stricter: the AppArmor profile line too |
+| G-15 | a plain value has only safe characters | setup | `one_line`, `render::plain_model`, `secrets::upstream_host` | changed: the shell checks one line, the program the characters |
+| G-16, G-17 | work dir is a plain path, not a system dir, named `workcell-e2e*` | setup | `guard_common` | stricter: pod mode has the same rule now |
+| G-19 | `WORKCELL_E2E_SYSTEMPATHS` is `unconfined` or `masked` | setup | `container.sh` `guard_paths` | equal |
+| G-20 | AppArmor name is `workcell-srt` or `workcell-srt-<suffix>` | setup | `guard_common` | stricter: both modes |
+| G-21 | limit all digits | setup | cli::egress_arguments | equal (usage, exit 2) |
+| G-21 | egress wait is all digits | setup | `check_egress_wait`; `cli::egress_arguments` | stricter: checked at preflight, not only at the end of `up` |
+| G-25 | opencode: UPSTREAM, MODEL non-empty, plain, no @ | setup | render::render, plain_model (every_refusal); cli::run_settings | equal |
+| G-26 | http(s)://, ends /v1 | setup | secrets::upstream_host (every_refusal, upstream_rules) | equal |
+| G-27 | host:port rules, default port | setup | upstream_host; egress::target (targets) | equal |
+| G-28 | key file exists, non-empty, not blank, mode 600 | setup | blank/empty: secrets::bracketed (every_refusal_of_the_key). Exists and mode 600: shell | changed (split): the program never sees the file |
+| G-29 | redaction sed script file | setup | redact::Redactor from stdin; no file | stricter |
+| G-30 | key_pattern in shell, to check 2 on stdin | setup | secrets::from_caller + bracketed (the_raw_key_becomes_the_pattern; run.rs asserts no check gets the raw key) | stricter: non-ASCII, repeated key refused |
+| G-35, G-36 | colima, the kubectl stand-in and the VM profile exist | setup | `run.sh` `preflight`: root, docker, buildx, k3s | changed: pod mode runs on a Docker host with k3s; colima and the stand-in are gone |
+| G-37 | a stopped VM is started | setup | none | dropped: there is no VM to start |
+| G-38 | node is `Ready` within 60 tries of 3 s | bound | `preflight` (`kube wait --timeout=180s`) | changed: kubectl's own wait, same length |
+| G-39 | AppArmor file exists, loads, and is loaded | setup | `aa_acquire` | stricter: a profile the bed did not load is not replaced unless asked |
+| G-40 | seccomp profile is on the node, installed if missing | setup | `install_seccomp` | stricter: the profile must equal the repo file |
+| G-41 | `measured-versions` exists | setup | `preflight` | equal |
+| G-42 | the pod image is already in the node's containerd | setup | `build`, `import_image` | changed: `up` builds the image and imports it, and will not overwrite another's |
+| G-43 | agentgateway binary matches its `.sha256` file | setup | `Dockerfile` (pinned sha256) | changed: the pin is in the Dockerfile, for both modes |
+| G-44 to G-46 | root, docker, buildx, AppArmor, repo files | setup | `preflight` (both scripts) | equal |
+| G-47 | an existing container of another is left alone | setup | `container.sh` `preflight` | equal |
+| G-48 | work dir is taken over only with a marker or when empty | setup | `ensure_work` | equal |
+| G-49 | a renamed profile has no rule left for the old name and loads | setup | `aa_acquire` | equal |
+| G-50 | the bed remembers that it loaded the profile | setup | `aa_acquire`, `aa_identity` | stricter: it records which load it was, and which modes use it |
+| G-55 | the host cargo build may be skipped | setup | none | dropped: there is no host build; the image is built every `up` |
+| G-56 | host `cargo build` of `workcell` | setup | `Dockerfile` (`cargo build --locked`) | stricter: `--locked`, in the image build |
+| G-57 | the cargo target is seeded | setup | none (BuildKit cache mounts) | dropped: no host target dir |
+| G-58 | template markers each on one line | setup | `setup::render::render` (`every_refusal`, `both_markers_are_replaced`) | equal |
+| G-59 | `workcell generate` succeeds | setup | `generate` | changed: runs in a throwaway container of the image, in both modes |
+| G-60 | `docker build` succeeds | setup | `build` | equal |
+| G-61 | build-cache records are listed for `purge` | setup | none | dropped: the bed has its own buildx builder, removed whole |
+| G-62 | generate output comes back | setup | `generate` | equal |
+| G-63 | token file is non-empty, not blank, mode 600 | setup | `check_secret_file`, `make_secret` | stricter: the owner is checked in pod mode too |
+| G-64 | opencode mode needs the key file | setup | `make_secret`, `mode_setup` | equal |
+| G-65 | no token file: placeholder, checks 1 and 4 NOT RUN | setup | `make_secret`, `make_token`; `summary::skip` | equal |
+| G-66 | the token state is recorded on the Secret and in a file | setup | `make_secret` | stricter: a Secret that cannot be labelled is removed |
+| G-67 | container token copy: owner 1001, 0400 | setup | `make_token` | equal |
+| G-68 | a failed `up` removes the token copy | setup | `up_failed_cleanup` | equal |
+| G-69, G-72 | an existing stage dir without the marker is refused | setup | `stage_files`, `stage_is_ours` | stricter: not a symlink, and owned by the caller |
+| G-70, G-73 | stage files; `gen/agentgateway` 1001, 0700 and 0600 | setup | `stage_files` | equal; pod mode now stages on the same host |
+| G-71 | listing of the stage dir (information) | info | `stage_files` | equal |
+| G-74 | old pod deleted, manifest applied | setup | `delete_owned`, `pod_up` | stricter: only this script's pod is deleted |
+| G-75 | pod phase `Running` within 60 tries of 3 s | bound | `pod_up` (`kube wait --for=condition=Ready --timeout=300s`) | changed: waits for Ready, with a longer limit |
+| G-76 | the container runs one second after `docker run` | setup | `run_container`, `ctr_running` | changed: no sleep; a container that dies later fails `start` |
+| G-77 | the strict flag set | setup | `container.sh` `strict_flags`; `pod.yaml` | equal |
+| G-80 to G-82 | version is one readable line and listed | setup | `gate::check_bwrap` (`accepts_a_measured_version`, `refuses_everything_else`, `the_repository_list_passes_the_gate`) | equal |
+| G-83 | pod `up` reads the version from the running pod | setup | `lib.sh` `bwrap_gate` | changed: read from the image before import; `run` reads it again in the pod |
+| G-84 | container `up` reads the version from the image | setup | `bwrap_gate` | equal |
+| G-85 | `check` reads the version again from the unit | setup | `cli::run`, `cli::gate` | changed: inside `run` |
+| G-90 | start.sh output redacted, exit kept | setup | start::run (supervise + redact) | equal |
+| G-91 | one curl of healthz/ready | assert | start::wait_ready/readiness (ready_only_when_both_answer) | changed: waited for, 200 required |
+| G-92 | one GET /v1/runs | assert | same; Api::list_status | changed: waited for, 200 required; body no longer printed |
+| G-ST-01 | set -u, +x, umask 022, unchecked commands | setup | sys::set_umask; every step checked | stricter |
+| G-ST-02 | WCE2E_MODE claude or opencode | setup | cli --mode (setup_command_arguments) | changed: required, no default; serve no longer inherits WCE2E_MODE (the engine passes named variables only) |
+| G-ST-03 | fail + log tail as 1002 | info | start::inner, log_tail | equal |
+| G-ST-04 | uid 0, setpriv | setup | start::refusal (every_refusal) | equal |
+| G-ST-05 | all or restart | setup | --restart (setup_command_arguments) | equal |
+| G-ST-06 | pid file with live /proc | setup | already_started, pid_of (a_pid_file_holds_digits_only) | stricter: unreadable pid file refused |
+| G-ST-07 | four staged files | setup | STAGED, refusal | equal; unreadable refused by name |
+| G-ST-08 | gateway reads config and token | assert | gather via drop_to(1001) (the_drop_is_that_of_the_start_script) | equal |
+| G-ST-09 | opencode executable | setup | refusal | stricter: must be a file |
+| G-ST-10 | dirs, modes, owners, binaries | setup | prepare, mkdir_as + start-mkdir | equal; chmod of the binaries now checked; `sh -c` replaced by a hidden subcommand |
+| G-ST-11 | token and header as 1002, 0600 | setup | start::token, token_files (token_and_header) | equal |
+| G-ST-12 | claude path / opencode variables | setup | gather, launch, refusal | changed: missing claude refused before the directories are made, not after |
+| G-ST-13 | 70 tries, or serve exited | bound | readiness, wait_until, hang guard around start | changed (looser): no deadline; a non-200 answer fails at once; hang guard also prints the log tail |
+| G-ST-14 | gateway child found | assert | readiness | equal |
+| G-GW-01 | serve_pid | setup | Procs::serve (existing) | equal |
+| G-GW-02 | gw_pid | assert | Procs::gateway (existing) | equal |
+| G-SP-01 | arg all/serve, usage 2 | setup | `stop` takes no argument (setup_command_arguments) | changed: `stop` has one form |
+| G-SP-02 | no pid file: 0 | verdict | stop::plan (what_to_do) | stricter: unreadable file is exit 1 |
+| G-SP-03 | junk: remove, 0 | verdict | plan::Junk | equal; content no longer echoed |
+| G-SP-04 | owner 1002 else 1 | setup | plan::Foreign | equal (effective uid) |
+| G-SP-05 | no gateway child: rc 1, still stop | assert | stop_serve | equal; a failed lookup says so and counts the same |
+| G-SP-06 | kill as 1002, unchecked | setup | stop_serve | stricter: failed kill of a live process is exit 1 at once |
+| G-SP-07 | 20 s for serve to go | bound | stop::gone, hang guard around stop | changed (looser): no deadline; a zombie counts as gone |
+| G-SP-08, G-SP-09 | 10 s for the gateway | bound, assert | stop::gone | changed (looser): a gateway that stays is not reported after 10 s, the hang guard ends the stop (exit 1). In check 7 it ends the whole check (FAIL), and serve is not restarted |
+| G-SP-10 | not running: remove, 0 | verdict | plan::NotRunning | equal |
+| G-EG-01 | target and label | setup | egress::target (targets) | equal |
+| G-EG-02 | limit 0 skips | setup | egress::wait | equal |
+| G-EG-03 | curl -m 5, sleep 3 | bound | egress::curl, wait (`ready_on_any_status_and_a_warning_at_the_limit`) | equal; PX_TIMEOUT 15 gone (no exec); URL on curl's stdin; curl not runnable is exit 1 (was "not connected") |
+| G-EG-04 | warning at limit, rc 0 | verdict | egress::wait | equal |
+| G-CK-01 | `check` needs the settings and the pod | setup | `cmd_check` | stricter: the pod must be the script's |
+| G-CK-02 | container mode `check`: labelled, running | setup | `cmd_check` | equal |
+| G-CK-03 | results file; every line redacted | setup | `lib.sh` `run_checks`; `run::Output` | stricter: a failed secrets or file stream, or output without the last `saved:` line, is never exit 0 |
+| G-CK-04 | scripts and workflows re-staged | setup | `restage` | changed: as C0-06 |
+| G-CK-05 | token state read; missing is `unknown` | setup | `cmd_check`, `token_state`; `summary::shown_token_state` | equal |
+| G-CK-06, G-CK-08 | placeholder token: checks 1 and 4 NOT RUN | notrun | `summary::skip` (`not_run_rules`) | equal |
+| G-CK-07 | old `hello.txt` removed before check 4 | setup | `run::Children::remove_old_hello`; `c4` `before_run` | stricter: as C4-02 |
+| G-CK-09 | checks 2 and 3 get the run id, also empty | setup | `run::check_args` | equal |
+| G-CK-10 | check 5 NOT RUN unless opencode and check 4 passed | notrun | `summary::skip` (`not_run_rules`) | equal |
+| G-CK-11 | run order, summary order | setup | `summary::RUN_ORDER`, `summary::lines` (`summary_lists_one_to_eight`) | equal |
+| G-CK-20 to G-CK-23 | one status from the `RESULT` line | verdict | `verdict::parse_child` (`everything_else_fails`, `agreeing_results_are_taken`) | stricter: as C0-08 to C0-11 |
+| G-CK-30 to G-CK-33 | summary lines, counts, exit code | verdict, info | `summary::lines`, `summary::Tally` (`exit_codes_in_both_modes`) | equal |
+| G-RD-01, G-RD-02 | redact shapes, key, host | setup | redact::Redactor (existing) | equal |
+| G-RD-03 | which outputs are redacted | setup | start, stop, egress, run all redact; stop has no secrets on stdin, so shapes only | stricter |
+| G-RD-04 | token only streamed | setup | shell | equal |
+| G-DN-01 | `down` stops the processes if the pod exists | setup | `cmd_down`, `stop_procs` | stricter: only in this script's pod |
+| G-DN-02 | pod and Secret deleted | setup | `delete_owned` | stricter: only this script's; a failure warns, the rest runs, exit 1. A pod that may remain keeps the stage dir and profile |
+| G-DN-03 | stage removed with marker; token state removed; VM stopped on request | setup | `cmd_down`, `remove_stage`, `aa_release` | changed: no VM to stop; the AppArmor profile is now released in pod mode too |
+| G-DN-04 | only a labelled container is removed | setup | `container.sh` `cmd_down` | equal |
+| G-DN-05 | token copy removed, else loud warning and exit 1 | assert | `remove_token_copy` | equal |
+| G-DN-06 | stage removed only with marker | setup | `remove_stage` | stricter: not a symlink, and owned by the caller |
+| G-DN-07 | unload the profile only if the bed loaded it | setup | `aa_release` | stricter: only the same load, and only when no mode uses it |
+| G-PG-01 | a failed `down` does not stop `purge` | verdict | `cmd_purge` | equal; pod mode has `purge` too |
+| G-PG-02 | only a labelled image is removed | setup | `purge_docker` | equal |
+| G-PG-03 to G-PG-05 | base images and cache records pulled by the bed are removed and verified | setup, bound, assert | `purge_docker` (`docker buildx rm`) | changed: base images and cache live in the bed's own builder, which is removed whole. A failure keeps the work dir |
+| G-PG-06 | a profile marked under another name keeps the work dir | assert | `aa_no_other_names` | equal |
+| G-PG-07 | work dir removed only with marker | setup | `remove_work` | equal |
+| G-PR-01 | `probe` needs the profile and the image | setup | `container.sh` `cmd_probe` | equal |
+| G-PR-02 | a probe container that fails to run answers `no` | verdict | `cmd_probe`; `setup::isolation::judge` | changed: the script prints that the probe failed; a question that cannot be asked is `unknown`, not `no` |
+| G-PR-03 | the answers a, b and s | verdict | `setup::isolation::judge` (`all_yes`, `each_question_can_be_no_or_unknown`) | stricter: `unknown` when not askable |
+| G-PR-04 | kernel audit lines since the run | info | `container.sh` `audit_since` | equal (stays in the shell) |
+| G-PR-05 | one `systempaths` answer and the user-namespace answer | verdict | `setup::isolation::judge` | changed: one variant per run, so no combined answer line |
+| G-IM-01, G-IM-02, G-IM-04 | image build fails on old bubblewrap, wrong opencode, missing tools | setup | `Dockerfile` | equal (one Dockerfile now) |
+| G-IM-03 | agentgateway pinned; `cargo build --locked` | setup | `Dockerfile` | stricter: now for both modes |
+| (serve launch) | setsid nohup setpriv ... sh -c log | new or output | serve_argv, start-serve-log (serve_runs_with_the_arguments_of_the_start_script) | equal argv up to `--`; `sh -c` replaced |
+| PROBE_SCRIPT | id, uid_map, aa label, own ns, a, b, srt | new or output | isolation::gather, probe-proc | equal questions; srt `timeout 90` replaced by hang guard |
+| cmd_probe judging | yes/no per variant | new or output | isolation::judge (all_yes, each_question_can_be_no_or_unknown) | stricter: "unknown" + exit 1 when not askable; a needs a `user:[..]` answer, b a `pid1=` line |
+| cmd_probe ANSWER lines | both variants in one line | new or output | judge | changed: one variant per run |
+| cmd_probe audit lines | journalctl/dmesg on the host | new or output | none | dropped: not visible inside the container; shell may print them |
+| check 7 G stop.sh/start.sh | output cut to 300 chars | new or output | c7::stop::bed_command (serve_must_start_again) | changed: each line printed whole as it comes |

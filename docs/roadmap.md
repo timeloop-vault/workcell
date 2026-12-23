@@ -80,9 +80,9 @@ the design is in [`architecture.md`](architecture.md).
   notes in ADR-0009, ADR-0018 and ADR-0020.
 - opencode 2.x in the live-e2e images. Both images now ship opencode v2.6.6 at
   `/usr/local/bin/opencode`, from the sha256-pinned GitHub release tarball. Pod mode builds its
-  own image, `workcell-e2e-pod:dev`, from `scripts/live-e2e/Dockerfile.pod`. The spike's
-  Dockerfile still holds 1.19.6 as the spike's record. The staging path for a hand-fetched
-  binary is gone.
+  own image, `workcell-e2e-pod:dev`. The spike's Dockerfile still holds 1.19.6 as the spike's
+  record. The staging path for a hand-fetched binary is gone. Both modes are now built from one
+  `scripts/live-e2e/Dockerfile`.
 - The sandbox starts with bubblewrap 0.12.0, a Debian security update (CVE-2026-87766), 2026-12-23
   ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Accepted). One
   AppArmor mount rule was added, the two older bind rules were tightened, the bed's sessions root
@@ -91,6 +91,12 @@ the design is in [`architecture.md`](architecture.md).
   2, 3, 4, 6, 7 and 8; pod mode on a local k3s VM passed checks 1, 2, 3, 4, 6 and 7 in claude mode
   and checks 1 to 7 in opencode mode. Check 8 was not run in pod mode: one of its outside controls
   could not reach its host from that network.
+- The live bed's check logic moved from shell and JavaScript to Rust
+  (`crates/workcell-live-checks`). The scripts are thin glue, pod mode runs on a Docker host with
+  k3s, and the control host of check 8 is configurable. The weak spots listed for the old checks
+  are closed. [CHECKS.md](../scripts/live-e2e/CHECKS.md) maps every old assertion and lists where
+  the port is looser. Covered by unit tests; the live runs of the port are not recorded yet. The
+  weak spots that remain are in the [live-e2e README](../scripts/live-e2e/README.md).
 
 ## Now: proxy slice (in progress)
 
@@ -175,16 +181,12 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
     ([04-mitigations](../spikes/secret-proxies/notes/04-mitigations.md), around line 210) says it
     stores the key inside its config file, not in a separate `config.session.key` file. Then correct
     check 6 part d and the wording of ADR-0020.
-  - Move the check logic of the live bed from shell to Rust. AGENTS.md wants shell as thin glue,
-    and the bed scripts carry real judging logic.
   - Measure the remaining `options in` mount rules of the profile for the same over-match that the
     bind rules had. First the three propagation rules without `fstype` (onto `/` and `/oldroot/`),
     which may allow new mounts; tighten them if so. Then the rules with an `fstype`.
-  - Close the remaining weak spots of the bed checks, listed in the
-    [live-e2e README](../scripts/live-e2e/README.md).
   - Run shellcheck on the bed scripts, in CI or locally. It was not run on the ADR-0035 change.
-  - Run check 8 in pod mode from a network where its control host (`example.com`) resolves, or
-    make that control host configurable.
+  - Run check 8 in pod mode with bubblewrap 0.12.0. Where `example.com` does not answer, set
+    `WORKCELL_E2E_CONTROL_URL`.
 - Open items from the engine slices:
   - Cancel API and `session/cancel`
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
