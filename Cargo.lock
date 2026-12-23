@@ -1946,6 +1946,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "workcell-live-checks"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "thiserror",
+ "workcell-engine",
+]
+
+[[package]]
 name = "workcell-stress"
 version = "0.0.0"
 dependencies = [

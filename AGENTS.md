@@ -36,6 +36,8 @@ crates/workcell-workflow/ lib: workflow model, strict YAML parser, expressions, 
                           step paths, source positions, task addresses, text edits; no async,
                           storage or process dependencies, builds for wasm32
 crates/workcell-config/   lib: generic config loader, validation and generator
+crates/workcell-live-checks/ lib+bin: shared core of the live end-to-end checks; bodies not yet
+                          ported from scripts/live-e2e
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
 crates/workcell-editor/   bin+lib: visual editor canvas prototype on GPUI; excluded from the
                           workspace, own Cargo.lock; checked with `just editor-check`

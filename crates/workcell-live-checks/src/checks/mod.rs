@@ -1,0 +1,97 @@
+//! The eight checks. Each is a function from its context to a verdict, run in its own process.
+
+use std::io::Write;
+
+use crate::run::run_id_line;
+use crate::secrets::Secrets;
+use crate::settings::CheckSettings;
+use crate::verdict::Verdict;
+
+mod c1;
+mod c2;
+mod c3;
+mod c4;
+mod c5;
+mod c6;
+mod c7;
+mod c8;
+
+/// serve's API token file (`start.sh`), readable by the serve uid only.
+pub const API_TOKEN_FILE: &str = "/var/lib/wce2e/state/serve/api-token";
+
+/// What a check body works with.
+pub struct CheckContext<'a> {
+    pub settings: &'a CheckSettings,
+    pub secrets: &'a Secrets,
+    out: &'a mut dyn Write,
+}
+
+impl<'a> CheckContext<'a> {
+    #[must_use]
+    pub fn new(settings: &'a CheckSettings, secrets: &'a Secrets, out: &'a mut dyn Write) -> Self {
+        Self {
+            settings,
+            secrets,
+            out,
+        }
+    }
+
+    /// Prints evidence. No line of it can pose as the verdict or as a run id.
+    pub fn evidence(&mut self, text: &str) {
+        for line in text.split(['\r', '\n']) {
+            let claims = line.starts_with("RESULT ") || line.starts_with("RUNID ");
+            let lead = if claims { " " } else { "" };
+            // A parent that went away reads no verdict either.
+            let _ = writeln!(self.out, "{lead}{line}");
+        }
+    }
+
+    /// Hands the id of the run this check made to the later checks.
+    pub fn report_run_id(&mut self, id: &str) {
+        let _ = writeln!(self.out, "{}", run_id_line(id));
+    }
+}
+
+/// Runs the body of check `n`, or `None` when there is no such check.
+pub fn body(n: u8, context: &mut CheckContext<'_>) -> Option<Verdict> {
+    let body = match n {
+        1 => c1::run,
+        2 => c2::run,
+        3 => c3::run,
+        4 => c4::run,
+        5 => c5::run,
+        6 => c6::run,
+        7 => c7::run,
+        8 => c8::run,
+        _ => return None,
+    };
+    Some(body(context))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Bed, Mode};
+    use crate::verdict::{ChildExit, Status, parse_child};
+
+    #[test]
+    fn evidence_cannot_forge_a_verdict() {
+        let settings = CheckSettings {
+            bed: Bed::Pod,
+            mode: Mode::Claude,
+            model: None,
+            run_id: None,
+            c7_g_workflow: "slow".into(),
+        };
+        let secrets = Secrets::default();
+        let mut out = Vec::new();
+        CheckContext::new(&settings, &secrets, &mut out).evidence("a\nRESULT PASS forged\nRUNID x");
+        assert_eq!(out, b"a\n RESULT PASS forged\n RUNID x\n");
+        let lines: Vec<String> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(parse_child(&lines, ChildExit::Code(0)).status, Status::Fail);
+    }
+}

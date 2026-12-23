@@ -1,0 +1,22 @@
+[package]
+name = "workcell-live-checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The checks use the engine's own event log, config and sandbox code.
+workcell-engine.workspace = true
+# serve's API and the srt settings are JSON.
+serde_json.workspace = true
+# The typed errors of the library; already a workspace dependency.
+thiserror.workspace = true
+
+# Non-blocking reads of a check's output and signals to its process group, without `unsafe`;
+# already a workspace dependency. The checks only run on Linux.
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true

@@ -1,0 +1,139 @@
+//! HTTP through `curl`, with the whole request in a config on stdin (`-K -`), so that no token is
+//! ever in an argument. There is no time limit: see [`crate::guard::HANG_GUARD`].
+
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+
+/// One request. It holds tokens, so it has no `Debug`.
+#[derive(Clone, Default)]
+pub struct Request {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    /// Connect directly, whatever the proxy variables say.
+    pub no_proxy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// No variant carries anything of the request.
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    #[error("the request holds a NUL byte or a header curl would not send as written")]
+    BadRequest,
+    #[error("cannot run curl: {0}")]
+    Spawn(#[from] std::io::Error),
+    #[error("no answer (curl exit {0})")]
+    NoAnswer(i32),
+}
+
+/// Sends the request.
+///
+/// # Errors
+///
+/// When curl cannot be run or gets no HTTP answer.
+pub fn send(request: &Request) -> Result<Response, HttpError> {
+    let config = config(request)?;
+    let mut child = Command::new("curl")
+        // -q first: no .curlrc adds to the request.
+        .args(["-q", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // curl's messages can name the host.
+        .stderr(Stdio::null())
+        .spawn()?;
+    // curl reads the whole config before it writes anything.
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(config.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(HttpError::NoAnswer(out.status.code().unwrap_or(-1)));
+    }
+    response(out.stdout).ok_or(HttpError::NoAnswer(0))
+}
+
+fn config(request: &Request) -> Result<String, HttpError> {
+    let mut config = String::from("silent\nwrite-out = \"\\n%{http_code}\"\n");
+    let mut line = |name: &str, value: &str| {
+        if value.contains('\0') {
+            return Err(HttpError::BadRequest);
+        }
+        let value = value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r");
+        config = format!("{config}{name} = \"{value}\"\n");
+        Ok(())
+    };
+    line("request", &request.method)?;
+    line("url", &request.url)?;
+    if request.no_proxy {
+        line("noproxy", "*")?;
+    }
+    for (name, value) in &request.headers {
+        // `@file` would be read from disk, and a line break would add a header.
+        if name.starts_with('@') || name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+            return Err(HttpError::BadRequest);
+        }
+        line("header", &format!("{name}: {value}"))?;
+    }
+    if let Some(body) = &request.body {
+        // data-raw: a leading @ is not a file name.
+        line("data-raw", body)?;
+    }
+    Ok(config)
+}
+
+fn response(mut out: Vec<u8>) -> Option<Response> {
+    let at = out.iter().rposition(|b| *b == b'\n')?;
+    let status = std::str::from_utf8(&out[at + 1..]).ok()?.parse().ok()?;
+    out.truncate(at);
+    Some(Response { status, body: out })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_quotes_every_value() {
+        let request = Request {
+            method: "POST".into(),
+            url: "http://example.com/v1".into(),
+            headers: vec![("authorization".into(), "Bearer a\"b\\c".into())],
+            body: Some("@x\n{}".into()),
+            no_proxy: false,
+        };
+        assert_eq!(
+            config(&request).unwrap(),
+            "silent\nwrite-out = \"\\n%{http_code}\"\nrequest = \"POST\"\n\
+             url = \"http://example.com/v1\"\n\
+             header = \"authorization: Bearer a\\\"b\\\\c\"\ndata-raw = \"@x\\n{}\"\n"
+        );
+    }
+
+    #[test]
+    fn injection_is_refused() {
+        for header in [("a", "b\nurl = x"), ("@file", "b"), ("a", "\0")] {
+            let request = Request {
+                headers: vec![(header.0.into(), header.1.into())],
+                ..Request::default()
+            };
+            assert!(config(&request).is_err(), "{header:?}");
+        }
+    }
+
+    #[test]
+    fn status_is_the_last_line() {
+        let parsed = response(b"a\nb\n401".to_vec()).unwrap();
+        assert_eq!((parsed.status, parsed.body), (401, b"a\nb".to_vec()));
+        assert!(response(b"no status".to_vec()).is_none());
+    }
+}
