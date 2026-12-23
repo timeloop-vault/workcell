@@ -325,6 +325,11 @@ What is verified, and how:
   mismatch between bubblewrap and the profile. It is tracked as separate work and is not a property
   of the command step.
 
+Update 2026-12-23 (bubblewrap 0.12.0): with the profile change of
+[ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Proposed), check 8 passed
+in container mode with bubblewrap 0.12.0. In pod mode it was not run, because the control outside
+the sandbox for item E could not reach `example.com` from that network.
+
 One more consequence, with bubblewrap 0.12.0:
 
 - Every parent directory of a path that srt binds must be readable by the sandboxed uid, not only

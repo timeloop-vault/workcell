@@ -3,9 +3,12 @@
 This bed runs Workcell for real, once, on one machine. It starts one strict unit, runs
 `workcell serve` (which starts agentgateway itself) in it, and makes eight live checks with a real Claude
 subscription token, real Claude Code under srt and the real Anthropic API. Check 8, the command
-step, needs no model and no token. On 2026-12-23, on the final code, all its nine assertions passed
-in the pod bed (srt 0.0.83) on an image with bubblewrap 0.8.0; on a freshly built image
-(bubblewrap 0.12.0) srt did not start. See [ADR-0034](../../docs/adr/0034-command-step.md).
+step, needs no model and no token. On 2026-12-23 all its nine assertions passed in the pod bed (srt
+0.0.83) on an image with bubblewrap 0.8.0, see [ADR-0034](../../docs/adr/0034-command-step.md).
+Later the same day, with the profile change of
+[ADR-0035](../../docs/adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), srt starts
+with bubblewrap 0.12.0 and check 8 passed in container mode. In pod mode it was then NOT RUN,
+because one of its outside controls could not reach its host.
 
 The bed has two modes (pod and container). They share the config, the workflow and the
 in-container check scripts.
@@ -40,8 +43,8 @@ drops from there. Read the status of each mode before you rely on it:
   holding SETUID and SETGID until the scripts drop. That is an accepted risk, recorded in ADR-0022.
   The run observed that start working.
 - On 2026-12-23 both modes were run with bubblewrap 0.12.0, the changed AppArmor profile and the
-  changed sessions root (pod mode in claude and opencode mode). See "Result of the runs with
-  bubblewrap 0.12.0 on 2026-12-23".
+  changed sessions root (pod mode in claude and opencode mode). Check 8 has passed with 0.12.0 in
+  container mode only. See "Result of the runs with bubblewrap 0.12.0 on 2026-12-23".
 
 It exists to answer what the stub-level tests could not: does the secret stay out of the sandbox,
 and does the whole path work with a real upstream. It is a test bed, not a product component.
@@ -651,8 +654,10 @@ parts as the uid it tests (ADR-0022):
    that is already up without them needs a new `up`. The driver is JavaScript like the check 4 and
    7 drivers: it reads API answers, and the image has Node and no `jq`. It removes the workspace
    before and after. One line per assertion; any FAIL gives FAIL, else a failed control gives NOT
-   RUN, else PASS. With a freshly built image it currently fails at sandbox start, because of the
-   bubblewrap and AppArmor mismatch, like checks 2, 3 and 7, until that is fixed.
+   RUN, else PASS. With bubblewrap 0.12.0 it needs the AppArmor rule of
+   [ADR-0035](../../docs/adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md); without
+   that rule it fails at sandbox start. Item E's outside control needs `https://example.com` (see
+   the known weak spots under "Limits").
    - A: `id -u` and `id -g` in the step are 1000, and the directory `git init` made is owned by
      1000:1000 seen from outside.
    - B: two run input values (spaces, both quotes, `$(id)`, backticks, `;`, a leading `-`) arrive
@@ -763,6 +768,9 @@ Known weak spots of the checks:
 - Check 2: inside srt, three file searches report 0 files searched and still count as "not found".
 - No check tries to read the REST API token file inside srt. The mount table shows it masked.
 - Check 7 item G was never broken on purpose, so its failure path was not exercised.
+- Check 8 item E: its outside control depends on `https://example.com` being reachable from the
+  test network. Where it is not, check 8 cannot pass. A configurable control host, or a second
+  fallback host, would fix this.
 - Check 6 part d: a `find` error other than "Permission denied" (for example a missing search root)
   is accepted as long as the planted control file is found.
 - Container mode: `purge` after a failed `down` still removes the work dir with the staged profile
@@ -1417,12 +1425,14 @@ section.
 
 ## Result of the runs with bubblewrap 0.12.0 on 2026-12-23
 
-Both modes ran the final tree, with the exact-form `options=(rw, rbind)` bind rules in the AppArmor
-profile. Image: bubblewrap 0.12.0 (package `0.12.0-1~deb12u1`), srt 0.0.83. One run per
-configuration. The profile rules and the sessions root mode are decided in
-[ADR-0035](../../docs/adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md).
-Check 8 (command steps) was added on `main` afterwards and was not part of these runs; a rerun on
-the rebased tree is pending.
+Both modes ran with the exact-form `options=(rw, rbind)` bind rules in the AppArmor profile. Image:
+bubblewrap 0.12.0 (package `0.12.0-1~deb12u1`), srt 0.0.83. One run per configuration. The profile
+rules and the sessions root mode are decided in
+[ADR-0035](../../docs/adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md). There were
+two rounds: one before the rebase onto the command step change, without check 8, and one on the
+rebased tree, with it.
+
+### Before the rebase onto the command step change
 
 - Container mode: a Debian 13 Docker host (kernel 6.12, Docker 29.10.2, AppArmor on), real Claude
   Code with a real subscription token. The profile was loaded under a test name
@@ -1461,10 +1471,39 @@ Controls, each a separate container-mode run with a deliberate break in a copy:
 | An unlisted version in `measured-versions`, before `up` | `up` refused after the image build |
 | An unlisted version in `measured-versions`, while the bed is up | `check` refuses with exit 1 and runs no check (also measured in pod mode) |
 
-Not run:
+### On the rebased tree
 
+The same two beds, with check 8 (command steps) in the run.
+
+- Container mode: a Debian 13 Docker host (kernel 6.12, Docker 29.10.2), real Claude Code.
+- Pod mode: a local k3s VM (k3s v1.35.0, containerd v2.3.1, kernel 6.8). The image was rebuilt with
+  a real apt install; the build log shows bubblewrap `0.12.0-1~deb12u1`.
+
+| Run | Result |
+| --- | --- |
+| Container mode | Checks 1, 2, 3, 4, 6, 7 (items A to H) and 8 (items A to I) PASS. Check 5 NOT RUN (no opencode mode). Exit code 0 |
+| Pod mode, claude | Checks 1, 2, 3, 4, 6 and 7 PASS. Check 5 NOT RUN (opencode mode only). Check 8 NOT RUN. Exit code 3 (no failure) |
+| Pod mode, opencode | Checks 1 to 7 PASS. Check 8 NOT RUN. Exit code 3 (no failure) |
+
+- This was the first run of check 8 with bubblewrap 0.12.0 and the changed profile. The command
+  step's sandbox needed no
+  mount beyond what the profile allows. The kernel log in container mode had no mount denial and no
+  seccomp line, only the capability refusals the profile makes on purpose (`dac_override`,
+  `sys_ptrace`).
+- Control, container mode: with the new `/oldroot/proc/ -> /proc/` rule removed, check 8 FAILS (11
+  assertions failed; first error `bwrap: mounting proc: Permission denied`). Checks 2, 3, 4 and 7
+  FAIL too.
+- Why check 8 was NOT RUN in pod mode: item E has a control outside the sandbox that must reach
+  `https://example.com`. That host could not be reached from the test network, while another
+  public host resolved and answered. Every assertion of check 8 passed in both pod
+  modes, including item E's in-sandbox part and its loopback-port part, with no `bwrap:` error and
+  no mount denial. By the check's own rule a failed control means the matching item proves nothing,
+  so the check is NOT RUN. Check 8 has passed with 0.12.0 in container mode only.
+
+### Not run
+
+- Check 8 in pod mode (the control host was unreachable from that network).
 - arm64 and SELinux hosts.
 - A reproduction of CVE-2026-87766.
-- A fresh (uncached) pod image build in the final run.
 - A deliberate break of check 7 item G.
 - `shellcheck` on the changed scripts.

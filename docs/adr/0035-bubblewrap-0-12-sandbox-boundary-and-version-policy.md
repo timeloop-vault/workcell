@@ -301,9 +301,12 @@ list is for.
 
 ## Measured
 
-Final runs, 2026-12-23, on the final tree with the exact-form rules. Both used the same image
-versions: bubblewrap 0.12.0 (package `0.12.0-1~deb12u1`) and srt 0.0.83. One run per
-configuration.
+Runs of 2026-12-23 with the exact-form rules. All used bubblewrap 0.12.0 (package
+`0.12.0-1~deb12u1`) and srt 0.0.83. One run per configuration. There were two rounds: one before
+the rebase onto the command step change ([ADR-0034](0034-command-step.md)), and one on the rebased
+tree, which adds check 8 (command steps).
+
+### Before the rebase
 
 - Container mode: a Debian 13 Docker host (kernel 6.12, Docker 29.10.2, AppArmor on), real Claude
   Code with a subscription token. The profile was loaded under a test name through the new
@@ -349,9 +352,32 @@ The controls were separate container-mode runs, each with a deliberate break in 
 A denied path that does not exist yet (the canary, during checks 4 and 7) did not stop srt or
 bubblewrap.
 
+### On the rebased tree
+
+The same two beds. The pod image was rebuilt with a real apt install, and the build log shows
+bubblewrap `0.12.0-1~deb12u1`.
+
+| Check | Container, claude | Pod, claude | Pod, opencode |
+| --- | --- | --- | --- |
+| 1 to 4, 6 | PASS | PASS | PASS |
+| 5 | NOT RUN: no opencode mode in this bed mode | NOT RUN: opencode mode only | PASS |
+| 7 | PASS, items A to H | PASS | PASS |
+| 8 | PASS, items A to I | NOT RUN | NOT RUN |
+| Exit code | 0 | 3, no failure | 3, no failure |
+
+- The command step's sandbox needed no mount beyond what the profile allows. The container kernel
+  log has no mount denial and no seccomp line.
+- Control, container mode: with the new rule removed, check 8 fails (11 assertions; first error
+  `bwrap: mounting proc: Permission denied`), as do checks 2, 3, 4 and 7.
+- Check 8 was not run in pod mode because item E's control outside the sandbox must reach
+  `https://example.com`. That host could not be reached from the test network, while another
+  public host answered. All assertions of check 8 passed in both pod modes, with no
+  `bwrap:` error and no mount denial. By the check's rule a failed control means the item proves
+  nothing. So check 8 has passed with bubblewrap 0.12.0 in container mode only.
+
 ### Inside srt
 
-Direct probes:
+Direct probes, from the runs before the rebase:
 
 - `/proc` shows only the sandbox's own processes. Pid 1 is srt's helper.
 - `/proc/1/environ` and `/proc/1/root` are denied.
@@ -375,19 +401,19 @@ read-write. The two token files are masked.
 
 ### Kernel log
 
-In the final runs the logs have only capability refusals that the profile makes on purpose. In
-container mode these are `dac_override` and `sys_ptrace`, which bwrap requests and works without.
-There is no mount, pivot or seccomp line. The AppArmor log of the k3s VM has no mount denial
-either. With 0711 a `dac_read_search` refusal also appears. Allowing it would not help (see
-Context).
+In the runs before the rebase the logs have only capability refusals that the profile makes on
+purpose. In container mode these are `dac_override` and `sys_ptrace`, which bwrap requests and
+works without. There is no mount, pivot or seccomp line. The AppArmor log of the k3s VM has no
+mount denial either. With 0711 a `dac_read_search` refusal also appears. Allowing it would not
+help (see Context).
 
 ### Not run
 
+- Check 8 in pod mode (its control host was unreachable from that network).
 - arm64.
 - SELinux hosts.
 - A reproduction of the CVE.
 - shellcheck on the changed scripts.
-- A fresh (uncached) pod image build in the final run.
 - A deliberate break of check 7 item G.
 
 One thing was not shown by a read attempt: that srt denies the REST API token file inside the

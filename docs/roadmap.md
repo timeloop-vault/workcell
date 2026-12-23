@@ -85,8 +85,9 @@ the design is in [`architecture.md`](architecture.md).
   AppArmor mount rule was added, the two older bind rules were tightened, the bed's sessions root
   changed mode and is hidden by srt, and both beds refuse a bubblewrap version that was not
   measured. One run per configuration: container mode on a Debian 13 Docker host passed checks 1,
-  2, 3, 4, 6 and 7; pod mode on a local k3s VM passed the same checks in claude mode and all seven
-  in opencode mode.
+  2, 3, 4, 6, 7 and 8; pod mode on a local k3s VM passed checks 1, 2, 3, 4, 6 and 7 in claude mode
+  and checks 1 to 7 in opencode mode. Check 8 was not run in pod mode: one of its outside controls
+  could not reach its host from that network.
 
 ## Now: proxy slice (in progress)
 
@@ -179,6 +180,8 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - Close the remaining weak spots of the bed checks, listed in the
     [live-e2e README](../scripts/live-e2e/README.md).
   - Run shellcheck on the bed scripts, in CI or locally. It was not run on the ADR-0035 change.
+  - Run check 8 in pod mode from a network where its control host (`example.com`) resolves, or
+    make that control host configurable.
 - Open items from the engine slices:
   - Cancel API and `session/cancel`
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
