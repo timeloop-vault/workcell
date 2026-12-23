@@ -45,3 +45,11 @@ name = "fake-srt"
 path = "tests/fake_srt/fake_srt.rs"
 test = false
 doc = false
+
+# A stand-in for `setpriv` that records its arguments and runs the command without changing uid.
+# Cargo sets `CARGO_BIN_EXE_fake-setpriv` for the tests in `tests/`.
+[[bin]]
+name = "fake-setpriv"
+path = "tests/fake_setpriv/fake_setpriv.rs"
+test = false
+doc = false

@@ -340,8 +340,7 @@ fn outcome(
         .map_err(|e| StepError::failed(format!("the command's exit status is unknown: {e}")))?;
     if !stderr.started {
         return Err(StepError::failed(format!(
-            "the command did not start in the workspace {} ({status}){}",
-            request.workspace.display(),
+            "the command did not start: the sandbox or launcher ended first ({status}){}",
             stderr_end(&stderr.text)
         )));
     }

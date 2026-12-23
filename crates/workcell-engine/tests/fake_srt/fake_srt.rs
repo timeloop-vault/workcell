@@ -9,17 +9,42 @@
 //!
 //! When the first writable path holds a file named [`REMOVE_MARKER`], that directory is deleted
 //! before the command runs: a workspace that goes away between the engine's check and its use.
+//!
+//! When it holds a file named [`LAUNCHER_MARKER`], the file names how this launcher misbehaves:
+//! `fail` (a message and exit 1) and `nothing` (exit 0) run no command, `sleep` never starts it,
+//! and `warn` writes a warning and then runs it.
 
 use std::path::Path;
 use std::process::{Command, exit};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 const REMOVE_MARKER: &str = "fake-srt-remove-this-directory";
+const LAUNCHER_MARKER: &str = "fake-srt-launcher";
 
 fn die(message: &str) -> ! {
     eprintln!("fake-srt: {message}");
     exit(2);
+}
+
+/// What the launcher does in the place of, or before, running the command.
+fn misbehave(mode: &str) {
+    match mode {
+        "fail" => {
+            eprintln!("launcher: no namespaces");
+            exit(1);
+        }
+        "nothing" => exit(0),
+        "sleep" => {
+            eprintln!("launcher: waiting");
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        }
+        "warn" => eprintln!("launcher: warning"),
+        other => die(&format!("unknown launcher mode {other:?}")),
+    }
 }
 
 fn main() {
@@ -64,6 +89,12 @@ fn main() {
         && let Err(e) = std::fs::remove_dir_all(first)
     {
         die(&format!("cannot remove {first}: {e}"));
+    }
+
+    if let Some(first) = parsed["filesystem"]["allowWrite"][0].as_str()
+        && let Ok(mode) = std::fs::read_to_string(Path::new(first).join(LAUNCHER_MARKER))
+    {
+        misbehave(&mode);
     }
 
     let mut rest = wrapped;

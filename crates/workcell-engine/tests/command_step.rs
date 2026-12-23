@@ -16,6 +16,9 @@ use workcell_engine::{
 
 const HEAD: &str = "document:\n  dsl: 1.0.0\n  namespace: e\n  name: n\n  version: \"1\"\n";
 
+/// A time limit no command of these tests can reach.
+const NO_LIMIT: Duration = Duration::from_hours(24);
+
 /// Records the prompts; fails one call when `fail_once` is set.
 #[derive(Default)]
 struct Stub {
@@ -73,7 +76,7 @@ impl Rig {
             sandbox: self.sandbox.clone(),
             harness_user: None,
         };
-        let runner = CommandRunner::new(environment, Duration::from_secs(60));
+        let runner = CommandRunner::new(environment, NO_LIMIT);
         LocalEngine::new(self.log.clone(), &self.stub)
             .with_commands(runner, self.dir.join("work"))
             .run("r", workflow, input)
@@ -255,7 +258,7 @@ async fn try_retries_and_catches_a_failed_command() {
 async fn a_timeout_fails_the_step_and_is_caught() {
     let rig = Rig::new("timeout");
     let limit = "            timeout: { after: { milliseconds: 200 } }\n";
-    let out = rig.output(&guarded("sleep 30", limit), json!({})).await;
+    let out = rig.output(&guarded("sleep 86400", limit), json!({})).await;
     assert_eq!(out, json!({ "caught": "Timeout Error" }));
 }
 

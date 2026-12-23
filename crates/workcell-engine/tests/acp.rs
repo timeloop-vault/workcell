@@ -1439,7 +1439,8 @@ async fn the_allowed_domains_of_command_steps_do_not_change_an_agent_step() {
         ("without", vec![]),
         ("with", vec!["git.example.com".to_owned()]),
     ] {
-        let runner = CommandRunner::new(rig.environment(), Duration::from_secs(60))
+        // A time limit the command cannot reach.
+        let runner = CommandRunner::new(rig.environment(), Duration::from_hours(24))
             .with_allowed_domains(domains.clone());
         let outcome = rig
             .engine_keeping_sessions()

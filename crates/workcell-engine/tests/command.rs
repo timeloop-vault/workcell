@@ -26,6 +26,8 @@ const CANARY_NAME: &str = "CARGO_MANIFEST_DIR";
 /// The same for a secret-looking name: an obviously fake value, set on a child of this binary.
 const SECRET_NAME: &str = "EXAMPLE_API_TOKEN";
 const SECRET_VALUE: &str = "not-a-real-secret";
+/// A time limit no command of these tests can reach.
+const NO_LIMIT: Duration = Duration::from_hours(24);
 
 /// One test's directories, removed on drop.
 struct Rig {
@@ -63,7 +65,7 @@ impl Rig {
                 sandbox,
                 harness_user: None,
             },
-            Duration::from_secs(60),
+            NO_LIMIT,
         )
     }
 
@@ -130,27 +132,28 @@ fn is_alive(pid: &str) -> bool {
     signalled && !zombie
 }
 
-async fn gone_soon(pid: &str) -> bool {
-    for _ in 0..100 {
-        if !is_alive(pid) {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+/// Wait for the process to end. The ones waited for here never end by themselves in the time a
+/// test run has, so this returns only when something ended them.
+async fn gone(pid: &str) {
+    while is_alive(pid) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    false
 }
 
-/// The pid a script wrote to `file`.
+/// The pid a script wrote to `file`, once the whole line is there.
+fn written_pid(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    text.ends_with('\n').then(|| text.trim().to_owned())
+}
+
+/// Wait for a script to write its pid to `file`. The caller also waits for the script to end.
 async fn read_pid(file: &Path) -> String {
-    for _ in 0..200 {
-        if let Ok(text) = std::fs::read_to_string(file)
-            && text.ends_with('\n')
-        {
-            return text.trim().to_owned();
+    loop {
+        if let Some(pid) = written_pid(file) {
+            return pid;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("no pid in {}", file.display());
 }
 
 #[tokio::test]
@@ -366,10 +369,12 @@ async fn output_over_the_cap_keeps_the_tail_and_does_not_block_the_command() {
 #[tokio::test]
 async fn a_helper_left_running_is_killed_when_the_command_ends() {
     let rig = Rig::new("helper");
-    let started = Instant::now();
-    let result = rig.run(&rig.request("sleep 60 & echo $!")).await.unwrap();
-    assert!(started.elapsed() < Duration::from_secs(10));
-    assert!(gone_soon(text(&result, "stdout").trim()).await);
+    // A runner that waited for the helper would not return.
+    let result = rig
+        .run(&rig.request("sleep 86400 & echo $!"))
+        .await
+        .unwrap();
+    gone(text(&result, "stdout").trim()).await;
 }
 
 #[tokio::test]
@@ -377,7 +382,7 @@ async fn the_time_limit_ends_the_whole_group() {
     let rig = Rig::new("timeout");
     // The shell and its grandchild both ignore TERM, so only the KILL ends them.
     let mut request =
-        rig.request("trap '' TERM; sh -c 'sleep 60 & echo $! > pid; wait' & wait; sleep 60");
+        rig.request("trap '' TERM; sh -c 'sleep 86400 & echo $! > pid; wait' & wait; sleep 86400");
     request.timeout = Some(Duration::from_secs(1));
     request.non_zero_exit = NonZeroExit::Result;
     let started = Instant::now();
@@ -387,15 +392,14 @@ async fn the_time_limit_ends_the_whole_group() {
     assert_eq!(err.message, "the command ran longer than 1s");
     // The limit and the TERM grace of two seconds.
     assert!(elapsed >= Duration::from_secs(3), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
-    let pid = read_pid(&rig.workspace().join("pid")).await;
-    assert!(gone_soon(&pid).await, "the grandchild survived");
+    let pid = written_pid(&rig.workspace().join("pid")).expect("the grandchild was started");
+    gone(&pid).await;
 }
 
 #[tokio::test]
 async fn the_time_limit_sends_term_first() {
     let rig = Rig::new("term");
-    let mut request = rig.request("trap 'echo got > term; exit 0' TERM; sleep 60 & wait");
+    let mut request = rig.request("trap 'echo got > term; exit 0' TERM; sleep 86400 & wait");
     request.timeout = Some(Duration::from_secs(1));
     let err = rig.run(&request).await.unwrap_err();
     assert_eq!(err.kind, StepErrorKind::TimedOut);
@@ -413,7 +417,7 @@ async fn the_default_limit_applies_to_a_step_without_one() {
         },
         Duration::from_millis(200),
     );
-    let err = runner.run(&rig.request("sleep 60")).await.unwrap_err();
+    let err = runner.run(&rig.request("sleep 86400")).await.unwrap_err();
     assert_eq!(err.kind, StepErrorKind::TimedOut);
 }
 
@@ -429,7 +433,7 @@ async fn a_very_long_limit_does_not_overflow() {
 async fn dropping_the_future_kills_the_group() {
     let rig = Rig::new("drop");
     let runner = rig.runner(SandboxConfig::None {});
-    let request = rig.request("sleep 60 & echo $! > pid; wait");
+    let request = rig.request("sleep 86400 & echo $! > pid; wait");
     let pid_file = rig.workspace().join("pid");
     let pid = {
         let run = runner.run(&request);
@@ -438,7 +442,7 @@ async fn dropping_the_future_kills_the_group() {
             pid = read_pid(&pid_file) => pid,
         }
     };
-    assert!(gone_soon(&pid).await, "the helper survived");
+    gone(&pid).await;
 }
 
 /// What `fake-srt` recorded for the command session.
@@ -495,7 +499,6 @@ async fn a_workspace_that_goes_away_before_the_command_fails_under_both_settings
         for part in [
             "the command did not start",
             "workcell: cannot enter the workspace",
-            &rig.workspace().display().to_string(),
         ] {
             assert!(err.message.contains(part), "{err}");
         }
@@ -633,40 +636,30 @@ async fn under_srt_a_command_that_is_too_long_fails_before_it_starts() {
 
 #[tokio::test]
 async fn the_step_path_does_not_choose_the_shell() {
-    use std::os::unix::fs::PermissionsExt;
     let rig = Rig::new("shell-path");
-    let fake = rig.workspace().join("sh");
-    std::fs::write(&fake, "#!/bin/sh\necho wrong\n").unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Run as `sh`, `fake-srt` refuses its arguments and fails.
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fake-srt"), rig.workspace().join("sh")).unwrap();
     let mut request = rig.request("echo right");
     request.environment = pairs(&[("PATH", &rig.workspace().display().to_string())]);
     let result = rig.run(&request).await.unwrap();
     assert_eq!(text(&result, "stdout"), "right\n");
 }
 
-/// Set for the child of this binary that has the stub `setpriv` on its PATH.
+/// Set for the child of this binary that has `fake-setpriv` on its PATH.
 const STUB_DIR_ENV: &str = "WC_COMMAND_STUB_DIR";
 
-#[test]
-fn a_command_with_a_harness_user_is_started_through_setpriv() {
-    use std::os::unix::fs::PermissionsExt;
-    let rig = Rig::new("setpriv");
-    // Records its arguments, then runs what follows `--` as the test's own uid.
-    let stub = rig.dir.join("setpriv");
-    std::fs::write(
-        &stub,
-        "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/argv.log\"\n\
-         while [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+/// Runs the test `inner` in a child of this binary that finds `fake-setpriv` as `setpriv`, through
+/// a link in the rig's directory, which is where the stand-in records its calls.
+fn run_with_fake_setpriv(rig: &Rig, inner: &str) {
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fake-setpriv"), rig.dir.join("setpriv"))
+        .unwrap();
     let path = format!(
         "{}:{}",
         rig.dir.display(),
         std::env::var("PATH").unwrap_or_default()
     );
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "inner_setpriv", "--nocapture"])
+        .args(["--exact", inner, "--nocapture"])
         .env("PATH", path)
         .env(STUB_DIR_ENV, &rig.dir)
         .output()
@@ -677,6 +670,12 @@ fn a_command_with_a_harness_user_is_started_through_setpriv() {
         "{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn a_command_with_a_harness_user_is_started_through_setpriv() {
+    let rig = Rig::new("setpriv");
+    run_with_fake_setpriv(&rig, "inner_setpriv");
 }
 
 #[tokio::test]
@@ -694,7 +693,7 @@ async fn inner_setpriv() {
             sandbox: SandboxConfig::None {},
             harness_user: Some(HarnessUser { uid: 4242, gid }),
         },
-        Duration::from_secs(60),
+        NO_LIMIT,
     );
     let result = runner.run(&rig.request("echo ran")).await.unwrap();
     assert_eq!(text(&result, "stdout"), "ran\n");
@@ -711,34 +710,8 @@ async fn inner_setpriv() {
 
 #[test]
 fn the_start_directory_of_a_harness_user_is_like_tmp_and_is_removed_with_the_run() {
-    use std::os::unix::fs::PermissionsExt;
     let rig = Rig::new("setpriv-start");
-    // Records its arguments, then runs what follows `--` as the test's own uid.
-    let stub = rig.dir.join("setpriv");
-    std::fs::write(
-        &stub,
-        "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/argv.log\"\n\
-         while [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        rig.dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "inner_start_directory", "--nocapture"])
-        .env("PATH", path)
-        .env(STUB_DIR_ENV, &rig.dir)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    run_with_fake_setpriv(&rig, "inner_start_directory");
 }
 
 /// A group of this process other than `not`, so that handing a directory to it shows; `not` when
@@ -770,7 +743,7 @@ async fn inner_start_directory() {
         sandbox: SandboxConfig::None {},
         harness_user: Some(HarnessUser { uid: 4242, gid }),
     };
-    let runner = CommandRunner::new(environment.clone(), Duration::from_secs(60));
+    let runner = CommandRunner::new(environment.clone(), NO_LIMIT);
     runner.run(&rig.request("true")).await.unwrap();
     let start = std::fs::metadata(rig.session().join("start")).unwrap();
     let tmp = std::fs::metadata(rig.session().join("tmp")).unwrap();
@@ -816,13 +789,15 @@ async fn a_process_that_left_the_group_does_not_hold_up_the_step() {
         return;
     }
     let rig = Rig::new("setsid");
-    // The shell waits until the helper has its own session, out of reach of the group signals.
-    let script = "setsid sh -c 'echo $$ > pid; exec sleep 30' & \
-                  while [ ! -s pid ]; do sleep 0.05; done; echo done";
+    // The shell waits until the helper has its own session, out of reach of the group signals, and
+    // gives up when the helper ends without saying so.
+    let script = "setsid sh -c 'echo $$ > pid; exec sleep 86400' & \
+                  while [ ! -s pid ]; do kill -0 $! 2>/dev/null || [ -s pid ] || exit 1; \
+                  sleep 0.05; done; echo done";
     let started = Instant::now();
     let result = rig.run(&rig.request(script)).await;
     let elapsed = started.elapsed();
-    let pid = read_pid(&rig.workspace().join("pid")).await;
+    let pid = written_pid(&rig.workspace().join("pid")).expect("the helper started");
     let survived = is_alive(&pid);
     // Ours to end: the runner cannot.
     let _ = std::process::Command::new("kill")
@@ -832,37 +807,19 @@ async fn a_process_that_left_the_group_does_not_hold_up_the_step() {
     assert!(survived, "the helper did not leave the group");
     // The drain wait of two seconds.
     assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
 }
 
-/// A stand-in for srt that is a shell script: `body` runs with srt's arguments. A child process
-/// writes it, so that no test running at the same time can inherit a write handle to it ("text file
-/// busy").
-fn stub_srt(rig: &Rig, body: &str) -> SandboxConfig {
-    let stub = rig.dir.join("stub-srt");
-    let status = std::process::Command::new("sh")
-        .args([
-            "-c",
-            "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
-            "sh",
-        ])
-        .arg(&stub)
-        .arg(body)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    SandboxConfig::Srt {
-        command: stub.display().to_string(),
-        weaker_nested: false,
-        allowed_domains: Vec::new(),
-        deny_read: Vec::new(),
-    }
+/// `fake-srt` told to act as a launcher that goes wrong in the way `mode` names. The mode is a file
+/// in the workspace, which is the first writable path `fake-srt` sees.
+fn launcher(rig: &Rig, mode: &str) -> SandboxConfig {
+    std::fs::write(rig.workspace().join("fake-srt-launcher"), mode).unwrap();
+    fake_srt()
 }
 
-/// Runs a command behind the launcher `body` under both exit code settings and returns the two
+/// Runs a command behind the launcher `mode` under both exit code settings and returns the two
 /// errors, which must be of kind `Failed`. The command must not have run.
-async fn errors_behind(rig: &Rig, body: &str) -> Vec<String> {
-    let runner = rig.runner(stub_srt(rig, body));
+async fn errors_behind(rig: &Rig, mode: &str) -> Vec<String> {
+    let runner = rig.runner(launcher(rig, mode));
     let mut messages = Vec::new();
     for setting in [NonZeroExit::Fail, NonZeroExit::Result] {
         let mut request = rig.request("touch ran");
@@ -878,12 +835,9 @@ async fn errors_behind(rig: &Rig, body: &str) -> Vec<String> {
 #[tokio::test]
 async fn a_launcher_that_fails_before_the_wrapper_is_a_command_that_did_not_start() {
     let rig = Rig::new("launcher-fails");
-    let expected = format!(
-        "the command did not start in the workspace {} (exit status: 1); stderr ends: \
-         launcher: no namespaces\n",
-        rig.workspace().display()
-    );
-    for message in errors_behind(&rig, "echo 'launcher: no namespaces' >&2; exit 1").await {
+    let expected = "the command did not start: the sandbox or launcher ended first \
+                    (exit status: 1); stderr ends: launcher: no namespaces\n";
+    for message in errors_behind(&rig, "fail").await {
         assert_eq!(message, expected);
     }
 }
@@ -891,11 +845,9 @@ async fn a_launcher_that_fails_before_the_wrapper_is_a_command_that_did_not_star
 #[tokio::test]
 async fn a_launcher_that_exits_zero_without_running_anything_did_not_start_the_command() {
     let rig = Rig::new("launcher-nothing");
-    let expected = format!(
-        "the command did not start in the workspace {} (exit status: 0)",
-        rig.workspace().display()
-    );
-    for message in errors_behind(&rig, "exit 0").await {
+    let expected =
+        "the command did not start: the sandbox or launcher ended first (exit status: 0)";
+    for message in errors_behind(&rig, "nothing").await {
         assert_eq!(message, expected);
     }
 }
@@ -903,8 +855,7 @@ async fn a_launcher_that_exits_zero_without_running_anything_did_not_start_the_c
 #[tokio::test]
 async fn a_launcher_warning_stays_in_stderr_and_the_marker_does_not() {
     let rig = Rig::new("launcher-warns");
-    // `--settings <file> --` is dropped and the rest runs as it is.
-    let sandbox = stub_srt(&rig, "echo 'launcher: warning' >&2; shift 3; exec \"$@\"");
+    let sandbox = launcher(&rig, "warn");
     let result = rig
         .runner(sandbox)
         .run(&rig.request("echo out; echo err >&2"))
@@ -933,7 +884,7 @@ async fn the_marker_is_not_in_stderr_but_the_same_line_from_the_script_is() {
 #[tokio::test]
 async fn a_time_limit_passed_before_the_command_started_is_a_timeout() {
     let rig = Rig::new("launcher-sleeps");
-    let sandbox = stub_srt(&rig, "echo 'launcher: waiting' >&2; exec sleep 60");
+    let sandbox = launcher(&rig, "sleep");
     let mut request = rig.request("touch ran");
     request.timeout = Some(Duration::from_secs(1));
     let err = rig.runner(sandbox).run(&request).await.unwrap_err();

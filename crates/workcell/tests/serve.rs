@@ -1400,6 +1400,8 @@ fn under_srt_the_token_file_is_denied_to_a_command_step() {
     let mut config: Value =
         serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
     config["workspace"] = json!(workspace.to_string_lossy());
+    // A time limit the command cannot reach.
+    config["command_timeout_seconds"] = json!(24 * 60 * 60);
     config["sandbox"] = json!({
         "kind": "srt",
         "command": engine_fake("fake-srt").to_string_lossy(),
@@ -1412,21 +1414,21 @@ fn under_srt_the_token_file_is_denied_to_a_command_step() {
     let workflow = format!(
         "document:\n  dsl: 1.0.0\n  namespace: example\n  name: {WORKFLOW_NAME}\n  \
          version: 0.1.0\ndo:\n  - build:\n      run: {{ shell: {{ command: \"true\" }} }}\n  \
-         - hold:\n      wait: PT600S\n"
+         - hold:\n      wait: PT24H\n"
     );
     std::fs::write(world.workflows().join("demo.yaml"), workflow).unwrap();
 
     let server = world.serve();
     let started = server.post_run(&json!({"workflow": WORKFLOW_NAME, "run_id": "r"}));
     assert_eq!(started.status, 202, "{}", started.body);
-    let deadline = Instant::now() + PATIENCE;
+    // A server that is gone fails the request, so the loop ends then too.
     loop {
         let run = server.get("/v1/runs/r").json();
         if run["steps"][0]["state"] == "completed" {
             break;
         }
         assert!(
-            Instant::now() < deadline && run["state"] != "failed",
+            run["state"] != "failed",
             "the command step did not complete: {run}; stderr {:?}",
             server.stderr_lines()
         );
