@@ -396,7 +396,7 @@ These are recorded decisions and known gaps.
 - Failed runs keep their session directory. Removing abandoned ones is a later control-plane job.
 - Sessions can read each other's directories, because srt allows reads outside `deny_read`.
   - Update 2026-12-23: in the bed, with the `deny_read` entry of
-    [ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Proposed), a harness
+    [ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Accepted), a harness
     inside srt no longer sees other runs' directories.
 - There is no start-up time limit for ACP `initialize`. A later slice adds it.
 - On Windows, grandchildren of the harness can outlive it. Windows is development only.

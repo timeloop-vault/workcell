@@ -81,7 +81,7 @@ the design is in [`architecture.md`](architecture.md).
   Dockerfile still holds 1.19.6 as the spike's record. The staging path for a hand-fetched
   binary is gone.
 - The sandbox starts with bubblewrap 0.12.0, a Debian security update (CVE-2026-87766), 2026-12-23
-  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed). One
+  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Accepted). One
   AppArmor mount rule was added, the two older bind rules were tightened, the bed's sessions root
   changed mode and is hidden by srt, and both beds refuse a bubblewrap version that was not
   measured. One run per configuration: container mode on a Debian 13 Docker host passed checks 1,

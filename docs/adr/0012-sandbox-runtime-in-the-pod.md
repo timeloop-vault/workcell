@@ -20,7 +20,7 @@ proxies work as the in-sandbox allowlist, under the edge egress?
 Update 2026-12-23 (bubblewrap 0.12.0): the measurements in this ADR were made with bubblewrap
 0.8.0, which has a known sandbox escape (CVE-2026-87766). bubblewrap 0.12.0 needs one more
 AppArmor mount rule and group-readable session parents. See
-[ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Proposed).
+[ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Accepted).
 
 Spike A ran a ladder of 19 pod variants (and a few extra raw-bubblewrap rows) on k3s v1.35.0 in
 an Ubuntu 24.04 VM, with the host sysctl `kernel.apparmor_restrict_unprivileged_userns` at 1

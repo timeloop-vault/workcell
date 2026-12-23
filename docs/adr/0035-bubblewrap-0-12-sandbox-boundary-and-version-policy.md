@@ -1,6 +1,6 @@
 # 0035. bubblewrap 0.12.0: one more AppArmor mount rule, and a version policy
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context

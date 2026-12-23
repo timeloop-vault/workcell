@@ -135,7 +135,7 @@ Update 2026-12-23 (bubblewrap 0.12.0): the measurements below were made with bub
 which has a known sandbox escape (CVE-2026-87766). bubblewrap 0.12.0 needs one more AppArmor mount
 rule and group-readable session parents. The sessions root is now `1002:1000`, mode 0751, with an
 srt `deny_read` entry. See
-[ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Proposed).
+[ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Accepted).
 
 The first two results below (claude mode, then opencode mode) are from the first version of the
 bed, before the review fixes. They stay as history. The re-run with the final code and scripts is

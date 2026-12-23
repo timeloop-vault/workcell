@@ -326,7 +326,7 @@ What is verified, and how:
   of the command step.
 
 Update 2026-12-23 (bubblewrap 0.12.0): with the profile change of
-[ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Proposed), check 8 passed
+[ADR-0035](0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) (Accepted), check 8 passed
 in container mode with bubblewrap 0.12.0. In pod mode it was not run, because the control outside
 the sandbox for item E could not reach `example.com` from that network.
 

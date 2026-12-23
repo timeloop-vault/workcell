@@ -162,7 +162,7 @@ harness holds no secrets and has no direct path out of the pod
 now ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted). The profiles are measured with
 named bubblewrap versions: 0.12.0 needs one more AppArmor mount rule, and the live bed refuses a
 version it has not measured
-([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed). `workcell
+([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Accepted). `workcell
 serve` does not check the version. The engine launches it as
 `srt --settings <file> -- env TMPDIR=<session tmp> <harness command>`. It writes the settings
 file for each session, and the file names only that session's writable paths. The harness gets the engine-built session
@@ -901,7 +901,7 @@ so a harness inside srt sees only its own session `home/` and `tmp/`. It also se
 root to the control-plane uid, the harness group and mode 0751, because bubblewrap 0.12.0 needs
 read permission on every parent of a bind destination. A deployment needs the same two settings.
 Outside srt, the harness uid can then list run ids
-([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed).
+([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Accepted).
 
 Renders: Figure 5 and the harness environment contract
 ([ADR-0017](adr/0017-harness-environment-contract.md)). Non-normative: the text is authoritative.
@@ -1424,7 +1424,7 @@ authoritative.
   and must never hold a secret. Other sessions' directories are readable too, unless `deny_read`
   lists the sessions root. The live bed lists it; a deployment must do the same, with a
   group-readable sessions root
-  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed; Figure 6).
+  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Accepted; Figure 6).
   Writes are limited to the step's working directory and the session's own home and scratch
   directory.
 - The container runs three uids: gateway, control plane and harness
@@ -1708,7 +1708,7 @@ policy (ADR-0013).
   checked in under `spikes/sandbox-in-pod/seccomp/`. See "Seccomp narrowing" in
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md#seccomp-narrowing-measured-2026-12-19).
 - **bubblewrap versions**
-  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Proposed). The
+  ([ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md), Accepted). The
   start failure with 0.12.0 is fixed by one AppArmor mount rule. Still open: a version check in
   `workcell serve` and a new measurement of both profiles before 0.13 is listed.
 - **Uid split gaps** ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md)).
