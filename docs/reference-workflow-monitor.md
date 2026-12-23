@@ -420,12 +420,15 @@ the roadmap yet.
   there is no cancel. REST auth is one bearer token over plain HTTP
   ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed).
 
-Needed from the N list, in order: N2, or N1 as a stopgap (a command step that runs `curl`
-against the route); N3 and N4 are done; N5 generalised from forge routes to service routes
-(`ha-read`, `ha-act`); the `Waiting` outcome and approval API; N7 (A2A) as one possible approval
-channel; N8 (event stream) optional, for a launcher that wants to follow a run; N9 (one run per
-cell); N11 (durable waits), because an approval can span hours and a cell may restart. Not
-needed: N6 (done, git-specific) and N10 (workspace and git hardening).
+Needed from the N list, in order: N2; N3 and N4 are done; N5 generalised from forge routes to
+service routes (`ha-read`, `ha-act`); the `Waiting` outcome and approval API; N7 (A2A) as one
+possible approval channel; N8 (event stream) optional, for a launcher that wants to follow a run;
+N9 (one run per cell); N11 (durable waits), because an approval can span hours and a cell may
+restart. Not needed: N6 (done, git-specific) and N10 (workspace and git hardening).
+
+N1, the command step, is done. A `curl` stopgap can reach an outside host that
+`command_allowed_domains` lists. It cannot reach a gateway route on loopback, and a command step
+has no secrets. So it helps only with a service that needs no credential.
 
 New items. All but M5 look architectural.
 

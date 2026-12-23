@@ -43,7 +43,10 @@ to them over ACP on stdio ([ADR-0010](adr/0010-drive-harnesses-over-acp.md),
 [ADR-0005](adr/0005-concurrency-is-the-workflows-concern.md)). Workflows are YAML, a subset of
 Serverless Workflow ([ADR-0008](adr/0008-workflow-format-serverless-workflow-subset.md)). An agent
 step is the custom call `agent-session:<version>@default`; a session lives inside one task, and a
-later step can continue it. The engine is the single decision point for harness permission requests
+later step can continue it. A command step is `run: shell`: one shell script in its own sandbox,
+with no harness, no secrets and by default no network, in the configured workspace (Figure 14;
+[ADR-0034](adr/0034-command-step.md), Proposed). The engine is the single decision point for
+harness permission requests
 and answers each one from the step's policy ([ADR-0013](adr/0013-harness-permission-policy.md),
 Accepted). Crate: [`crates/workcell-engine`](../crates/workcell-engine). The typed model, the
 strict parser, the expressions, the static checks and the step paths live in
@@ -53,7 +56,8 @@ dependencies. The engine depends on it and re-exports it
 ([ADR-0014](adr/0014-workflow-engine-skeleton.md)): a strict parser and typed model for
 the whole workflow subset, an append-only SQLite event log, and a run-to-outcome `Engine` that
 walks the task tree at run time through a pluggable `StepExecutor`. It runs sequential `do`, agent
-steps, the task `if` (boolean only), `switch` with `when` and `then`, forward `then: <task name>`,
+steps, command steps (through a `CommandRunner`), the task `if` (boolean only), `switch` with
+`when` and `then`, forward `then: <task name>`,
 `exit` and `end`, and the `set` task
 ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted). A task that does not run is recorded
 as `skipped` with a reason. It also runs `for` with `while`, `try` with `catch` and `retry`,
@@ -71,10 +75,12 @@ yet.
 
 Data moves between steps as the Serverless Workflow spec defines
 ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted; Figure 12). The engine
-evaluates jq runtime expressions with jaq in `with.prompt`, `with.cwd`, `input.from`, `output.as`
-and `export.as`. Each task's output is the next task's input, and `export.as` updates the shared
+evaluates jq runtime expressions with jaq in `with.prompt`, `with.cwd`, the `arguments` and
+`environment` of a command step, `input.from`, `output.as` and `export.as`. Each task's output is
+the next task's input, and `export.as` updates the shared
 `$context`. An agent step's result is `text`, `stop_reason` and `denied`, plus `json` when the step
-sets `result: json`. A result is stored in the event log and is limited to 1 MiB. On resume the
+sets `result: json`. A command step's result is `code`, `stdout`, `stderr`, `stdoutTruncated` and
+`stderrTruncated`. A result is stored in the event log and is limited to 1 MiB. On resume the
 engine replays the transforms over the stored results. Expressions see no secrets, no environment
 and no clock.
 
@@ -162,7 +168,8 @@ environment, with its home and scratch directories inside the session directory
 **Start step and uids.** The container runs three uids
 ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md)): a gateway uid for
 agentgateway, a control-plane uid for `workcell serve` (the control plane and the engine) and a
-harness uid for each harness and its srt sandbox. The live-bed numbers are 1001, 1002 and 1000;
+harness uid for each harness and each command step, with its srt sandbox. The live-bed numbers
+are 1001, 1002 and 1000;
 they are deployment settings. Before this, all three shared uid 1000, and only srt (`deny_read` and
 namespaces) kept the token file, agentgateway's config and its `SESSION_KEY` from the harness. The
 container now starts as uid 0 inside the pod's user namespace (`hostUsers: false`, so root in the
@@ -246,7 +253,11 @@ optional sections cover the harness environment: `sessions_root`, `harness_user`
 each 1 to 65535, both required; carried to `engine.json`; the engine drops each harness to this
 uid and gid, ADR-0022), `sandbox` (`kind` of `srt` or
 `none`, `command`, `weaker_nested`, `allowed_domains`, `deny_read`) and `model_proxy` (`url`, and an
-optional `gateway` with `provider`, `secret`, `upstream`, `auth` and `model`). Instruction files
+optional `gateway` with `provider`, `secret`, `upstream`, `auth` and `model`). Three optional keys
+serve command steps: `workspace` (one absolute path), `command_timeout_seconds` (greater than
+zero; 600 when unset) and `command_allowed_domains` (the hosts command steps may reach; empty when
+unset, which means no network). They are carried to `engine.json` when set (Figure 14). The engine
+refuses a `workspace` that equals, contains or lies inside `sessions_root`. Instruction files
 and skills will sit beside it later. One harness is selected per config, in the file or with
 `--harness`, so switching harness needs no edit to any agent. The generator writes the same
 ask-for-everything permission config for the selected harness only and carries the agents'
@@ -315,6 +326,9 @@ flowchart LR
         subgraph SBX["srt sandbox: strict mode (target), weak mode (fallback), AppArmor (ADR-0012)"]
             HARN["Harness: coding agent, placeholder token only"]
         end
+        subgraph CMD["srt sandbox: command step, no secrets, no network by default"]
+            SH["sh: a script from the workflow"]
+        end
         subgraph AGW["agentgateway (ADR-0009), hardening baseline"]
             MCPP["MCP proxy"]
             MODP["Model proxy: listener on 127.0.0.1, holds the real credential"]
@@ -332,11 +346,13 @@ flowchart LR
     EGR -->|"9. allowlisted hosts, port 443"| UP
     CP -.->|"10. starts and supervises, fail fast (ADR-0023)"| AGW
     CP -.->|"11. reads once at start-up (ADR-0032)"| APIT
+    ENG -->|"12. run: shell step"| SH
 ```
 
 *Figure 1: a request enters the control plane, the engine drives a sandboxed harness, and the
 harness reaches the outside through the two secret-injecting proxies or, for its own HTTPS traffic,
-through the allowlisting egress.*
+through the allowlisting egress. A command step runs in its own sandbox and by default reaches
+nothing outside.*
 
 1. External clients call the control plane over A2A, MCP or REST. Only REST is built so far
    (Figure 8). Every REST request carries a bearer token (Figure 13).
@@ -372,6 +388,8 @@ through the allowlisting egress.*
     [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted).
 11. `serve` reads the API token from a file that the deployment stages, once at start-up (dashed:
     a read, [ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Proposed).
+12. For a `run: shell` step the engine runs the script in its own srt sandbox, with no harness, no
+    secrets. It has no network unless `command_allowed_domains` lists hosts (Figure 14).
 
 The harness's only routes out are the ACP link to the engine, the two proxies, and HTTPS through
 srt's proxy to the edge egress allowlist. No route carries a secret value.
@@ -422,7 +440,9 @@ harness files in the tree are reference copies.*
    flag the file's `harness` is used. The command prints the harness it used.
 3. It writes `engine.json`, always: the agent table, with every agent bound to the selected
    harness, its command, arguments, environment names and the agent's permission ceiling. It also
-   carries `sessions_root` and the `sandbox` block. With a model proxy and Claude Code selected, it
+   carries `sessions_root` and the `sandbox` block, plus `workspace`,
+   `command_timeout_seconds` and `command_allowed_domains` when the config sets them. With a model
+   proxy and Claude Code selected, it
    adds the model base URL and placeholder token to the agent's pairs and the proxy host to the
    allowed domains. With a `gateway` section it also adds the literal `127.0.0.1:<port>` to the
    allowed domains and, for a file-source secret, that path to `deny_read`. Secret values never
@@ -549,7 +569,8 @@ flowchart LR
     NXT["Next task in the list"]
     REC{"Recorded in the log?"}
     IF{"if is true or absent?"}
-    KIND["Execute by kind: agent step, set, switch, for, try, wait"]
+    KIND["Execute by kind: agent step, command step, set, switch, for, try, wait"]
+    CMD["CommandRunner: sh in its own sandbox (Figure 14)"]
     THEN["Apply then: continue, forward jump, exit, end"]
     SKP["Record skipped, with a reason"]
     EXE["StepExecutor trait"]
@@ -568,6 +589,7 @@ flowchart LR
     IF -->|"7a. false"| SKP
     IF -->|"7b. true"| KIND
     KIND -->|"8. agent step"| EXE
+    KIND -->|"8. command step"| CMD
     EXE -->|"9. implemented by"| ACP
     KIND -->|"12. for and try: next pass or attempt"| KIND
     KIND --> THEN
@@ -592,10 +614,11 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
    whether to spawn the call. The input is any JSON and is not validated against a schema.
 4. Before it writes anything, the engine checks the whole tree with `validate` from
    `workcell-workflow`. `fork`, `listen`, data-flow keys (`input`, `output`, `export`) on a
-   `switch`, a `then` that jumps to the same or an earlier task, and a bad wait or retry duration
-   fail with a typed error. `if`, `switch`, `set`, `for`, `try`, `wait`, data flow on
-   `do`, `for` and `try`, `exit`, `end` and a forward `then` are allowed. It then asks the executor
-   to validate the workflow, still before anything is written.
+   `switch`, a `then` that jumps to the same or an earlier task, a bad wait, retry or command
+   time limit duration, a command step with no workspace configured and a command step that sets a
+   reserved variable fail with a typed error. `if`, `switch`, `set`, `for`, `try`, `wait`,
+   `run: shell`, data flow on `do`, `for` and `try`, `exit`, `end` and a forward `then` are
+   allowed. It then asks the executor to validate the workflow, still before anything is written.
 5. The engine walks the tasks at run time, one at a time, depth first. There is no plan made up
    front.
 6. 6a: if the log already holds a completed result for the task's step path, the engine replays
@@ -612,7 +635,8 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
    `step_failed`, on every kind of task, a `do` included) and ends the run as `Failed`. A rerun
    evaluates the `if` again.
 8. The task runs by kind: an agent step goes to the `StepExecutor` trait (tests also use a fake);
-   a `set` evaluates its value; a `switch` picks the first case whose `when` is true, else the
+   a command step goes to the `CommandRunner` (Figure 14); a `set` evaluates its value; a
+   `switch` picks the first case whose `when` is true, else the
    default case, else none (the task's own `then` applies). Before a task runs, the engine
    evaluates its expressions over the previous task's output and `$context` (Figure 12). A failed
    step, including a failed expression, ends the run as `Failed`; the caller gets an outcome, not
@@ -998,7 +1022,8 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
 3. The registry refuses an id that is active or already in the log (409). Otherwise it spawns the
    run on `LocalEngine` and the API answers 202 with a `Location` header.
 4. The engine appends the run's events to the SQLite log. The log is the only state.
-5. For an `agent-session` step the engine asks `AcpExecutor` to run it (Figure 5).
+5. For an `agent-session` step the engine asks `AcpExecutor` to run it (Figure 5). A command step
+   goes to the `CommandRunner` instead (Figure 14, not drawn here).
 6. The executor starts the harness inside srt and drives it over ACP on stdio. There is no
    approver, so every `ask` is a deny (Figure 3).
 7. The harness sends model calls through srt's proxy to the one allow-listed loopback port
@@ -1154,7 +1179,9 @@ text is authoritative.
 
 ## Figure 11: one cell, one task (target)
 
-Target, not built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Accepted.
+Target, mostly not built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Accepted. The
+command step for commit and test and the workspace are built (Figure 14). The protection of `.git`
+against agent steps, the forge routes, the network profiles, clone, push and the HTTP step are not.
 
 ```mermaid
 flowchart LR
@@ -1254,7 +1281,8 @@ reaches a terminal state, the launcher reads the result and removes the containe
 lives and dies with the container. The cell never merges a pull request; a human does, after
 review on the pull request.
 
-All of this is target, not built. Git through the gateway is measured: the git-route spike
+Apart from the parts named at the top of this section, all of this is target, not built. Git
+through the gateway is measured: the git-route spike
 (Spike F below) showed that agentgateway passes smart HTTP, including large pushes, with injected
 Basic auth, behind a strict route per endpoint. The weaker fallback (the engine holds the token
 and hands it to git through a credential helper outside the sandbox) is not needed.
@@ -1270,7 +1298,7 @@ flowchart TD
     WIN["Workflow input.from"]
     subgraph TASK["For each task, in order"]
         TIN["Task input.from"]
-        RUN["Task runs: expressions in with.prompt and with.cwd"]
+        RUN["Task runs: expressions in its own fields, such as with.prompt"]
         LOG["Event log: step_completed holds the raw result"]
         TOUT["Task output.as"]
         EXP["Task export.as"]
@@ -1298,19 +1326,22 @@ replaces the shared `$context`. The last output becomes the run output.*
 
 Data between steps follows the Serverless Workflow data model
 ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted). Values in
-`with.prompt`, `with.cwd`, `input.from`, `output.as` and `export.as` can be jq expressions,
-evaluated by the engine with jaq. `agent`, `session` and `permissions` stay literals.
+`with.prompt`, `with.cwd`, `run.shell.arguments`, `run.shell.environment`, `input.from`,
+`output.as` and `export.as` can be jq expressions, evaluated by the engine with jaq. `agent`,
+`session`, `permissions` and `run.shell.command` stay literals.
 
 1. The caller's `input` (any JSON, default null) is the raw run input. It is also `$workflow.input`
    for the whole run. The input is not typed or validated.
 2. The workflow `input.from` (default: identity) gives the first task's raw input.
 3. Its result is also the initial `$context`.
 4. A task's `input.from` (default: identity) gives the transformed input. It is `.` and `$input` in
-   the task definition, so `with.prompt` and `with.cwd` read it.
+   the task definition, so `with.prompt`, `with.cwd` and a command step's values read it.
 5. The task runs. An agent step's raw result is `{ stop_reason, text, denied }`, where `text` is
    all the agent's message text. With `with.result: json` the engine also takes the last fenced
    `json` block of the text (or all of it when there is none), parses it and adds it as `json`.
-   If it does not parse, the step fails. A result over 1 MiB (1,048,576 bytes) fails the step.
+   If it does not parse, the step fails. A command step's raw result is `{ code, stdout, stderr,
+   stdoutTruncated, stderrTruncated }` (Figure 14). A result over 1 MiB (1,048,576 bytes) fails
+   the step.
    Nothing is cut short or moved to a file.
 6. The raw result lives in the `step_completed` event. Nothing else is stored. A `set` task's raw
    output is its evaluated value, and a `switch` records its decision. A task skipped by its `if`
@@ -1348,6 +1379,113 @@ yet.
 Renders: "Workflow engine" in this document and
 [ADR-0025](adr/0025-run-input-step-results-and-expressions.md). Non-normative: the text is
 authoritative.
+
+## Figure 14: a command step next to an agent step
+
+A command step runs a shell script without a harness. It shares the workspace with the agent
+steps, and it has its own sandbox.
+
+```yaml
+- test:
+    run:
+      shell:
+        command: cd repo && eval "$TEST_COMMAND"   # a literal script, run by /bin/sh -c
+        environment:
+          TEST_COMMAND: '${ $workflow.input.test_command }'
+    timeout: { after: PT30M }               # optional
+    metadata: { nonZeroExit: result }       # optional; fail (default) or result
+```
+
+**The step.** `command` is a literal script and never an expression, so run values cannot become
+script text. `arguments` (a list) and `environment` (a map) take literals or whole-string
+expressions. They reach the script as `$1`, `$2` and so on, and as variables. `timeout` and
+`metadata` are accepted on `run` tasks only. `nonZeroExit` is the only `metadata` key.
+
+**The sandbox.** The script runs under srt as the harness uid, with no harness and no secrets. A
+command is the workflow author's own action, so the sandbox is as open as srt allows. srt is kept
+for the network: the gateway's routes are unauthenticated loopback listeners that add real
+credentials, a test command runs code an agent wrote, and a separate uid does not block loopback.
+srt does. It may reach only the hosts in `command_allowed_domains`, and none by default. srt is
+started in a scratch directory, `start`, inside the command session directory, and the command
+changes into the workspace. So srt's mask files, such as `.bashrc` and `.mcp.json`, do not land in
+the workspace. The script may write the workspace and its session `home/`, `tmp/` and `start/`,
+which all command steps of the run share, and it may read everywhere outside `deny_read`. That is
+the list agent steps get, so under `serve` it holds the API token file (Figure 13). The
+environment is cleared. It holds `PATH`, `LANG`, an engine-owned `HOME` and `TMPDIR`, git
+hardening variables (no system or global config, `core.hooksPath=/dev/null`,
+`core.fsmonitor=false`, no prompts, local files only, or files and HTTPS when hosts are listed),
+git's `safe.directory` for the workspace and the step's own
+variables. A step may not set an engine-owned name, a hardening variable or a `GIT_CONFIG*` name.
+Under srt, a script, arguments and variables of more than 100,000 bytes together fail the step
+before it starts. All command steps of a run share one session directory,
+`<sessions_root>/<run_id>/_command/`, so no agent may be named `_command`. With sandbox kind
+`none` there is no sandbox and no network limit.
+
+**Did not start.** The fixed wrapper that changes into the workspace prints a start marker to
+stderr right before it runs the script. The engine takes the marker out of the stored stderr. When
+it is missing, the sandbox, `setpriv` or the change of directory failed, and the step fails as "did
+not start", whatever `nonZeroExit` says.
+
+**The result.** It is `{ code, stdout, stderr, stdoutTruncated, stderrTruncated }`. Each stream
+keeps its tail, at most 256 KiB as JSON text, so the result fits the 1 MiB limit. A non-zero exit
+fails the step, unless `nonZeroExit: result` makes it part of the result. Without a sandbox, a
+command ended by a signal always fails. Under srt such a death arrives as an ordinary exit code of
+128 plus the signal number, and is treated as one. The time limit is the step's `timeout`, else
+`command_timeout_seconds` (default 600). On expiry the process group gets TERM, then KILL. A
+command that started and has no recorded result runs again when the run is run again, so it should
+be safe to repeat.
+
+**The workspace.** `workspace` in `workcell.yaml` is one absolute path. The engine creates it, if
+missing, before the first step of a run and never deletes it. It may not equal, contain or lie
+inside `sessions_root`. Without it, a workflow with a command step is refused before the run
+starts. Put the repository in a subdirectory that a command step creates, for example with
+`git clone <url> repo` or `git init repo`. The engine uid owns the workspace itself. A
+subdirectory made by a command step is owned by the harness uid, so git accepts it in agent steps
+too.
+
+```mermaid
+flowchart LR
+    ENG["Workflow engine"]
+    MODP["Model route through agentgateway"]
+    HOSTS["Listed hosts, none by default"]
+    WS[("Shared workspace")]
+    subgraph AS["srt sandbox: agent step"]
+        HARN["Harness"]
+    end
+    subgraph CS["srt sandbox: command step, started in its scratch directory"]
+        SH["sh, in the workspace, no harness"]
+    end
+    ENG -->|"1. create if missing"| WS
+    ENG -->|"2. agent step over ACP"| HARN
+    HARN -->|"3. model calls"| MODP
+    HARN <-->|"4. read and write"| WS
+    ENG -->|"5. command step"| SH
+    SH <-->|"6. read and write"| WS
+    SH -.->|"7. allowed hosts only"| HOSTS
+```
+
+*Figure 14: a command step runs next to an agent step: same workspace, own sandbox, no harness,
+no network by default (dashed: only when hosts are listed).*
+
+1. The engine creates the workspace directory if it is missing, before the first step of the run.
+2. For an agent step the engine drives a harness inside srt over ACP (Figures 5 and 6).
+3. The harness calls its model through the model route (Figure 7).
+4. The harness reads and writes the workspace, when the step's `cwd` is in it and its permissions
+   allow it.
+5. For a command step the engine runs `/bin/sh -c` in its own srt sandbox.
+6. The script reads and writes the same workspace.
+7. The script may reach the hosts in `command_allowed_domains`. The list is empty by default, and
+   then nothing is reachable, loopback included. A loopback entry is not refused, so never list
+   one: it would open a gateway route to the command.
+
+Agent steps are unchanged by the command step. An agent may run any git command on a repository in
+the workspace. Keeping `.git/config` and `.git/hooks` out of their reach, as ADR-0024 requires, is
+not built (roadmap N10). Also not built: network profiles per step. So clone and push through the
+forge git route wait for them (N5). The HTTP step (N2) is not built either.
+
+Renders: `crates/workcell-engine/src/command.rs`, `engine.rs` and `config.rs`, and the "Workflow
+engine" component above ([ADR-0034](adr/0034-command-step.md), Proposed). Non-normative: the text
+is authoritative.
 
 ## Security model in brief
 
@@ -1427,14 +1565,15 @@ authoritative.
   layer above it. It keeps a well-behaved harness inside what a step is meant to do and gives a
   human a say. It must never be relied on to contain a compromised or misbehaving harness, to limit
   paths or hosts, to protect secrets, or to limit what an allowed shell command does.
-- Accepted, not built ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted; Figure 11):
-  forge credentials stay in the proxy layer, in agentgateway only. Deterministic workspace
-  steps (commit, test) run in their own srt sandboxes with no secrets, and no sandbox could
-  reach the forge API route. That closes the confused deputy for sandboxed steps only. The forge
-  routes are unauthenticated loopback listeners, so a process that runs outside srt could reach
-  them. The git hardening settings answer only some git vectors; the rest depends on `.git/config`
-  and `.git/hooks` being unwritable for every step that runs agent-controlled code, including
-  `test`. The per-profile allow-lists are not measured yet.
+- [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted; Figure 11). Built: deterministic
+  workspace steps (commit, test) run in their own srt sandboxes with no secrets and by default no
+  network (Figure 14). Not built: forge credentials stay in the proxy layer, in agentgateway only,
+  and no sandbox could reach the forge API route. That closes the confused deputy for sandboxed
+  steps only. The forge routes are unauthenticated loopback listeners, so a process that runs
+  outside srt could reach them. The git hardening settings answer only some git vectors; the rest
+  depends on `.git/config` and `.git/hooks` being unwritable for every step that runs
+  agent-controlled code, including `test`. That is not built. The per-profile allow-lists are not
+  measured yet.
 
 ## Figure 13: who can reach the REST API and how a call is authenticated
 
@@ -1468,7 +1607,8 @@ it is routed. A sandboxed harness does not reach the port at all, and cannot rea
 3. A local process outside srt can connect over loopback, but it cannot read the file (with the
    three uids of Figure 9), so it has no token to send.
 4. A harness inside srt cannot connect: the port is not on its allow-list (Figure 7). It cannot
-   read the token file either: `serve` puts the file on its read deny-list.
+   read the token file either: `serve` puts the file on its read deny-list. A command step's
+   sandbox gets the same list (Figure 14).
 5. A matching token goes on to the routes.
 6. Anything else gets the same 401, for every path and method.
 

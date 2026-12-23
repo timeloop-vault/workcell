@@ -99,7 +99,10 @@ task and a `then` that names a later task, and it records tasks that do not run 
 ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted). A `then` to an earlier task is
 refused. It also runs `for` with `while`, `try` with `catch` and `retry`, `wait`, and data-flow
 keys on `do`, `for` and `try`
-([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). `while` is a sibling key of
+([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). It also runs command steps,
+`run: shell`, with an optional `timeout` and `metadata` (`nonZeroExit`); see
+[Figure 14 in architecture.md](architecture.md#figure-14-a-command-step-next-to-an-agent-step).
+`while` is a sibling key of
 `for` on the task. Each loop pass and each retry attempt has its own step path. The list in
 `for.in` is the loop cap: when it runs out while `while` is still true, the run fails with a
 "loop cap reached" error, and no `try` catches it. The engine still refuses `listen`, `fork` and
@@ -108,10 +111,17 @@ catch filters (`errors`, `as`, `when`, `exceptWhen`), retry `backoff`, `jitter`,
 `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0. A `wait` and a retry delay
 restart in full after a restart of `serve`, until durable waits (N11). A rerun skips a retry
 delay when the next attempt already has events. The parser rejects top-level
-`input.schema` and `timeout`, `run: shell`, `call: http` and the `metadata` task key. The spelling
-of everything that does not run today is illustrative. The `profile` field on command steps is a
-proposal; it sits in `metadata`. The human pauses are shown as `listen`; the final form depends
-on the A2A work.
+`input.schema` and `timeout`, `call: http`, and `timeout` and `metadata` on any task but `run`. The
+spelling of everything that does not run today is illustrative. The `profile` field on command
+steps is a proposal for N5; it would sit in `metadata`, and the parser refuses it today. The human
+pauses are shown as `listen`; the final form depends on the A2A work.
+
+The sketch assumes `workspace: /work` in the engine config. The repository is in `/work/repo`, a
+subdirectory that the clone step creates, so agent steps use `cwd: /work/repo`. A command step
+starts in the workspace and changes into `repo` itself. Its `command` is a literal script, so
+`command: ${ $workflow.input.test_command }` is refused. Run values go in `environment` or
+`arguments`. The `test` step passes the value in `environment` and runs it with an explicit
+`eval`. It sets `nonZeroExit: result`, because the loop reads the exit code.
 
 The run input is read as `$workflow.input.<field>` and the run id is `$workflow.id`. There are
 no results by step name. A step whose result is read later puts it into `$context` with
@@ -154,13 +164,14 @@ guard that is true only the first time, so the run opens one pull request and po
 regex functions. The run result is the pull request URL, set by the workflow `output.as`.
 
 The step-result names (`plan`, `review`, `intent`) follow the decided data model (N4, done; see
-[ADR-0025](adr/0025-run-input-step-results-and-expressions.md)). Everything that depends on
-the command step (N1) or the HTTP step (N2) stays illustrative: the result shape of command and
-HTTP steps (`exitCode`, `stdout`, response bodies such as `pr.number`).
+[ADR-0025](adr/0025-run-input-step-results-and-expressions.md)). A command step's result is
+`code`, `stdout`, `stderr`, `stdoutTruncated` and `stderrTruncated` (N1, done). Everything that
+depends on the HTTP step (N2) stays illustrative, such as response bodies like `pr.number`.
 
 ```yaml
 # Target sketch. The engine refuses this file today. The loops, `wait` and `then: exit` run;
-# the human pauses (`listen`), the command and HTTP steps and `session` do not.
+# command steps run too, but with no network, so `clone` and `push` cannot work yet (N5).
+# The human pauses (`listen`), the HTTP steps, `session` and `metadata.profile` do not run.
 document:
   dsl: 1.0.0
   namespace: example
@@ -183,14 +194,15 @@ input:
         max_work_rounds: { type: integer, default: 5 }
         max_watch_rounds: { type: integer, default: 6 }
 do:
-  - clone:
+  - clone:                        # not possible yet: no network for a command step (N5)
       run:
         shell:
-          command: >-
-            ${ "git clone http://127.0.0.1:4101/\($workflow.input.repository) /work/repo &&
-            git -C /work/repo checkout -b cell/\($workflow.id)" }
+          command: git clone "$URL" repo && git -C repo checkout -b "$BRANCH"
+          environment:
+            URL: '${ "http://127.0.0.1:4101/\($workflow.input.repository)" }'
+            BRANCH: '${ "cell/\($workflow.id)" }'
       metadata:
-        profile: forge-git        # proposed field: network profile for this step
+        profile: forge-git        # proposed field (N5), refused today
   - plan:
       call: agent-session:1.0.0@default
       with:
@@ -234,7 +246,7 @@ do:
               each: attempt
               in: '${ [range($workflow.input.max_test_loops // 5)] }'
             # stops when tests pass
-            while: '${ $context.test == null or $context.test.exitCode != 0 }'
+            while: '${ $context.test == null or $context.test.code != 0 }'
             do:
               - implement:
                   call: agent-session:1.0.0@default
@@ -252,21 +264,27 @@ do:
               - commit:
                   run:
                     shell:
-                      # prints the new commit id; the step result keeps it as `head`
-                      command: git -c core.hooksPath=/dev/null commit -a -m "cell change" && git rev-parse HEAD
-                  metadata: { profile: workspace }
+                      # prints the new commit id; the export keeps it as `head`
+                      command: cd repo && git commit -q -a -m "cell change" && git rev-parse HEAD
+                      environment:      # no user or system git config, so name the author here
+                        GIT_AUTHOR_NAME: cell
+                        GIT_AUTHOR_EMAIL: cell@example.com
+                        GIT_COMMITTER_NAME: cell
+                        GIT_COMMITTER_EMAIL: cell@example.com
                   export:
                     as: '${ $context + { head: (.stdout | rtrimstr("\n")) } }'
               - test:
                   run:
                     shell:
-                      command: '${ $workflow.input.test_command }'
-                  metadata: { profile: workspace }
+                      command: cd repo && eval "$TEST_COMMAND"
+                      environment:
+                        TEST_COMMAND: '${ $workflow.input.test_command }'
+                  metadata: { nonZeroExit: result }   # the loop reads the exit code
                   export:
                     as: '${ $context + { test: ., test_output: .stdout } }'
         - tests-cap:
             # target: reached with a failing test, the cap ran out. Today the run fails at the loop
-            if: '${ $context.test.exitCode != 0 }'
+            if: '${ $context.test.code != 0 }'
             listen:                       # a human decides
               to:
                 one:
@@ -275,7 +293,7 @@ do:
             export:
               as: '${ $context + { decision: .answer } }'
         - after-tests-cap:
-            if: '${ $context.test.exitCode != 0 }'  # only after the pause above
+            if: '${ $context.test.code != 0 }'  # only after the pause above
             switch:
               - abort:
                   when: '${ $context.decision == "abort" }'
@@ -296,12 +314,14 @@ do:
               - findings:
                   when: '${ $context.review.text | contains("CLEAN") | not }'
                   then: exit              # ends this round; next work round
-        - push:
+        - push:                                     # not possible yet: no network (N5)
             run:
               shell:
-                command: >-
-                  ${ "git push http://127.0.0.1:4101/\($workflow.input.repository) HEAD:cell/\($workflow.id)" }
-            metadata: { profile: forge-git }
+                command: git -C repo push "$URL" "HEAD:$BRANCH"
+                environment:
+                  URL: '${ "http://127.0.0.1:4101/\($workflow.input.repository)" }'
+                  BRANCH: '${ "cell/\($workflow.id)" }'
+            metadata: { profile: forge-git }        # proposed field (N5), refused today
         - open-pr:
             if: '${ $context.pr == null }'          # only the first time
             call: http
@@ -402,7 +422,9 @@ output:
 
 ## Network profiles
 
-Three profiles are set per step kind through the srt allow-list.
+Three profiles are set per step kind through the srt allow-list. This is the target (N5). Today
+all command steps share one list, `command_allowed_domains`, empty by default. Loopback is not
+reachable, and `metadata.profile` is refused.
 
 | Profile | Used by | Reaches |
 |---|---|---|
@@ -430,15 +452,15 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | Step | What the engine can do today | What is missing | Roadmap item |
 |---|---|---|---|
 | input | `POST /v1/runs` takes `input` (any JSON). Steps read it as `$workflow.input`, through `input.from` and expressions. | `input.schema` validation and early rejection of a bad input; today a bad input fails the first step that reads it. | run input and step results (N4, done), data flow and the expression language (done); JSON Schema validation |
-| clone | Nothing. No doc says who clones a repo. The parser rejects `run`. | A command step in a secret-free sandbox, a git route, the forge-git profile, workspace creation. | command step (N1), forge routes and profiles (N5), git-route spike (N6), workspace and git hardening (N10) |
+| clone | Not possible through the forge git route: a command step cannot reach loopback. A public repository could be cloned over HTTPS from a host in `command_allowed_domains` (not run live). The workspace is created by the engine. | A git route that a command step can reach, the forge-git profile; `.git` protection against agent steps. | forge routes and profiles (N5); command step (N1, done), git-route spike (N6, done), workspace and git hardening (N10, partly done) |
 | plan | Runs as an agent step with `agent`, `prompt`, `cwd`, `permissions`. `result: json` gives a structured result, and `export.as` puts it into `$context`. The `session` field is refused (`SessionUnsupported`). | Session meaning, a way to ask the human. | The `session` step field, A2A server (N7); run input and step results (N4, done) |
 | approve-plan | `listen` parses but is refused (`NotExecutableYet`). Outcomes are `Completed` and `Failed` only. | The `Waiting` outcome, an approval path, a restart-safe wait. | Approval API and the `Waiting` outcome, control flow (N3), A2A server (N7), durable waits (N11) |
 | create-issue | `call` other than agent-session is rejected. | An HTTP step, an API route with injected Bearer auth. | HTTP step (N2), forge routes and profiles (N5) |
 | implement | Runs as an agent step. Data from earlier steps reaches the prompt through `$context` and `$workflow.input`. `if` gates it, and `for` with `while` loops it; each pass has its own step path. | A kept session, "needs input" versus "done", a pause for a human at the cap (today the run fails). | the `session` step field, approval API and the `Waiting` outcome; control flow (N3, done); run input and step results (N4, done) |
-| commit | Nothing. `run` is rejected. | A command step with hardened git, `.git/config` and `.git/hooks` unwritable for agent steps. | command step (N1), workspace and git hardening (N10) |
-| test | Nothing. `run` is rejected. The result path exists (`output`, `export`, `$context`), but no command step produces a result. `if`, `switch` and the `for` loop cap can act on a result once one exists. | A command step; a pause for a human at the cap. | command step (N1), approval API and the `Waiting` outcome; control flow (N3, done); run input and step results (N4, done) |
+| commit | Runs as a command step, hooks off. A commit with nothing to commit, such as after an agent committed itself, exits non-zero and fails the step. | `.git/config` and `.git/hooks` unwritable for agent steps. | command step (N1, done), workspace and git hardening (N10, partly done) |
+| test | Runs as a command step with `nonZeroExit: result`; `if` and the `for` loop read `code`. No network unless `command_allowed_domains` lists the hosts, such as a package registry. | A pause for a human at the cap; a network list per step. | forge routes and profiles (N5), approval API and the `Waiting` outcome; command step (N1, done), control flow (N3, done), run input and step results (N4, done) |
 | review | Read-only `permissions` work (they may only narrow). Sessions are not reused. The reply text is the step result; `export.as` keeps it in `$context`. A `switch` can branch on the result, and `then: exit` ends a loop pass (N3, done). | Nothing for the control flow. | control flow (N3, done); run input and step results (N4, done) |
-| push | Nothing. | A command step on the forge-git profile and a git route. The git-route spike showed the route works; config generation is N5. | command step (N1), forge routes and profiles (N5), git-route spike (N6) |
+| push | Not possible: a command step cannot reach the git route on loopback, and has no credential of its own. | A network on the forge-git profile and a git route. The git-route spike showed the route works; config generation is N5. | forge routes and profiles (N5); command step (N1, done), git-route spike (N6, done) |
 | open-pr | Nothing. The result path exists (`output`, `export`, `$context`), but no HTTP step produces a result. | An HTTP step, an API route. | HTTP step (N2), forge routes and profiles (N5); run input and step results (N4, done) |
 | intent-check | Runs as an agent step with read-only permissions. The ask is passed in as `$workflow.input.ask`, and the comment text is the step result (`.text`). | Nothing for the data flow. | run input and step results (N4, done) |
 | post-intent-comment | Nothing. An earlier step's text can be read from `$context`, but there is no HTTP step to send it. | An HTTP step. | HTTP step (N2); run input and step results (N4, done) |
@@ -450,7 +472,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 
 | Tag | Title (as in the roadmap) |
 |---|---|
-| N1 | Command step (`run: shell`) in a secret-free sandbox |
+| N1 | Command step (`run: shell`) in a secret-free sandbox (done; no network by default) |
 | N2 | HTTP step (`call: http`) through a gateway route |
 | N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps (done: `if`, `switch`, `then`, `set`, `for` with `while`, `try` with `retry`, `wait`, container data flow; see ADR-0028, Accepted) |
 | N4 | Run input and structured step results (done) |
@@ -459,7 +481,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | N7 | A2A server on the control plane |
 | N8 | Event stream on the control plane |
 | N9 | One run per cell |
-| N10 | Workspace provisioning and git hardening |
+| N10 | Workspace provisioning and git hardening (partly done: the workspace) |
 | N11 | Durable waits |
 
 ### Existing roadmap items this workflow depends on
@@ -478,9 +500,10 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 ### Suggested order
 
 This is a suggestion, not a decision. Run input and structured step results (N4) are done.
-The command step (N1) and control flow (N3) on top of them give clone, commit and test loops
-with no forge. The git-route spike (N6) is done. Forge routes and per-step network profiles
-(N5) and the HTTP step (N2) then give push and pull request. Then the `Waiting` outcome and
+The command step (N1), the workspace (part of N10) and control flow (N3) are done too, and give
+commit and test loops with no forge. The git-route spike (N6) is done. Forge routes and per-step network
+profiles (N5) then give clone and push, and the HTTP step (N2) the pull request. Then the
+`Waiting` outcome and
 the A2A server (N7) put the human in the
 loop. The event stream (N8), one run per cell (N9) and durable waits (N11) follow.
 

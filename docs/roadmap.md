@@ -22,6 +22,9 @@ the design is in [`architecture.md`](architecture.md).
 - Run input, structured step results and runtime expressions (jq through jaq), recorded in
   [ADR-0025](adr/0025-run-input-step-results-and-expressions.md) (roadmap N4). Implemented in
   the engine.
+- The command step (`run: shell`, roadmap N1) and the creation of the workspace (part of N10),
+  recorded in [ADR-0034](adr/0034-command-step.md) (Proposed). See
+  [Figure 14](architecture.md#figure-14-a-command-step-next-to-an-agent-step).
 - Seven spikes. Each lived in `spikes/<name>/` as throwaway code and ended with a proposed ADR.
   - A, `spikes/sandbox-in-pod/`: the sandbox runtime inside a pod. Result:
     [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), with a tight AppArmor profile and a seccomp
@@ -187,14 +190,15 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
       ([ADR-0027](adr/0027-conditional-control-flow.md)). `switch` still refuses the keys.
     - A configurable step-result size limit. It is fixed at 1 MiB now.
 - One cell, one task ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted). The gap
-  analysis, step by step, is in [`reference-workflow.md`](reference-workflow.md). None of it is
-  built.
+  analysis, step by step, is in [`reference-workflow.md`](reference-workflow.md). Of the items
+  below, N1, N3, N4 and N6 are done, and N10 partly.
   - A second reference workflow, [`reference-workflow-monitor.md`](reference-workflow-monitor.md),
     tests the design against a timer-started, mostly-quiet scheduled monitor. Its gap analysis adds
     items for a launcher, run-to-run state and overlapping runs.
   - **Command step (`run: shell`) in a secret-free sandbox** (N1). A deterministic step that runs a
     command, such as git or the test suite, in its own srt sandbox with no harness and no secrets.
-    Today the parser rejects `run`.
+    Done: `run: shell` with a time limit, bounded output, and no network unless
+    `command_allowed_domains` lists hosts. Clone and push through the forge git route wait for N5.
   - **HTTP step (`call: http`) through a gateway route** (N2). A deterministic step where the engine
     makes an HTTP call to the forge through an agentgateway route that injects the token. Today
     the parser rejects any `call` other than `agent-session`.
@@ -231,7 +235,12 @@ The control plane slice is done (see Done). The work in progress is the proxy sl
   - **One run per cell** (N9). Decide whether the engine enforces it, and what a cell does at the
     end of its life.
   - **Workspace provisioning and git hardening** (N10). Who creates the workspace, and how
-    `.git/config` and `.git/hooks` are kept out of reach of agent steps.
+    `.git/config` and `.git/hooks` are kept out of reach of agent steps. Partly done: the engine
+    creates the configured `workspace`. Open: the git hardening against agent steps. Measured in
+    the pod bed, for a later attempt: an srt `denyWrite` on `.git` held against writes, renames,
+    deletes and symlinks. srt masks an absent `.git` and leaves an empty file behind when killed.
+    A hard link made beforehand bypasses it. `git add -A` trips over srt's mask files when srt
+    starts in the repository.
   - **Durable waits** (N11). A `wait` or a `Waiting` run must survive a restart of `serve`. Open.
     Until then, a `wait` and a retry delay start again in full after a restart, unless the next
     attempt already has events ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
