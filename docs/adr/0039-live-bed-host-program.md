@@ -109,8 +109,7 @@ workspace already has). No new third-party crate.
   away with the last slice.
 - The host now needs a Rust toolchain and a linker. The first run compiles the host crate, and
   cargo runs as root and writes `target/` in the repo copy.
-- Nested stage paths under `/var/tmp` are refused, and so is a work directory with a parent
-  that root does not own or that others can write. `container.sh probe` needs a completed `up`
+- Nested stage paths under `/var/tmp` are refused. `container.sh probe` needs a completed `up`
   and no longer makes a builder.
 - `purge` also removes the kubelet seccomp profiles directory when the program made it and it
   is empty, and the AppArmor record directory under `/run/workcell-e2e` once no mode uses the
