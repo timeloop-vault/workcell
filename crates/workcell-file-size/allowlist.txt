@@ -4,12 +4,12 @@
 # Never raise a count or add an entry.
 1746 crates/workcell-config/src/gateway.rs
 2677 crates/workcell-engine/src/acp/session.rs
-3418 crates/workcell-engine/src/engine.rs
+3246 crates/workcell-engine/src/engine.rs
 1210 crates/workcell-engine/src/git_guard/tests.rs
 1440 crates/workcell-engine/tests/acp.rs
 1175 crates/workcell-engine/tests/command.rs
 1269 crates/workcell-engine/tests/control_flow.rs
-1286 crates/workcell-engine/tests/try_catch.rs
+1270 crates/workcell-engine/tests/try_catch.rs
 1112 crates/workcell-live-checks/src/checks/c10.rs
 1045 crates/workcell-live-checks/src/checks/c3.rs
 1493 crates/workcell-live-checks/src/checks/c6.rs

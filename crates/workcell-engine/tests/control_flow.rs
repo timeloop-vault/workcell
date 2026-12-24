@@ -545,23 +545,23 @@ async fn end_in_a_nested_do_cuts_off_every_enclosing_list_and_completes_the_run(
 
 #[tokio::test]
 async fn top_level_exit_and_end_complete_the_run_and_apply_the_workflow_output() {
-    for directive in ["exit", "end"] {
+    for (directive, reason) in [("exit", "exited"), ("end", "ended")] {
         let (log, exec) = setup();
-        let reason = if directive == "exit" {
-            "exited"
-        } else {
-            "ended"
-        };
+        exec.succeed("a", json!({"a": 1}));
         let w = workflow_with(
             "output:\n  as: '${ { got: . } }'\n",
             &[
-                agent_at(2, "a", &format!("then: {directive}")),
+                agent_at(
+                    2,
+                    "a",
+                    &format!("then: {directive}\noutput:\n  as: '${{ .a }}'"),
+                ),
                 agent("b"),
                 agent("c"),
             ],
         );
         let outcome = go(&log, &exec, &w).await;
-        assert_eq!(outcome, completed(json!({"got": "out:a"})));
+        assert_eq!(outcome, completed(json!({"got": 1})));
         assert_eq!(ran(&exec), ["/do/0/a"]);
         assert_eq!(
             sorted_skips(&log),

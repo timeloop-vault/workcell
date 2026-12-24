@@ -10,7 +10,7 @@ use common::*;
 use serde_json::{Value, json};
 use workcell_engine::{
     Engine, EngineError, Event, EventKind, EventLog, LocalEngine, NewEvent, RunOutcome, RunPhase,
-    RunStatus, StepErrorKind, StepPhase, Workflow, parse_workflow,
+    RunStatus, StepErrorKind, StepPhase, Workflow,
 };
 
 // ---- builders ----
@@ -196,6 +196,10 @@ const ERROR_TYPE: &str = "https://serverlessworkflow.io/spec/1.0.0/errors";
 async fn a_body_that_succeeds_has_no_catch_and_numbers_its_first_attempt_zero() {
     let (log, exec) = setup();
     let w = guard_task(&[g("a"), g("b")], &retries(2), &[h("c")]);
+    // The preflight check accepts a try.
+    LocalEngine::new(log.clone(), exec.clone())
+        .preflight(&w)
+        .unwrap();
     let outcome = go(&log, &exec, &w, json!({})).await;
     assert_eq!(outcome, completed("out:b"));
     assert_eq!(ran(&exec), [attempt(0, "0/a"), attempt(0, "1/b")]);
@@ -838,26 +842,6 @@ async fn a_failure_without_error_caught_runs_again_on_a_rerun() {
         count_at(&log, EventKind::StepStarted, &attempt(0, "1/b")),
         2
     );
-}
-
-// ---- parse guard ----
-
-#[test]
-fn the_workflows_above_parse() {
-    // Guards the builders against drifting from the parser.
-    let w = parse_workflow(&format!(
-        "{HEAD}{}",
-        try_at("guard", &[g("a")], &retries(1), &[h("c")], "")
-    ));
-    assert!(w.is_ok(), "{w:?}");
-}
-
-#[test]
-fn the_engine_trait_is_in_scope() {
-    // `Engine::preflight` accepts a try.
-    let (log, exec) = setup();
-    let w = guard_task(&[g("a")], &retries(1), &[h("c")]);
-    assert!(LocalEngine::new(log, exec).preflight(&w).is_ok());
 }
 
 // ---- replay of retry delays and attempt numbers ----

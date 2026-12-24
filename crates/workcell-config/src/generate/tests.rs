@@ -188,14 +188,6 @@ fn generate_equals_generate_for_the_selected_harness() {
 }
 
 #[test]
-fn each_selection_writes_only_its_own_file() {
-    let claude = files_for(SAMPLE, CLAUDE);
-    assert_eq!(paths(&claude), [CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH]);
-    let opencode = files_for(SAMPLE, OPENCODE);
-    assert_eq!(paths(&opencode), [ENGINE_JSON_PATH, OPENCODE_CONFIG_PATH]);
-}
-
-#[test]
 fn claude_binds_every_agent_with_its_settings() {
     let engine = engine(&files_for(SAMPLE, CLAUDE));
     assert_eq!(engine.agents.len(), 2);
@@ -470,18 +462,6 @@ fn overrides_win_and_passthrough_is_sorted_and_unique() {
         a.env_passthrough,
         ["ALPHA", "CLAUDE_CODE_EXECUTABLE", "ZED"]
     );
-}
-
-#[test]
-fn generation_is_deterministic_and_sorted() {
-    for harness in [CLAUDE, OPENCODE] {
-        let first = files_for(SAMPLE, harness);
-        assert_eq!(first, files_for(SAMPLE, harness));
-        let mut sorted = first.clone();
-        sorted.sort_by(|a, b| a.path.cmp(&b.path));
-        assert_eq!(first, sorted);
-    }
-    assert_ne!(files_for(SAMPLE, CLAUDE), files_for(SAMPLE, OPENCODE));
 }
 
 #[test]

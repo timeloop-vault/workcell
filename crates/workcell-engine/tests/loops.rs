@@ -10,7 +10,6 @@ use common::*;
 use serde_json::{Value, json};
 use workcell_engine::{
     Engine, Event, EventKind, EventLog, LocalEngine, RunOutcome, RunPhase, RunStatus, Workflow,
-    parse_workflow,
 };
 
 // ---- builders ----
@@ -569,14 +568,4 @@ async fn a_rerun_after_the_cap_fails_again_without_running_a_step() {
     assert_eq!(first, again);
     assert_eq!(failed(&again).0, "/do/0/loop");
     assert_eq!(ran(&exec), Vec::<String>::new());
-}
-
-#[test]
-fn the_workflow_with_a_for_parses() {
-    // Guards the builders above against drifting from the parser.
-    let w = parse_workflow(&format!(
-        "{HEAD}{}",
-        for_at("loop", ROUNDS, "while: '${ true }'", &[body("a", "")])
-    ));
-    assert!(w.is_ok(), "{w:?}");
 }

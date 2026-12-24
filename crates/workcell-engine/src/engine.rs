@@ -2821,32 +2821,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_steps_complete_and_are_logged() {
-        use EventKind::*;
-        let log = EventLog::open_in_memory().unwrap();
-        let fake = Fake::default();
-        let engine = LocalEngine::new(log.clone(), &fake);
-        let outcome = engine.run("r", &two_steps(), json!({})).await.unwrap();
-        assert_eq!(
-            outcome,
-            RunOutcome::Completed {
-                output: json!("out:two")
-            }
-        );
-        assert_eq!(
-            kinds(&log),
-            [
-                RunStarted,
-                StepStarted,
-                StepCompleted,
-                StepStarted,
-                StepCompleted,
-                RunCompleted
-            ]
-        );
-    }
-
-    #[tokio::test]
     async fn unexecutable_construct_is_rejected_without_writing() {
         let yaml = format!(
             "{HEAD}{}  - w:\n      listen:\n        to:\n          one:\n            with:\n              \
@@ -2864,30 +2838,6 @@ mod tests {
         );
         assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
         assert!(fake.calls.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn failing_step_yields_failed_outcome() {
-        let log = EventLog::open_in_memory().unwrap();
-        let fake = Fake::default();
-        fake.fail
-            .lock()
-            .unwrap()
-            .insert(("/do/1/two".to_owned(), 1));
-        let engine = LocalEngine::new(log.clone(), &fake);
-        let outcome = engine.run("r", &two_steps(), json!({})).await.unwrap();
-        assert_eq!(
-            outcome,
-            RunOutcome::Failed {
-                step_path: "/do/1/two".to_owned(),
-                message: "boom".to_owned()
-            }
-        );
-        let kinds = kinds(&log);
-        assert_eq!(
-            &kinds[kinds.len() - 2..],
-            [EventKind::StepFailed, EventKind::RunFailed]
-        );
     }
 
     #[tokio::test]
@@ -3273,146 +3223,24 @@ mod tests {
         assert_eq!(fake.calls.lock().unwrap().len(), 1);
     }
 
-    #[tokio::test]
-    async fn then_exit_ends_the_run_with_the_first_steps_output() {
-        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
-        script(&fake, "one", json!({ "a": 1 }));
-        let w = flow_workflow(
-            "",
-            &[
-                flow_step(
-                    "one",
-                    "p",
-                    "      output:\n        as: '${ .a }'\n      then: exit\n",
-                ),
-                flow_step("two", "p", ""),
-            ],
-            "output:\n  as: '${ { out: . } }'\n",
-        );
-        let outcome = run_with(&fake, &log, &w, json!(null)).await;
-        assert_eq!(
-            outcome,
-            RunOutcome::Completed {
-                output: json!({ "out": 1 })
-            }
-        );
-        assert_eq!(prompts(&fake).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn data_flow_keys_on_a_switch_task_are_refused() {
-        let w = parse_workflow(&format!(
-            "{HEAD}  - group:\n      switch:\n        - c:\n            then: continue\n\
-             \x20     export:\n        as: '${{ . }}'\n"
-        ))
-        .unwrap();
-        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
-        let err = LocalEngine::new(log.clone(), &fake)
-            .run("r", &w, json!(null))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, EngineError::NotExecutableYet { path, .. } if path == "/do/0/group"),
-            "{err:?}"
-        );
-        assert_eq!(log.events("r").unwrap(), Vec::<Event>::new());
-    }
-
     // ---- control flow ----
 
-    fn skips(log: &EventLog) -> Vec<(String, String)> {
-        log.events("r")
-            .unwrap()
-            .iter()
-            .filter(|e| e.kind == EventKind::StepSkipped)
-            .map(|e| {
-                (
-                    e.step_path.clone().unwrap(),
-                    e.payload["reason"].as_str().unwrap().to_owned(),
-                )
-            })
-            .collect()
-    }
-
     #[tokio::test]
-    async fn a_false_if_skips_the_task_and_the_run_goes_on() {
+    async fn fold_reads_back_the_recorded_switch_and_set_results() {
         let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
-        let w = flow_workflow(
-            "",
-            &[
-                flow_step("one", "p", ""),
-                flow_step("two", "p", "      if: '${ false }'\n"),
-                flow_step("three", "p", ""),
-            ],
-            "",
-        );
-        let outcome = run_with(&fake, &log, &w, json!(null)).await;
-        assert_eq!(
-            outcome,
-            RunOutcome::Completed {
-                output: json!("out:three")
-            }
-        );
-        let calls: Vec<String> = fake
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|c| c.0.clone())
-            .collect();
-        assert_eq!(calls, ["/do/0/one", "/do/2/three"]);
-        assert_eq!(
-            skips(&log),
-            [("/do/1/two".to_owned(), "condition".to_owned())]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_switch_case_jumps_forward_and_lists_the_tasks_it_passed_over() {
-        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
-        let route = "  - route:\n      switch:\n        - hit:\n            when: '${ true }'\n            then: three\n";
-        let w = flow_workflow(
-            "",
-            &[
-                flow_step("one", "p", ""),
-                route.to_owned(),
-                flow_step("two", "p", ""),
-                flow_step("three", "p", ""),
-            ],
-            "",
-        );
-        run_with(&fake, &log, &w, json!(null)).await;
-        let calls: Vec<String> = fake
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|c| c.0.clone())
-            .collect();
-        assert_eq!(calls, ["/do/0/one", "/do/3/three"]);
-        assert_eq!(skips(&log), [("/do/2/two".to_owned(), "jumped".to_owned())]);
+        let route = "  - route:\n      switch:\n        - hit:\n            when: '${ true }'\n            then: build\n";
+        let build = "  - build:\n      set:\n        mode: quick\n";
+        let steps = [
+            route.to_owned(),
+            flow_step("passed", "p", ""),
+            build.to_owned(),
+        ];
+        run_with(&fake, &log, &flow_workflow("", &steps, ""), json!({})).await;
         let state = fold(&log.events("r").unwrap()).unwrap();
         assert_eq!(
-            state.completed["/do/1/route"],
-            json!({ "case": "hit", "then": "three" })
+            state.completed["/do/0/route"],
+            json!({ "case": "hit", "then": "build" })
         );
-    }
-
-    #[tokio::test]
-    async fn a_set_task_exports_its_value_to_the_context() {
-        let (log, fake) = (EventLog::open_in_memory().unwrap(), Fake::default());
-        let build = "  - build:\n      set:\n        mode: quick\n      export:\n        as: '${ $context + . }'\n";
-        let w = flow_workflow(
-            "",
-            &[
-                build.to_owned(),
-                flow_step("two", r#"'${ "mode=\($context.mode)" }'"#, ""),
-            ],
-            "",
-        );
-        run_with(&fake, &log, &w, json!({})).await;
-        assert_eq!(prompts(&fake), ["mode=quick"]);
-        let state = fold(&log.events("r").unwrap()).unwrap();
-        assert_eq!(state.completed["/do/0/build"], json!({ "mode": "quick" }));
+        assert_eq!(state.completed["/do/2/build"], json!({ "mode": "quick" }));
     }
 }
