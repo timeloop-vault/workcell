@@ -262,7 +262,8 @@ will receive secret references, add the real credentials on the way out, and for
 Today nothing generates its config and no sandbox profile has a route to it. The decision is
 agentgateway as a separate process in the same container (not a sidecar container), run under a
 mandatory hardening baseline
-([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Per-tool MCP rules would be enforced here, not in the engine
+([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Per-tool MCP
+rules would be enforced here, not in the engine
 ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted).
 
 **Model proxy.** Same idea for model APIs, including streamed (SSE) responses. It is agentgateway
@@ -286,10 +287,9 @@ loopback or to the container's own addresses. The proposed answer is to bind the
 loopback port, the container's own addresses and every unlisted name stay refused (Figure 7;
 [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). Only the agent profile
 gets this entry. The key is read by
-reference, from a mounted file. Measured end to end with a stub upstream and a fake key, including
-one engine-driven Claude Code step under srt; a real upstream is not tested. The subscription
-form and the management block were measured separately with a stub and fake credentials; a real
-subscription token through agentgateway is not tested.
+reference, from a mounted file. Measured first with a stub upstream and fake credentials, then live
+on 2026-12-20 against the real API: real Claude Code under srt, with a real subscription token held
+by agentgateway (ADR-0018 and ADR-0020; Figure 7).
 
 **Forge routes.** The forge credential stays in agentgateway
 ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)). The git route is built: with a
@@ -314,7 +314,8 @@ target. It would allow CONNECT to listed hosts, refuse the rest and hold no secr
 can write its listener (`model_proxy.gateway.egress`, off by default), but nothing sends traffic
 to it: the srt settings the engine writes name no upstream proxy. The pod's own egress is not
 restricted either. The model proxy calls its upstream directly, with the secret injected. Known
-gaps of the target: the egress is CONNECT-only, and it is open which agentgateway artifact goes into the image (its release binary is static musl, upstream's
+gaps of the target: the egress is CONNECT-only, and it is open which agentgateway
+artifact goes into the image (its release binary is static musl, upstream's
 container image is glibc-based) and whether the musl binary behaves the same there.
 
 **Generator.** Turns the generic config into the files a specific harness needs, plus the engine
@@ -483,7 +484,7 @@ by default, and only the git route with the forge-git profile.*
    the model API upstream. The credential is an `x-api-key` header (API key, measured in
    ADR-0018) or an `Authorization: Bearer` header (subscription token, ADR-0011), read from a
    file or variable by reference. The subscription form was measured with a stub and fake
-   credentials (ADR-0020); a real subscription token through agentgateway is not tested.
+   credentials, then live with a real subscription token on 2026-12-20 (ADR-0020).
 8. The harness's other traffic goes through srt's proxy, which enforces the agent profile's
    allowlist and connects to the listed hosts directly. This is the only egress layer that is built.
 9. Target, not built: srt's proxy sends that traffic on to the edge egress, which lets a connection
@@ -491,7 +492,8 @@ by default, and only the git route with the forge-git profile.*
    holds no secret. agentgateway runs under a hardening baseline
    ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). The upstreams
    (model APIs, MCP servers) are outside the pod. The egress listener is generated only when
-   `model_proxy.gateway.egress` is set, and nothing sends traffic to it yet. It is off by default, because agentgateway 1.8.1 cannot bind it to loopback (ADR-0023).
+   `model_proxy.gateway.egress` is set, and nothing sends traffic to it yet. It is off by
+   default, because agentgateway 1.8.1 cannot bind it to loopback (ADR-0023).
 10. The control plane (`workcell serve`) starts agentgateway before it accepts runs, watches it,
     and shuts down if it dies (dashed: lifecycle, not a call path; Figure 10,
     [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted).
@@ -537,14 +539,14 @@ flowchart LR
     GENR -.->|"5. write, if opencode is selected"| OCJ
     GENR -.->|"6. write, if model_proxy has a gateway section"| PXY
     GENR -.->|"7. later"| MPX
-    EJ -->|"8. loader built, not wired yet"| ENG
+    EJ -->|"8. loaded by workcell serve"| ENG
     ENG -->|"9. env pair OPENCODE_CONFIG_CONTENT"| OC
     ENG -->|"10. writes the same settings at session start"| SESS
 ```
 
 *Figure 2: the generator reads the config directory, takes the selected harness from the file or
-the `--harness` flag, and writes a fixed output tree with one harness file, not both. The engine
-can load `engine.json` (loader built, not wired yet); the opencode config reaches opencode through
+the `--harness` flag, and writes a fixed output tree with one harness file, not both. `workcell
+serve` loads `engine.json` for the engine; the opencode config reaches opencode through
 the engine's environment; the engine writes the Claude Code settings into the session home. The
 harness files in the tree are reference copies.*
 
@@ -1853,10 +1855,10 @@ policy (ADR-0013).
 - **agentgateway bearer injection.** The generator now emits it (`model_proxy.gateway.auth:
   subscription`), and it was measured against agentgateway with a stub and fake credentials
   ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md)).
-  The generated files were also run as written, including a token file with a trailing newline.
-  Still open: confirm it against the real upstream with a real subscription token and a real
-  Claude Code client, and the OAuth client-credentials path once a stable agentgateway release
-  has it.
+  The generated files were also run as written, including a token file with a trailing newline. The
+  live run of 2026-12-20 confirmed it against the real upstream with a real subscription token and
+  real Claude Code. Still open: the OAuth client-credentials path once a stable agentgateway
+  release has it.
 - **ACP adapter auth path.** How the Claude Code ACP adapter takes its token and base URL, so the
   placeholder and the proxy hold end to end.
 - **Model proxy reachable through srt.** Decided by
@@ -1941,9 +1943,9 @@ policy (ADR-0013).
   measured ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)), and git through srt's proxy
   was measured against a plain git server
   ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), M2). The generated files
-  ran under srt in container mode on 2026-12-23 (ADR-0037, "Live results"). Still open: pod mode,
-  which is not tested with this change, permanent live checks, a real forge, and the API route with
-  the HTTP step.
+  ran under srt in container mode on 2026-12-23 (ADR-0037, "Live results"). The live bed's checks 9
+  (git route) and 10 (`.git` protection) are permanent and passed there. Still open: pod mode,
+  which is not tested with this change, a real forge, and the API route with the HTTP step.
 - **Forge route exposure.** The forge routes are unauthenticated loopback listeners, so any
   process in the container outside srt can use them
   ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).

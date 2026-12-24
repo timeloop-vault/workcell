@@ -29,10 +29,11 @@ README.md  CONTRIBUTING.md  SECURITY.md
 .githooks/                pre-commit and pre-push hooks, enabled by `just hooks`
 Cargo.toml                workspace root (edition 2024, resolver 3)
 rustfmt.toml  justfile  .gitignore  .gitleaks.toml
-crates/workcell/          binary crate `workcell` (`generate`; `serve`, the REST control plane)
+crates/workcell/          binary crate `workcell` (`generate`; `serve`, the REST control plane;
+                          `git-guard`, a hidden helper that the engine runs as the harness uid)
 crates/workcell-engine/   lib: workflow engine, SQLite event log, run registry and run status,
-                          permission policy, ACP step executor, harness environment (session
-                          dirs, srt launch), engine config loader
+                          permission policy, ACP step executor, command step runner, harness
+                          environment (session dirs, srt launch), git guard, engine config loader
 crates/workcell-workflow/ lib: workflow model, strict YAML parser, expressions, static checks,
                           step paths, source positions, task addresses, text edits; no async,
                           storage or process dependencies, builds for wasm32

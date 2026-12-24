@@ -32,17 +32,17 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build
-        run: cargo build --workspace
+        run: cargo build --workspace --locked
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Format
         run: cargo fmt --check
       - name: File size
         run: cargo run -q --locked -p workcell-file-size
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: Build workflow crate for wasm
-        run: cargo build -p workcell-workflow --target wasm32-unknown-unknown
+        run: cargo build -p workcell-workflow --locked --target wasm32-unknown-unknown
 
   # The editor is outside the workspace so that `check` stays light. This job compiles GPUI and
   # is separate for that reason. Mirrors `just editor-check`.
