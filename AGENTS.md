@@ -25,7 +25,8 @@ beside the workspace.
 AGENTS.md                 canonical agent/contributor guidelines
 CLAUDE.md                 short; points to AGENTS.md
 README.md  CONTRIBUTING.md  SECURITY.md
-.github/workflows/ci.yml  CI: `just check`, `just wasm`, editor, shellcheck, gitleaks; on Linux
+.github/workflows/ci.yml  CI: `just check`, `just wasm`, `just outside-tests`, editor,
+                          shellcheck, gitleaks; on Linux
 .githooks/                pre-commit and pre-push hooks, enabled by `just hooks`
 Cargo.toml                workspace root (edition 2024, resolver 3)
 rustfmt.toml  justfile  .gitignore  .gitleaks.toml
@@ -81,6 +82,13 @@ rounds; `just stress 16 5` for less). It loads the machine fully while it runs. 
 `just check` and CI does not run it. To stress only some test binaries, run
 `cargo run -p workcell-stress -- --filter <part of the name>`; a name is
 `<package>.<kind>.<target>`, such as `workcell.test.serve`. Logs go under `target/stress/`.
+It does not run ignored tests; repeat those by hand.
+
+`just outside-tests` runs the tests that need a program a machine may lack: a real agentgateway,
+git and setsid. A normal `cargo test` and `just check` report these tests as ignored. Set
+`AGENTGATEWAY_BIN` for one command, such as
+`AGENTGATEWAY_BIN=/usr/local/bin/agentgateway just outside-tests`. Without a program that a test
+needs, the test fails.
 
 `just shellcheck` runs [shellcheck](https://github.com/koalaman/shellcheck) on the tracked shell
 scripts in `scripts/` and `.githooks/`. Spikes are left out. It is not part of `just check`, and
@@ -150,6 +158,9 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 - Unit tests sit next to the code in `#[cfg(test)]` modules.
 - Integration tests go in each crate's `tests/` directory.
 - New behaviour comes with tests.
+- A test that needs a program a machine may lack is `#[ignore = "reason"]`, never an early return
+  that passes. It fails when run without the program. Add it to `just outside-tests` and to the
+  same step in `.github/workflows/ci.yml`: the test binary and the test name.
 - Fixtures never contain real secrets.
 
 ### No flaky tests
@@ -232,12 +243,12 @@ full history, on Linux. The workflow is `.github/workflows/ci.yml`. Actions are 
 SHA and the workflow has read-only permissions. Keep it that way. Pin a new action by its full SHA,
 with the tag in a comment. A separate job, `editor`, builds, tests, format-checks and lints
 `workcell-editor`. Build, test, clippy and the file size check use `--locked`; `cargo fmt` has no
-such flag. It opens no
-window. The job `shellcheck` runs the command of `just shellcheck` with the shellcheck that comes
-with the `ubuntu-latest` runner image, prints its version and fails if it is missing. The same job
-then runs the command of `just driver-test`. The `check`,
-`editor` and `shellcheck` jobs have a 60 minute job timeout. It is the only thing that stops a hung
-test, since tests carry no time limits.
+such flag. It opens no window. The `check` job also installs a pinned, checksum-verified
+agentgateway and runs the tests of `just outside-tests`, requiring each one by name to pass. The job
+`shellcheck` runs the command of `just shellcheck` with the shellcheck that comes with the
+`ubuntu-latest` runner image, prints its version and fails if it is missing. The same job then runs
+the command of `just driver-test`. The `check`, `editor` and `shellcheck` jobs have a 60 minute job
+timeout. It is the only thing that stops a hung test, since tests carry no time limits.
 
 ## Decisions and ADRs
 

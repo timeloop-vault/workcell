@@ -480,15 +480,8 @@ async fn a_workspace_that_goes_away_before_the_command_fails_under_both_settings
 }
 
 #[tokio::test]
+#[ignore = "needs git on PATH; run with `just outside-tests`"]
 async fn git_commits_files_in_a_subdirectory_of_the_workspace() {
-    if std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipped: git is not on PATH");
-        return;
-    }
     let rig = Rig::new("subdir-git");
     let script = "mkdir sub && cd sub && git init -q . && echo a > one && echo b > two && \
                   git add -A && git -c user.name=cell -c user.email=cell@example.com \
@@ -1060,15 +1053,8 @@ async fn inner_start_directory() {
 }
 
 #[tokio::test]
+#[ignore = "needs setsid on PATH; run with `just outside-tests`"]
 async fn a_process_that_left_the_group_does_not_hold_up_the_step() {
-    if std::process::Command::new("setsid")
-        .arg("true")
-        .status()
-        .is_err()
-    {
-        eprintln!("skipped: setsid is not on PATH");
-        return;
-    }
     let rig = Rig::new("setsid");
     // The shell waits until the helper has its own session, out of reach of the group signals, and
     // gives up when the helper ends without saying so.

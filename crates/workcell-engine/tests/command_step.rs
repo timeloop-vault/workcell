@@ -342,15 +342,8 @@ async fn a_missing_workspace_is_created_before_the_first_step() {
 }
 
 #[tokio::test]
+#[ignore = "needs git on PATH; run with `just outside-tests`"]
 async fn a_command_step_makes_a_commit_in_a_new_workspace() {
-    if std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipped: git is not on PATH");
-        return;
-    }
     let rig = Rig::new("real-git");
     std::fs::remove_dir(rig.dir.join("work")).unwrap();
     let script = "git init -q . && git -c user.name=Example -c user.email=user@example.com \

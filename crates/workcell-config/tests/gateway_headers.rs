@@ -2,10 +2,11 @@
 //!
 //! The generated agentgateway config is run by a real agentgateway in front of a stub HTTP
 //! server, and the headers the stub receives are compared with what the allowlist promises. It
-//! runs only when `AGENTGATEWAY_BIN` names an agentgateway executable; otherwise it prints a
-//! skip line and passes:
+//! needs an agentgateway executable named by `AGENTGATEWAY_BIN`, so it is ignored by default and,
+//! when asked for, fails without the variable. `just outside-tests` runs it, and so does CI. To
+//! run it directly:
 //!
-//! `AGENTGATEWAY_BIN=/usr/local/bin/agentgateway cargo test -p workcell-config --test gateway_headers -- --nocapture`
+//! `AGENTGATEWAY_BIN=/usr/local/bin/agentgateway cargo test -p workcell-config --test gateway_headers -- --ignored --nocapture`
 //!
 //! The readiness (15021) and stats (15020) ports are fixed in the generated config. The test
 //! rewrites them, and every other port it hands to the gateway, to ports it has claimed, so it
@@ -434,11 +435,10 @@ fn run_variant(bin: &str, variant: &Variant) {
 }
 
 #[test]
+#[ignore = "needs a real agentgateway, named by AGENTGATEWAY_BIN; run with `just outside-tests`"]
 fn the_header_allowlist_is_active_in_a_real_agentgateway() {
-    let Some(bin) = std::env::var_os("AGENTGATEWAY_BIN") else {
-        eprintln!("SKIP gateway_headers: AGENTGATEWAY_BIN is not set");
-        return;
-    };
+    let bin = std::env::var_os("AGENTGATEWAY_BIN")
+        .expect("AGENTGATEWAY_BIN must name an agentgateway executable");
     let bin = bin.to_string_lossy().into_owned();
     let variants = [
         Variant {

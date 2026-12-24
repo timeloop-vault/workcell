@@ -16,7 +16,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Mirrors `just check` and `just wasm`.
+  # Mirrors `just check`, `just wasm` and `just outside-tests`.
   check:
     runs-on: ubuntu-latest
     # Tests carry no time limits of their own, so this stops a hang.
@@ -35,6 +35,36 @@ jobs:
         run: cargo build --workspace --locked
       - name: Test
         run: cargo test --workspace --locked
+      # The same pin is in scripts/live-e2e/Dockerfile; change both together.
+      - name: Install agentgateway
+        env:
+          AGW_VERSION: v1.8.1
+          AGW_SHA256: 69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191
+        run: |
+          set -eu
+          curl -fsSL -o "$RUNNER_TEMP/agentgateway" \
+            "https://github.com/agentgateway/agentgateway/releases/download/${AGW_VERSION}/agentgateway-linux-amd64"
+          echo "${AGW_SHA256}  $RUNNER_TEMP/agentgateway" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/agentgateway"
+      # cargo passes a run or filter that matches no test, so each name is checked in the output.
+      - name: Tests that need an outside program
+        env:
+          AGENTGATEWAY_BIN: ${{ runner.temp }}/agentgateway
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked --no-fail-fast --test gateway_headers --test command \
+            --test command_step -- --ignored | tee "$RUNNER_TEMP/outside-tests.log"
+          for name in \
+            the_header_allowlist_is_active_in_a_real_agentgateway \
+            git_commits_files_in_a_subdirectory_of_the_workspace \
+            a_process_that_left_the_group_does_not_hold_up_the_step \
+            a_command_step_makes_a_commit_in_a_new_workspace
+          do
+            if ! grep -qxF "test $name ... ok" "$RUNNER_TEMP/outside-tests.log"; then
+              echo "::error::test $name did not run and pass"
+              exit 1
+            fi
+          done
       - name: Format
         run: cargo fmt --check
       - name: File size

@@ -53,7 +53,8 @@ RUN curl -fsSL -o /tmp/opencode.tar.gz \
     && test "$(opencode --version)" = "opencode ${OPENCODE_VERSION}"
 
 # agentgateway v1.8.1, Linux amd64, from the public release. The sha256 is pinned: the build fails
-# on any other content.
+# on any other content. The same version and sha256 are in .github/workflows/ci.yml; change both
+# together.
 ARG AGW_VERSION=v1.8.1
 ARG AGW_SHA256=69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191
 RUN curl -fsSL -o /tmp/agentgateway \

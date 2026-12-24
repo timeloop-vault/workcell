@@ -23,6 +23,8 @@ and rebased on `main`. One logical change per commit.
 - `just check` runs build, test, fmt check, the file size check and clippy with warnings denied.
 - `just wasm` builds `workcell-workflow` for wasm32. Run it when you change that crate. It needs
   `rustup target add wasm32-unknown-unknown` once.
+- `just outside-tests` runs the ignored tests that need git, setsid and a real agentgateway. Set
+  `AGENTGATEWAY_BIN` to the agentgateway binary. CI runs these tests on every PR.
 - `just leaks` scans the full history with
   [gitleaks](https://github.com/gitleaks/gitleaks#installing). Install gitleaks first.
 - `just shellcheck` checks the shell scripts in `scripts/` and `.githooks/`. Run it when you change
