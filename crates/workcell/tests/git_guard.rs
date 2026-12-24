@@ -3,32 +3,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
-
-/// A unique directory under the system temp dir, removed on drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "workcell-git-guard-bin-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        TempDir(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use workcell_testkit::TempDir;
 
 /// A repository with the working tree `worktree`. Returns its `.git`.
 fn repo(worktree: &Path) -> PathBuf {
@@ -64,8 +41,8 @@ fn deny(git: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn a_plan_is_one_json_object_and_exit_code_0() {
-    let temp = TempDir::new();
-    let work = temp.0.join("work");
+    let temp = TempDir::new("git-guard");
+    let work = temp.join("work");
     let git = repo(&work);
     let output = workcell(&["git-guard", "--cwd", text(&work)]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -78,8 +55,8 @@ fn a_plan_is_one_json_object_and_exit_code_0() {
 
 #[test]
 fn with_a_workspace_the_plan_covers_the_workspace() {
-    let temp = TempDir::new();
-    let work = temp.0.join("work");
+    let temp = TempDir::new("git-guard");
+    let work = temp.join("work");
     let git = repo(&work.join("sibling"));
     let cwd = work.join("other");
     std::fs::create_dir(&cwd).unwrap();
@@ -91,11 +68,11 @@ fn with_a_workspace_the_plan_covers_the_workspace() {
 #[cfg(unix)]
 #[test]
 fn a_refusal_is_one_json_object_and_exit_code_3() {
-    let temp = TempDir::new();
-    let work = temp.0.join("work");
+    let temp = TempDir::new("git-guard");
+    let work = temp.join("work");
     let config = repo(&work).join("config");
     std::fs::remove_file(&config).unwrap();
-    std::os::unix::fs::symlink(temp.0.join("outside"), &config).unwrap();
+    std::os::unix::fs::symlink(temp.join("outside"), &config).unwrap();
     let output = workcell(&["git-guard", "--cwd", text(&work)]);
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     assert_eq!(
@@ -112,8 +89,8 @@ fn assert_usage_error(args: &[&str]) {
 
 #[test]
 fn wrong_arguments_give_the_usage_exit_code_and_no_answer() {
-    let temp = TempDir::new();
-    let path = text(&temp.0);
+    let temp = TempDir::new("git-guard");
+    let path = text(temp.path());
     assert_usage_error(&["git-guard"]);
     assert_usage_error(&["git-guard", "--cwd"]);
     assert_usage_error(&["git-guard", "--workspace", path]);

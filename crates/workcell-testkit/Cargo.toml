@@ -1,0 +1,11 @@
+# Shared test support. It is only ever a dev-dependency, and it depends on no workspace crate, so
+# every crate's tests can use it without a cycle.
+[package]
+name = "workcell-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

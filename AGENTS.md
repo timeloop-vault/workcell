@@ -43,6 +43,8 @@ crates/workcell-file-size/ bin: the file size check and its allowlist; behind `j
 crates/workcell-live-checks/ lib+bin: the live end-to-end checks, and the bed's start, stop,
                           egress wait, config rendering and isolation probe
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
+crates/workcell-testkit/  lib: temporary directories, port claims and the spawn lock for tests;
+                          only ever a dev-dependency, depends on no workspace crate
 crates/workcell-editor/   bin+lib: visual editor canvas prototype on GPUI; excluded from the
                           workspace, own Cargo.lock; checked with `just editor-check`
 docs/architecture.md      components, data flows, Mermaid diagram, open questions, spikes

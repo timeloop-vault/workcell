@@ -4,12 +4,6 @@ mod api;
 mod git_guard;
 mod serve;
 
-/// Held while a unit test spawns a process or briefly listens on a readiness address. On Unix a
-/// child forked in between has a copy of the listener until it execs, so the address would still
-/// answer after the test dropped it.
-#[cfg(test)]
-static SPAWN_OR_LISTEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;

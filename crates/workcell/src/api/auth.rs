@@ -192,35 +192,17 @@ pub(super) async fn require_bearer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use workcell_testkit::TempDir;
 
     const TOKEN: &str = "test-token-not-a-real-secret-0123456789abcdef";
 
-    /// A directory of one test, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("workcell-auth-test-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-
-        /// Writes a token file that only the owner can access.
-        fn write(&self, name: &str, content: &[u8]) -> PathBuf {
-            let path = self.0.join(name);
-            std::fs::write(&path, content).unwrap();
-            #[cfg(unix)]
-            set_mode(&path, 0o600);
-            path
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    /// Writes a token file that only the owner can access.
+    fn write_private(dir: &TempDir, name: &str, content: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        dir.write(name, content);
+        #[cfg(unix)]
+        set_mode(&path, 0o600);
+        path
     }
 
     #[cfg(unix)]
@@ -232,7 +214,7 @@ mod tests {
     /// Writes `content` to a file only the owner can access, loads it and removes it.
     fn load(tag: &str, content: &[u8]) -> Result<ApiToken, TokenError> {
         let dir = TempDir::new(tag);
-        ApiToken::from_file(&dir.write("token", content))
+        ApiToken::from_file(&write_private(&dir, "token", content))
     }
 
     /// A recognisable fake token of `len` characters.
@@ -331,7 +313,7 @@ mod tests {
     #[test]
     fn a_missing_file_is_refused_naming_the_path() {
         let dir = TempDir::new("missing");
-        let path = dir.0.join("no-such-token");
+        let path = dir.join("no-such-token");
         let error = ApiToken::from_file(&path).unwrap_err();
         assert!(matches!(error, TokenError::Read { .. }), "{error}");
         assert!(error.to_string().contains("no-such-token"), "{error}");
@@ -342,7 +324,7 @@ mod tests {
     #[test]
     fn a_file_that_group_or_others_can_access_is_refused() {
         let dir = TempDir::new("modes");
-        let path = dir.write("token", TOKEN.as_bytes());
+        let path = write_private(&dir, "token", TOKEN.as_bytes());
         for mode in [0o644, 0o640, 0o604, 0o660, 0o601, 0o610] {
             set_mode(&path, mode);
             let error = ApiToken::from_file(&path).unwrap_err();
@@ -363,7 +345,7 @@ mod tests {
     #[test]
     fn a_directory_is_refused() {
         let dir = TempDir::new("directory");
-        let path = dir.0.join("token");
+        let path = dir.join("token");
         std::fs::create_dir(&path).unwrap();
         set_mode(&path, 0o700);
         let error = ApiToken::from_file(&path).unwrap_err();
@@ -375,12 +357,10 @@ mod tests {
     #[test]
     fn a_fifo_is_refused_without_waiting_for_a_writer() {
         let dir = TempDir::new("fifo");
-        let path = dir.0.join("token");
+        let path = dir.join("token");
         let made = {
             // No spawn while another test listens briefly on a readiness address.
-            let _no_listener = crate::SPAWN_OR_LISTEN
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _no_listener = workcell_testkit::spawning();
             std::process::Command::new("mkfifo")
                 .args(["-m", "600"])
                 .arg(&path)
@@ -398,8 +378,8 @@ mod tests {
     #[test]
     fn a_symlink_is_judged_by_the_file_it_points_to() {
         let dir = TempDir::new("symlink");
-        let target = dir.write("target", TOKEN.as_bytes());
-        let link = dir.0.join("link");
+        let target = write_private(&dir, "target", TOKEN.as_bytes());
+        let link = dir.join("link");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(
             ApiToken::from_file(&link)

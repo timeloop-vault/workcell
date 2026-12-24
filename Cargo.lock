@@ -1916,6 +1916,7 @@ dependencies = [
  "uuid",
  "workcell-config",
  "workcell-engine",
+ "workcell-testkit",
 ]
 
 [[package]]
@@ -1971,6 +1972,10 @@ dependencies = [
  "anyhow",
  "serde_json",
 ]
+
+[[package]]
+name = "workcell-testkit"
+version = "0.0.0"
 
 [[package]]
 name = "workcell-workflow"

@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use workcell_testkit::TempDir;
+
 const VALID: &str = "version: 1
 harness: claude-code
 harnesses:
@@ -45,24 +47,6 @@ agents:
       read: allow
 ";
 
-/// A unique directory under the system temp dir, removed on drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("workcell-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        TempDir(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn generate(config_dir: &Path, out_dir: &Path) -> Output {
     generate_with(&[], config_dir, out_dir)
 }
@@ -79,10 +63,10 @@ fn generate_with(flags: &[&str], config_dir: &Path, out_dir: &Path) -> Output {
 
 /// Writes `yaml` as `workcell.yaml` in a fresh `config` dir and returns `(config, out)` paths.
 fn setup(tmp: &TempDir, yaml: &str) -> (PathBuf, PathBuf) {
-    let config = tmp.0.join("config");
+    let config = tmp.join("config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("workcell.yaml"), yaml).unwrap();
-    (config, tmp.0.join("out"))
+    (config, tmp.join("out"))
 }
 
 fn first_line(output: &Output) -> String {
@@ -171,8 +155,8 @@ fn an_agent_that_names_a_harness_is_rejected() {
 #[test]
 fn generate_never_echoes_an_inline_secret_and_writes_nothing() {
     let tmp = TempDir::new("secret");
-    let config = tmp.0.join("config");
-    let out = tmp.0.join("out");
+    let config = tmp.join("config");
+    let out = tmp.join("out");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("workcell.yaml"),
@@ -193,8 +177,8 @@ fn generate_never_echoes_an_inline_secret_and_writes_nothing() {
 #[test]
 fn generate_rejects_an_invalid_config_and_writes_nothing() {
     let tmp = TempDir::new("bad");
-    let config = tmp.0.join("config");
-    let out = tmp.0.join("out");
+    let config = tmp.join("config");
+    let out = tmp.join("out");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("workcell.yaml"), INVALID).unwrap();
 
@@ -257,10 +241,10 @@ fn generate_writes_the_agentgateway_config_for_a_gateway() {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../workcell-config/tests/fixtures/gateway");
     let tmp = TempDir::new("gateway");
-    let config = tmp.0.join("config");
+    let config = tmp.join("config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::copy(fixture.join("workcell.yaml"), config.join("workcell.yaml")).unwrap();
-    let out = tmp.0.join("out");
+    let out = tmp.join("out");
 
     let output = generate(&config, &out);
     assert!(output.status.success(), "{output:?}");

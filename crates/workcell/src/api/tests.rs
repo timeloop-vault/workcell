@@ -16,6 +16,7 @@ use workcell_engine::{
     RunRegistry, RunStatus, SandboxConfig, StepError, StepExecutor, StepOutput, StepRequest,
     Workflow, parse_workflow,
 };
+use workcell_testkit::TempDir;
 
 use super::{ApiToken, WorkflowMap, is_valid_run_id, openapi, router};
 use crate::serve::command_runner;
@@ -418,11 +419,8 @@ async fn a_forge_git_step_the_config_cannot_serve_is_422_and_names_the_step() {
         (SandboxConfig::None {}, "needs the srt sandbox"),
     ] {
         // Never created: the start is refused before anything is prepared.
-        let dir = std::env::temp_dir().join(format!(
-            "workcell-api-forge-{}-{}",
-            std::process::id(),
-            want.len()
-        ));
+        let temp = TempDir::new("api-forge");
+        let dir = temp.join("never-created");
         let log = EventLog::open_in_memory().unwrap();
         let runner = CommandRunner::new(
             HarnessEnvironment {
@@ -475,7 +473,8 @@ async fn a_forge_git_step_the_config_cannot_serve_is_422_and_names_the_step() {
 #[tokio::test]
 async fn the_git_route_of_the_config_makes_a_forge_git_step_runnable() {
     // Never created: the wait step holds the run before the command step prepares anything.
-    let dir = std::env::temp_dir().join(format!("workcell-api-route-{}", std::process::id()));
+    let temp = TempDir::new("api-route");
+    let dir = temp.join("never-created");
     let config = EngineConfig::from_json(
         &json!({
             "version": 1,

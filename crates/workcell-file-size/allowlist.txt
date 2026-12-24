@@ -22,6 +22,6 @@
 1505 crates/workcell-workflow/src/parse/tests.rs
 1125 crates/workcell-workflow/tests/diagnostics.rs
 1885 crates/workcell-workflow/tests/edits.rs
-1132 crates/workcell/src/api/tests.rs
-1460 crates/workcell/src/serve/tests.rs
-1749 crates/workcell/tests/serve.rs
+1131 crates/workcell/src/api/tests.rs
+1438 crates/workcell/src/serve/tests.rs
+1685 crates/workcell/tests/serve.rs

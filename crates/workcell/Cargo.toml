@@ -38,5 +38,6 @@ test = false
 doc = false
 
 [dev-dependencies]
+workcell-testkit.workspace = true
 tower.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "time", "macros", "sync"] }

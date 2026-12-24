@@ -13,12 +13,12 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use workcell_engine::{EventKind, EventLog, NewEvent, parse_workflow};
+use workcell_testkit::{PortClaim, TempDir, claim_port, spawning};
 
 /// The pause between two looks at something a test waits for. It cannot change a result.
 const POLL: Duration = Duration::from_millis(50);
@@ -29,34 +29,6 @@ const GATEWAY_BEHAVIOUR: &str = "gateway-behaviour.json";
 const WORKFLOW_NAME: &str = "demo";
 
 const TOKEN: &str = "test-token-not-a-real-secret-0123456789abcdef";
-
-/// A unique directory under the system temp dir, removed on drop.
-struct TempDir(PathBuf);
-
-static COUNTER: AtomicU32 = AtomicU32::new(0);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "workcell-serve-it-{tag}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// The fake ACP agent is a binary of `workcell-engine`, so Cargo does not hand its path to this
 /// crate's tests. `cargo build --workspace` and `cargo test --workspace` put it next to `workcell`.
@@ -84,16 +56,10 @@ fn json_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string is valid JSON")
 }
 
-/// Read-held while a test spawns a process, write-held while one briefly listens on a readiness
-/// address. On Unix a child forked in between has a copy of the listener until it execs, so the
-/// address would still answer after the test dropped it. Every spawn in this file goes through
-/// `spawn`. The same rule is in the unit tests of `src/serve/gateway.rs`.
-static SPAWN_OR_LISTEN: RwLock<()> = RwLock::new(());
-
+/// Every spawn in this file goes through here: the spawn guard keeps it apart from a brief listen
+/// on a claimed port, see `workcell_testkit::spawning`.
 fn spawn(command: &mut Command) -> Child {
-    let _no_listener = SPAWN_OR_LISTEN
-        .read()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _no_listener = spawning();
     command.spawn().expect("spawn a child process")
 }
 
@@ -116,14 +82,6 @@ fn terminate(pid: u32) -> std::process::ExitStatus {
         .expect("run kill")
 }
 
-/// Listens on `addr` and stops again. Works only when no process has the address.
-fn listen_briefly(addr: SocketAddr) -> std::io::Result<()> {
-    let _no_spawn = SPAWN_OR_LISTEN
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
-    std::net::TcpListener::bind(addr).map(drop)
-}
-
 /// A world for one test: an engine config for the fake agent, one workflow `demo` with one
 /// agent-session step, and a database path.
 struct World {
@@ -133,21 +91,21 @@ struct World {
 impl World {
     fn new(tag: &str, scenario: &Value) -> Self {
         let dir = TempDir::new(tag);
-        std::fs::create_dir_all(dir.path("workflows")).unwrap();
-        std::fs::create_dir_all(dir.path("sessions")).unwrap();
-        std::fs::create_dir_all(dir.path("agent")).unwrap();
-        std::fs::write(dir.path("scenario.json"), scenario.to_string()).unwrap();
+        std::fs::create_dir_all(dir.join("workflows")).unwrap();
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        std::fs::create_dir_all(dir.join("agent")).unwrap();
+        std::fs::write(dir.join("scenario.json"), scenario.to_string()).unwrap();
         let config = json!({
             "version": 1,
-            "sessions_root": dir.path("sessions").to_string_lossy(),
+            "sessions_root": dir.join("sessions").to_string_lossy(),
             "sandbox": {"kind": "none"},
             "agents": {
                 "coder": {
                     "harness": "claude-code",
                     "command": fake_agent().to_string_lossy(),
                     "args": [
-                        dir.path("scenario.json").to_string_lossy(),
-                        dir.path("agent").to_string_lossy()
+                        dir.join("scenario.json").to_string_lossy(),
+                        dir.join("agent").to_string_lossy()
                     ],
                     "env_passthrough": [],
                     "env_fixed": {},
@@ -155,33 +113,33 @@ impl World {
                 }
             }
         });
-        std::fs::write(dir.path("engine.json"), config.to_string()).unwrap();
-        std::fs::write(dir.path("token"), format!("{TOKEN}\n")).unwrap();
+        std::fs::write(dir.join("engine.json"), config.to_string()).unwrap();
+        std::fs::write(dir.join("token"), format!("{TOKEN}\n")).unwrap();
         // serve refuses a token file that group or others can access.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir.path("token"), std::fs::Permissions::from_mode(0o600))
+            std::fs::set_permissions(dir.join("token"), std::fs::Permissions::from_mode(0o600))
                 .unwrap();
         }
-        std::fs::write(dir.path("workflows").join("demo.yaml"), workflow_text(&dir)).unwrap();
+        std::fs::write(dir.join("workflows").join("demo.yaml"), workflow_text(&dir)).unwrap();
         Self { dir }
     }
 
     fn config(&self) -> PathBuf {
-        self.dir.path("engine.json")
+        self.dir.join("engine.json")
     }
 
     fn workflows(&self) -> PathBuf {
-        self.dir.path("workflows")
+        self.dir.join("workflows")
     }
 
     fn db(&self) -> PathBuf {
-        self.dir.path("log.sqlite3")
+        self.dir.join("log.sqlite3")
     }
 
     fn token_file(&self) -> PathBuf {
-        self.dir.path("token")
+        self.dir.join("token")
     }
 
     /// Start `serve` on `127.0.0.1:0` with this world's files.
@@ -205,13 +163,13 @@ impl World {
             "--listen",
             "127.0.0.1:0",
         ]);
-        server.gateway_behaviour = Some(self.dir.path(GATEWAY_BEHAVIOUR));
+        server.gateway_behaviour = Some(self.dir.join(GATEWAY_BEHAVIOUR));
         server
     }
 
     /// How many times the fake agent was launched, from its journal.
     fn launches(&self) -> usize {
-        let Ok(text) = std::fs::read_to_string(self.dir.path("agent").join("journal.jsonl")) else {
+        let Ok(text) = std::fs::read_to_string(self.dir.join("agent").join("journal.jsonl")) else {
             return 0;
         };
         text.lines()
@@ -226,7 +184,7 @@ fn workflow_text(dir: &TempDir) -> String {
         "document:\n  dsl: 1.0.0\n  namespace: example\n  name: {WORKFLOW_NAME}\n  \
          version: 0.1.0\ndo:\n  - work:\n      call: agent-session:1.0.0@default\n      with:\n        \
          agent: coder\n        prompt: do the thing\n        cwd: {}\n",
-        json_string(&dir.0.to_string_lossy())
+        json_string(&dir.path().to_string_lossy())
     )
 }
 
@@ -805,7 +763,7 @@ fn a_missing_config_file_fails_at_start_up() {
     let output = output(
         Command::new(env!("CARGO_BIN_EXE_workcell"))
             .args(["serve", "--config"])
-            .arg(world.dir.path("no-such-engine.json"))
+            .arg(world.dir.join("no-such-engine.json"))
             .arg("--workflows")
             .arg(world.workflows())
             .arg("--db")
@@ -843,7 +801,7 @@ fn an_unusable_workflows_directory_fails_at_start_up() {
     assert_eq!(broken.stdout, Vec::<u8>::new());
     assert!(String::from_utf8_lossy(&broken.stderr).contains("broken.yaml"));
 
-    let missing = run(world.dir.path("no-such-dir"));
+    let missing = run(world.dir.join("no-such-dir"));
     assert_eq!(missing.status.code(), Some(1));
     assert_eq!(missing.stdout, Vec::<u8>::new());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("workflows directory"));
@@ -857,13 +815,13 @@ fn a_non_loopback_address_without_the_override_exits_before_listening() {
     let output = output(
         Command::new(env!("CARGO_BIN_EXE_workcell"))
             .args(["serve", "--listen", "0.0.0.0:0", "--config"])
-            .arg(dir.path("no-such-engine.json"))
+            .arg(dir.join("no-such-engine.json"))
             .arg("--workflows")
-            .arg(dir.path("no-such-dir"))
+            .arg(dir.join("no-such-dir"))
             .arg("--db")
-            .arg(dir.path("log.sqlite3"))
+            .arg(dir.join("log.sqlite3"))
             .arg("--auth-token-file")
-            .arg(dir.path("no-such-token")),
+            .arg(dir.join("no-such-token")),
     );
     assert!(!output.status.success());
     assert_eq!(output.status.code(), Some(1));
@@ -885,34 +843,11 @@ fn fake_gateway() -> &'static str {
 struct Gw {
     /// Where the fake dumps its environment.
     dump: PathBuf,
-    /// The readiness address; it is free again only when the fake process is gone.
-    readiness: SocketAddr,
+    /// The claimed readiness address; it is free again only when the fake process is gone. Declare
+    /// the `Gw` before the `Server` that uses the fake, so that the server is stopped first.
+    readiness: PortClaim,
     /// The fake's behaviour file; removing it ends the fake.
     behaviour: PathBuf,
-    /// Listens on the port below `readiness`. Whoever holds it owns the pair. Declare the `Gw`
-    /// before the `Server` that uses the fake, so that the server is stopped first.
-    _claim: std::net::TcpListener,
-}
-
-/// Claims a readiness address: the listener, and the address one port above it. The test cannot
-/// listen on the address itself, because the fake must, so the claim is held on the neighbouring
-/// port. A port that is only tried and dropped is not reserved, and a concurrent test run would
-/// pick it too. The same scheme as `claim_ready_addr` in the unit tests of `src/serve/gateway.rs`,
-/// which uses the range below this one. Both lie below the ephemeral ranges, so `:0` binds never
-/// take these ports.
-fn claim_ready_addr() -> (std::net::TcpListener, SocketAddr) {
-    let at = |port: u16| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    (20_000..30_000)
-        .step_by(2)
-        .find_map(|port| {
-            let claim = std::net::TcpListener::bind(at(port)).ok()?;
-            // Skip a pair whose second port is in use, for example by a stray fake. Windows lets
-            // a test listen beside a program on 0.0.0.0, so look for an answer too.
-            let addr = at(port + 1);
-            listen_briefly(addr).ok()?;
-            TcpStream::connect(addr).is_err().then_some((claim, addr))
-        })
-        .expect("a free pair of ports")
 }
 
 impl Gw {
@@ -921,7 +856,9 @@ impl Gw {
     }
 
     fn assert_gone(&self) {
-        listen_briefly(self.readiness).expect("the gateway process is gone");
+        self.readiness
+            .listen_briefly()
+            .expect("the gateway process is gone");
     }
 }
 
@@ -930,7 +867,7 @@ impl Drop for Gw {
     /// that has not bound it yet finds no behaviour file and ends by itself.
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.behaviour);
-        while listen_briefly(self.readiness).is_err() {
+        while self.readiness.listen_briefly().is_err() {
             std::thread::sleep(POLL);
         }
     }
@@ -943,10 +880,10 @@ fn add_gateway(world: &World, proxy_host: &str) -> Gw {
 /// Adds a `gateway` section for the fake gateway to the world's engine config and writes its
 /// behaviour file, with `extra` keys laid over the defaults.
 fn add_gateway_with(world: &World, proxy_host: &str, extra: &Value) -> Gw {
-    let (claim, ready_addr) = claim_ready_addr();
-    let readiness = ready_addr.to_string();
-    let dump = world.dir.path("gateway-env.json");
-    let behaviour = world.dir.path(GATEWAY_BEHAVIOUR);
+    let claim = claim_port();
+    let readiness = claim.addr().to_string();
+    let dump = world.dir.join("gateway-env.json");
+    let behaviour = world.dir.join(GATEWAY_BEHAVIOUR);
     let mut body = json!({
         "readiness": readiness,
         "ready_after_ms": 300,
@@ -968,9 +905,8 @@ fn add_gateway_with(world: &World, proxy_host: &str, extra: &Value) -> Gw {
     std::fs::write(world.config(), config.to_string()).unwrap();
     Gw {
         dump,
-        readiness: ready_addr,
+        readiness: claim,
         behaviour,
-        _claim: claim,
     }
 }
 
@@ -980,7 +916,7 @@ fn add_gateway_with(world: &World, proxy_host: &str, extra: &Value) -> Gw {
 fn make_gateway_unlaunchable(world: &World) {
     let mut config: Value =
         serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
-    config["gateway"]["command"] = json!(world.dir.path("no-such-agentgateway").to_string_lossy());
+    config["gateway"]["command"] = json!(world.dir.join("no-such-agentgateway").to_string_lossy());
     std::fs::write(world.config(), config.to_string()).unwrap();
 }
 
@@ -1065,7 +1001,7 @@ fn the_session_key_does_not_reach_the_harness() {
     assert_eq!(started.status, 202, "{}", started.body);
     let done = server.wait_state("r", &["completed", "failed"]);
     assert_eq!(done["state"], "completed", "{done}");
-    let journal = std::fs::read_to_string(world.dir.path("agent").join("journal.jsonl")).unwrap();
+    let journal = std::fs::read_to_string(world.dir.join("agent").join("journal.jsonl")).unwrap();
     let start: Value = journal
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -1082,9 +1018,9 @@ fn the_session_key_does_not_reach_the_harness() {
 #[test]
 fn serve_listens_only_once_the_gateway_is_ready() {
     let world = World::new("gatewayready", &hello());
-    let go = world.dir.path("gateway-go");
-    let refused = world.dir.path("gateway-refused");
-    let ready = world.dir.path("gateway-ready");
+    let go = world.dir.join("gateway-go");
+    let refused = world.dir.join("gateway-refused");
+    let ready = world.dir.join("gateway-ready");
     let gateway = add_gateway_with(
         &world,
         "127.0.0.1",
@@ -1111,7 +1047,7 @@ fn serve_listens_only_once_the_gateway_is_ready() {
 fn a_gateway_that_exits_before_it_is_ready_stops_serve_before_listening() {
     let world = World::new("gatewayearly", &hello());
     // Never ready: nothing creates the file.
-    let never = world.dir.path("gateway-go");
+    let never = world.dir.join("gateway-go");
     let gateway = add_gateway_with(
         &world,
         "127.0.0.1",
@@ -1135,7 +1071,7 @@ fn a_gateway_that_exits_before_it_is_ready_stops_serve_before_listening() {
 #[test]
 fn a_gateway_that_dies_while_serving_stops_serve_with_status_1() {
     let world = World::new("gatewaydies", &hello());
-    let crash = world.dir.path("gateway-crash");
+    let crash = world.dir.join("gateway-crash");
     // Ready at once; crashes when the test says so.
     let gateway = add_gateway_with(
         &world,
@@ -1177,8 +1113,8 @@ fn a_terminated_serve_stops_the_gateway_and_exits_cleanly() {
 fn a_terminated_serve_that_is_still_waiting_for_the_gateway_stops_it_and_exits_cleanly() {
     let world = World::new("gatewaytermearly", &hello());
     // Never ready: nothing creates the file.
-    let never = world.dir.path("gateway-go");
-    let refused = world.dir.path("gateway-refused");
+    let never = world.dir.join("gateway-go");
+    let refused = world.dir.join("gateway-refused");
     let gateway = add_gateway_with(
         &world,
         "127.0.0.1",
@@ -1204,7 +1140,7 @@ fn something_already_on_the_readiness_address_refuses_to_start() {
     let gateway = add_gateway(&world, "127.0.0.1");
     make_gateway_unlaunchable(&world);
     // A stale listener, such as a gateway of an earlier serve, holds the readiness port.
-    let _stale = std::net::TcpListener::bind(gateway.readiness).expect("occupy the port");
+    let _stale = std::net::TcpListener::bind(gateway.readiness.addr()).expect("occupy the port");
     let output = run_serve(&world);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty(), "nothing is listening");
@@ -1411,7 +1347,7 @@ fn the_token_reaches_neither_the_harness_nor_the_gateway() {
     let world = World::new("tokenharness", &hello());
     // Put the stand-in `srt` in front of the agent: it records the arguments and the names and
     // values of the environment the harness is launched with, outside the session directory.
-    let recorder = world.dir.path("recorder");
+    let recorder = world.dir.join("recorder");
     std::fs::create_dir_all(&recorder).unwrap();
     std::fs::write(recorder.join("settings.json"), "{}").unwrap();
     let mut config: Value =
@@ -1464,8 +1400,8 @@ fn under_srt_the_token_file_is_denied_to_the_harness() {
     // On Unix the token file is a symlink, as a mounted secret is, so both forms are listed.
     #[cfg(unix)]
     {
-        std::fs::rename(world.token_file(), world.dir.path("token-target")).unwrap();
-        std::os::unix::fs::symlink(world.dir.path("token-target"), world.token_file()).unwrap();
+        std::fs::rename(world.token_file(), world.dir.join("token-target")).unwrap();
+        std::os::unix::fs::symlink(world.dir.join("token-target"), world.token_file()).unwrap();
     }
     let mut config: Value =
         serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
@@ -1494,7 +1430,7 @@ fn under_srt_the_token_file_is_denied_to_the_harness() {
         expected.push(canonical.to_str().unwrap().to_owned());
     }
     // What the stand-in `srt` was launched with, read back from its record.
-    let record = find_file(&world.dir.path("sessions"), "fake-srt-record.json")
+    let record = find_file(&world.dir.join("sessions"), "fake-srt-record.json")
         .expect("the harness was launched through srt");
     let record: Value = serde_json::from_str(&std::fs::read_to_string(record).unwrap()).unwrap();
     assert_eq!(
@@ -1508,7 +1444,7 @@ fn under_srt_the_token_file_is_denied_to_the_harness() {
 #[test]
 fn under_srt_the_token_file_is_denied_to_a_command_step() {
     let world = World::new("tokendenycmd", &hello());
-    let workspace = world.dir.path("work");
+    let workspace = world.dir.join("work");
     std::fs::create_dir_all(&workspace).unwrap();
     let mut config: Value =
         serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
@@ -1555,7 +1491,7 @@ fn under_srt_the_token_file_is_denied_to_a_command_step() {
     if canonical != absolute {
         expected.push(canonical.to_str().unwrap().to_owned());
     }
-    let record = find_file(&world.dir.path("sessions"), "fake-srt-record.json")
+    let record = find_file(&world.dir.join("sessions"), "fake-srt-record.json")
         .expect("the command was run through srt");
     let record: Value = serde_json::from_str(&std::fs::read_to_string(record).unwrap()).unwrap();
     assert_eq!(
@@ -1588,7 +1524,7 @@ fn assert_refused_for_overlap(output: &Output, input: &str, dir: &str) {
 #[test]
 fn serve_refuses_a_workflows_directory_inside_the_workspace_before_listening() {
     let world = World::new("overlapwf", &hello());
-    let workspace = world.dir.path("work");
+    let workspace = world.dir.join("work");
     let workflows = workspace.join("workflows");
     std::fs::create_dir_all(&workflows).unwrap();
     change_config(&world, &json!({"workspace": workspace.to_string_lossy()}));
@@ -1615,7 +1551,7 @@ fn serve_refuses_a_workflows_directory_inside_the_workspace_before_listening() {
 #[test]
 fn serve_refuses_relative_paths_that_resolve_inside_the_workspace() {
     let world = World::new("overlaprel", &hello());
-    let workspace = world.dir.path("work");
+    let workspace = world.dir.join("work");
     std::fs::create_dir_all(workspace.join("workflows")).unwrap();
     change_config(&world, &json!({"workspace": workspace.to_string_lossy()}));
     std::fs::copy(world.config(), workspace.join("engine.json")).unwrap();
@@ -1651,7 +1587,7 @@ fn serve_refuses_relative_paths_that_resolve_inside_the_workspace() {
 #[test]
 fn serve_refuses_an_agent_command_inside_the_workspace_before_listening() {
     let world = World::new("overlapagent", &hello());
-    let workspace = world.dir.path("work");
+    let workspace = world.dir.join("work");
     std::fs::create_dir_all(&workspace).unwrap();
     let program = workspace.join("agent");
     let mut config: Value =
@@ -1693,7 +1629,7 @@ fn serve_refuses_a_relative_entry_in_an_agents_fixed_path_before_listening() {
 /// so its session directory, while a test reads it.
 fn forge_world(tag: &str) -> World {
     let world = World::new(tag, &hello());
-    let workspace = world.dir.path("work");
+    let workspace = world.dir.join("work");
     std::fs::create_dir_all(&workspace).unwrap();
     change_config(
         &world,

@@ -558,7 +558,7 @@ fn wait_finished(shared: &Shared, grace: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SPAWN_OR_LISTEN;
+    use workcell_testkit::{PortClaim, TempDir, claim_port, spawning};
 
     fn config(user: Option<HarnessUser>) -> GatewayConfig {
         GatewayConfig {
@@ -637,65 +637,22 @@ mod tests {
             })
     }
 
-    /// Listens on `addr` and stops again. Works only when no process has the address.
-    fn listen_briefly(addr: SocketAddr) -> io::Result<()> {
-        let _no_spawn = locked(&SPAWN_OR_LISTEN);
-        std::net::TcpListener::bind(addr).map(drop)
-    }
-
-    /// A readiness address that belongs to one test until this is dropped.
-    struct ReadyAddr {
-        addr: SocketAddr,
-        /// Listens on the port below `addr`. Whoever holds it owns the pair.
-        _claim: std::net::TcpListener,
-    }
-
-    /// Claims a readiness address. The test itself cannot listen on it, because the fake must, so
-    /// the claim is held on the neighbouring port instead. The pairs lie below the ephemeral
-    /// ranges and below the range in `tests/serve.rs`. A port from `127.0.0.1:0` that is dropped
-    /// for the fake to bind is not reserved: the system soon hands it to another test as well.
-    fn claim_ready_addr() -> ReadyAddr {
-        let at = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
-        (10_000..15_000)
-            .step_by(2)
-            .find_map(|port| {
-                let claim = std::net::TcpListener::bind(at(port)).ok()?;
-                // Skip a pair whose second port some other program uses. Windows lets a test
-                // listen beside a program on 0.0.0.0, so look for an answer too. The connect has no
-                // time limit of its own: on Windows a refused loopback connect takes about 2 s,
-                // which is slow, not wrong.
-                let addr = at(port + 1);
-                listen_briefly(addr).ok()?;
-                let answers = StdTcpStream::connect(addr);
-                answers.is_err().then_some(ReadyAddr {
-                    addr,
-                    _claim: claim,
-                })
-            })
-            .expect("a free pair of ports")
-    }
-
     /// A gateway config for the fake with the given behaviour, in a fresh temp directory.
-    /// Returns the config, the readiness address and the directory to remove.
-    fn fake_config(behaviour: serde_json::Value) -> (GatewayConfig, ReadyAddr, std::path::PathBuf) {
-        let ready = claim_ready_addr();
-        let dir = std::env::temp_dir().join(format!(
-            "workcell-gateway-ut-{}-{}",
-            std::process::id(),
-            ready.addr.port()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+    /// Returns the config, the claim of the readiness address and the directory.
+    fn fake_config(behaviour: serde_json::Value) -> (GatewayConfig, PortClaim, TempDir) {
+        let ready = claim_port();
+        let dir = TempDir::new("gateway-ut");
         let mut behaviour = behaviour;
-        behaviour["readiness"] = ready.addr.to_string().into();
+        behaviour["readiness"] = ready.addr().to_string().into();
         // Only against leaks: the tests end their fakes themselves, and `Gateway` kills its child
         // on drop. This ends a fake whose test process was killed.
         behaviour["max_lifetime_ms"] = (4 * 60 * 60 * 1000).into();
         let file = dir.join("behaviour.json");
-        std::fs::write(&file, behaviour.to_string()).unwrap();
+        dir.write("behaviour.json", behaviour.to_string());
         let mut config = config(None);
         config.command = fake_gateway().to_string_lossy().into_owned();
         config.config = file.to_string_lossy().into_owned();
-        config.readiness = ready.addr.to_string();
+        config.readiness = ready.addr().to_string();
         (config, ready, dir)
     }
 
@@ -703,10 +660,10 @@ mod tests {
     /// speed.
     const NO_LIMIT: Duration = Duration::from_hours(24);
 
-    /// Returns once no process has `addr`: the fake holds it for as long as it lives. A fake that
-    /// is never ended hangs the test.
-    fn wait_until_gone(addr: SocketAddr) {
-        while listen_briefly(addr).is_err() {
+    /// Returns once no process has the claimed address: the fake holds it for as long as it
+    /// lives. A fake that is never ended hangs the test.
+    fn wait_until_gone(claim: &PortClaim) {
+        while claim.listen_briefly().is_err() {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -719,7 +676,7 @@ mod tests {
             .build()
             .unwrap();
         let gateway = {
-            let _no_listener = locked(&SPAWN_OR_LISTEN);
+            let _no_listener = spawning();
             Gateway::spawn(config)?
         };
         match runtime.block_on(gateway.wait_ready(limit)) {
@@ -733,20 +690,19 @@ mod tests {
 
     #[test]
     fn a_gateway_that_is_never_ready_is_stopped_after_the_limit() {
-        let (config, ready, dir) = fake_config(serde_json::json!({"ready_after_ms": 600_000}));
+        let (config, ready, _dir) = fake_config(serde_json::json!({"ready_after_ms": 600_000}));
         let began = Instant::now();
         let error = start(&config, Duration::from_secs(2)).err().unwrap();
         assert!(matches!(error, GatewayError::NotReady(_)), "{error}");
         assert!(began.elapsed() >= Duration::from_secs(2));
         assert!(error.to_string().contains("not ready within 2 seconds"));
         // The fake held the readiness port; it can be bound again only once the child is gone.
-        wait_until_gone(ready.addr);
-        let _ = std::fs::remove_dir_all(dir);
+        wait_until_gone(&ready);
     }
 
     #[test]
     fn a_gateway_that_exits_before_it_is_ready_is_reported() {
-        let (config, ready, dir) =
+        let (config, ready, _dir) =
             fake_config(serde_json::json!({"ready_after_ms": 600_000, "exit_after_ms": 200}));
         let error = start(&config, NO_LIMIT).err().unwrap();
         // Status 3 is the scripted exit. A fake that could not bind its port exits with another.
@@ -754,8 +710,7 @@ mod tests {
             matches!(&error, GatewayError::ExitedDuringStart(status) if status.ends_with(": 3")),
             "{error}"
         );
-        wait_until_gone(ready.addr);
-        let _ = std::fs::remove_dir_all(dir);
+        wait_until_gone(&ready);
     }
 
     #[test]
@@ -851,10 +806,10 @@ mod tests {
 
     #[test]
     fn dropping_a_running_gateway_kills_it_and_a_stopped_one_is_left_alone() {
-        let (config, ready, dir) = fake_config(serde_json::json!({"ready_after_ms": 0}));
+        let (config, ready, _dir) = fake_config(serde_json::json!({"ready_after_ms": 0}));
         let gateway = start(&config, NO_LIMIT).unwrap();
         drop(gateway);
-        wait_until_gone(ready.addr);
+        wait_until_gone(&ready);
         // After a normal stop the child is reaped: dropping afterwards signals nothing.
         let gateway = start(&config, NO_LIMIT).unwrap();
         let shared = Arc::clone(&gateway.shared);
@@ -862,7 +817,6 @@ mod tests {
         gateway.stop_within(NO_LIMIT);
         assert!(shared.finished().is_some(), "stop returned before the exit");
         drop(shared);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

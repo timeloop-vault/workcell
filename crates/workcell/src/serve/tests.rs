@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use workcell_engine::EngineConfigError;
+use workcell_testkit::TempDir;
 
 use super::*;
 
@@ -538,7 +539,7 @@ impl Layout {
     fn new(tag: &str) -> Self {
         let root = TempDir::new(tag);
         for dir in ["work/wf", "sessions/wf", "wf", "etc"] {
-            std::fs::create_dir_all(root.0.join(dir)).unwrap();
+            std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         root.write("etc/engine.json", "{}");
         root.write("etc/gateway.yaml", "");
@@ -549,7 +550,7 @@ impl Layout {
     }
 
     fn at(&self, path: &str) -> PathBuf {
-        self.root.0.join(path)
+        self.root.join(path)
     }
 
     /// Workspace `work`, sessions root `sessions`, no gateway.
@@ -1296,29 +1297,6 @@ fn absolute_entries_and_unset_paths_are_accepted() {
 
 // load_workflows --------------------------------------------------------------------------------
 
-/// A unique directory under the system temp dir, removed on drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("workcell-serve-unit-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn write(&self, name: &str, text: &str) {
-        std::fs::write(self.0.join(name), text).unwrap();
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn workflow_text(name: &str) -> String {
     format!(
         "document:\n  dsl: 1.0.0\n  namespace: example\n  name: {name}\n  version: 0.1.0\n\
@@ -1330,10 +1308,10 @@ fn workflow_text(name: &str) -> String {
 #[test]
 fn load_two_files_keyed_by_the_document_name_not_the_file_name() {
     let dir = TempDir::new("two");
-    dir.write("first-file.yaml", &workflow_text("alpha"));
-    dir.write("second.yml", &workflow_text("beta"));
-    dir.write("UPPER.YAML", &workflow_text("gamma"));
-    let map = load_workflows(&dir.0).unwrap();
+    dir.write("first-file.yaml", workflow_text("alpha"));
+    dir.write("second.yml", workflow_text("beta"));
+    dir.write("UPPER.YAML", workflow_text("gamma"));
+    let map = load_workflows(dir.path()).unwrap();
     let names: Vec<_> = map.keys().map(String::as_str).collect();
     assert_eq!(names, ["alpha", "beta", "gamma"]);
     assert_eq!(map["alpha"].document.name, "alpha");
@@ -1342,22 +1320,22 @@ fn load_two_files_keyed_by_the_document_name_not_the_file_name() {
 #[test]
 fn load_ignores_files_that_are_not_yaml_and_subdirectories() {
     let dir = TempDir::new("ignored");
-    dir.write("ok.yaml", &workflow_text("alpha"));
+    dir.write("ok.yaml", workflow_text("alpha"));
     dir.write("notes.txt", "not a workflow");
     dir.write("data.json", "{}");
     dir.write("README", "x");
     dir.write("backup.yaml.bak", "garbage: [");
-    std::fs::create_dir(dir.0.join("nested.yaml")).unwrap();
-    std::fs::create_dir(dir.0.join("sub")).unwrap();
-    std::fs::write(dir.0.join("sub").join("deep.yaml"), workflow_text("deep")).unwrap();
-    let map = load_workflows(&dir.0).unwrap();
+    std::fs::create_dir(dir.join("nested.yaml")).unwrap();
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub").join("deep.yaml"), workflow_text("deep")).unwrap();
+    let map = load_workflows(dir.path()).unwrap();
     assert_eq!(map.keys().collect::<Vec<_>>(), ["alpha"]);
 }
 
 #[test]
 fn load_an_empty_directory_is_an_empty_map() {
     let dir = TempDir::new("empty");
-    assert!(load_workflows(&dir.0).unwrap().is_empty());
+    assert!(load_workflows(dir.path()).unwrap().is_empty());
 }
 
 #[test]
@@ -1369,7 +1347,7 @@ fn load_a_bad_expression_names_the_file_task_and_field() {
          do:\n  - refine:\n      call: agent-session:1.0.0@default\n      \
          with: { agent: a, prompt: 'Refine: ${ .ask }', cwd: /work }\n",
     );
-    let error = format!("{:#}", load_workflows(&dir.0).unwrap_err());
+    let error = format!("{:#}", load_workflows(dir.path()).unwrap_err());
     assert!(error.contains("embedded.yaml"), "{error}");
     assert!(error.contains("refine"), "{error}");
     assert!(error.contains("prompt"), "{error}");
@@ -1380,9 +1358,9 @@ fn load_a_bad_expression_names_the_file_task_and_field() {
 #[test]
 fn load_a_parse_error_names_the_file() {
     let dir = TempDir::new("bad");
-    dir.write("good.yaml", &workflow_text("alpha"));
+    dir.write("good.yaml", workflow_text("alpha"));
     dir.write("broken.yaml", "document: [not, a, workflow\n");
-    let error = format!("{:#}", load_workflows(&dir.0).unwrap_err());
+    let error = format!("{:#}", load_workflows(dir.path()).unwrap_err());
     assert!(error.contains("broken.yaml"), "{error}");
     assert!(!error.contains("good.yaml"), "{error}");
 }
@@ -1391,7 +1369,7 @@ fn load_a_parse_error_names_the_file() {
 fn load_a_workflow_that_fails_validation_names_the_file() {
     let dir = TempDir::new("invalid");
     dir.write("wrong.yml", "document:\n  dsl: 1.0.0\n");
-    let error = format!("{:#}", load_workflows(&dir.0).unwrap_err());
+    let error = format!("{:#}", load_workflows(dir.path()).unwrap_err());
     assert!(error.contains("wrong.yml"), "{error}");
     // The `document` key holds the mapping that lacks a field.
     assert!(
@@ -1403,9 +1381,9 @@ fn load_a_workflow_that_fails_validation_names_the_file() {
 #[test]
 fn load_a_duplicate_name_is_an_error_naming_both_files() {
     let dir = TempDir::new("dup");
-    dir.write("a.yaml", &workflow_text("same"));
-    dir.write("b.yml", &workflow_text("same"));
-    let error = load_workflows(&dir.0).unwrap_err().to_string();
+    dir.write("a.yaml", workflow_text("same"));
+    dir.write("b.yml", workflow_text("same"));
+    let error = load_workflows(dir.path()).unwrap_err().to_string();
     assert!(error.contains("same"), "{error}");
     assert!(
         error.contains("a.yaml") && error.contains("b.yml"),
@@ -1416,7 +1394,7 @@ fn load_a_duplicate_name_is_an_error_naming_both_files() {
 #[test]
 fn load_a_missing_directory_is_an_error_naming_it() {
     let dir = TempDir::new("missing");
-    let gone = dir.0.join("not-here");
+    let gone = dir.join("not-here");
     let error = format!("{:#}", load_workflows(&gone).unwrap_err());
     assert!(error.contains("not-here"), "{error}");
 }
@@ -1424,8 +1402,8 @@ fn load_a_missing_directory_is_an_error_naming_it() {
 #[test]
 fn load_a_file_instead_of_a_directory_is_an_error() {
     let dir = TempDir::new("file");
-    dir.write("plain.yaml", &workflow_text("alpha"));
-    assert!(load_workflows(&dir.0.join("plain.yaml")).is_err());
+    dir.write("plain.yaml", workflow_text("alpha"));
+    assert!(load_workflows(&dir.join("plain.yaml")).is_err());
 }
 
 fn gateway_death() -> gateway::GatewayError {
