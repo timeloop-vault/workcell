@@ -96,7 +96,8 @@ through one command runner.* Renders this document and ADR-0039; the text is aut
 A claim has four answers. Absent: nothing to do. Ours: the proof holds. Foreign: the thing is
 there and no record or label proves it ours; it is left alone, the output says so, and that alone
 does not fail a command. Unknown: the tool gave no answer; it is left alone, the records are
-kept and the exit code is not zero. Stale AppArmor records of a load that is no longer the
+kept and the exit code is not zero. A work dir that fails the path rule of O1 counts as unknown:
+its marker proves nothing. Stale AppArmor records of a load that is no longer the
 bed's are dropped (lib:199-208).
 
 Also kept as they are, because the checks and the sandbox boundary rest on them: the flags of the
@@ -170,8 +171,8 @@ a scenario from the shell file only when its Rust test exists.
 
 | `test-drivers.sh` lines | Scenarios | New tests | Slice |
 |---|---|---|---|
-| 178-189 | usage, refused settings (line 189, the old stage name, is removed with R6) | unit: settings | 1 |
-| 190-199 | opencode settings, key file | unit: settings, secrets | 1, 2 |
+| 178-189 | usage, refused settings (line 189, the old stage name, is removed with R6) | unit: settings; `tests/flows/cli.rs` | 1a |
+| 190-199 | opencode settings, key file | unit: settings, secrets; `tests/flows/cli.rs` | 1a, 2 |
 | 203-221 | container flow, exit codes 0, 1, 3, `all` | scenario: container | 4 |
 | 223-239 | failed start removes the token copy; foreign container and image; token not in output | scenario: container | 4 |
 | 244-266 | pod flow in opencode mode, stdin lines, manifest, `purge` | scenario: pod | 6 |
@@ -180,31 +181,34 @@ a scenario from the shell file only when its Rust test exists.
 | 326-336, 565 | cut-off run, failed save | unit: check run | 4 |
 | 341-383 | builder: own, foreign, failed create, failed removal | unit: docker | 3 |
 | 432-443, 526-540 | interrupted import, foreign image under our name | unit: import; scenario: pod | 5, 6 |
-| 446-482 | completed-`up` record, mode mismatch | unit: work dir; scenario: both modes | 1, 4, 6 |
+| 446-482 | completed-`up` record, mode mismatch | unit: work dir; scenario: both modes | 1a, 4, 6 |
 | 486-523 | docker or cluster gives no answer | scenario: container, pod | 4, 6 |
 | 559-562 | containerd names | unit: import | 5 |
-| 567-572 | `all` exit codes | unit: teardown | 1 |
+| 567-572 | `all` exit codes | unit: teardown | 1b |
 
 A kill of the program (lines 432-443) is tested by ending a flow at a chosen command without
 its cleanup, then running the next command on the same directories.
 
 ## Slices
 
-Sizes are estimates of added lines against the limits (800 code, 1,200 tests, 12 code files,
-2 crates). Each slice measures itself and splits again if it reaches 75%. Files are under
+Sizes are estimates of added lines against the limits (800 code, 1,200 tests, 500 docs, 12 code
+files, 2 crates). Each slice measures itself and splits again if it reaches 75%. Files are under
 `crates/workcell-live-host/`.
 
-| # | Scope | Code files | Code / tests | Verified by | Live run |
+| # | Scope | Code files | Code / tests / docs | Verified by | Live run |
 |---|---|---|---|---|---|
-| 1 | Crate, settings and guards (R1-R6), work dir and completed-`up` record (O1, E2), command runner and fake, step list and signals (D2, E1, E3) | `Cargo.toml`, `main`, `lib`, `settings`, `paths`, `work`, `runner`, `teardown`, `signal` | 450 / 500 | `just check` | no |
-| 2 | Secrets (S1-S3, S6) and AppArmor (O9, D5, D7, D9) | `secrets`, `apparmor` | 350 / 450 | `just check` | no |
-| 3 | Builder and image (O3, O4, D8), throwaway containers, gate, generate, stage dir (O2, R12) | `docker`, `image_run`, `stage` | 450 / 500 | `just check` | no |
-| 4 | Container mode: its commands with R8, R10, R11, the check run (E4), token copy (O10, S4), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `check_run`, `commands`, `container.sh`, `test-drivers.sh` | 400 / 700 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
-| 5 | Pod parts, not wired: this host's k3s only (R9), cluster ownership (O6), Secret (S5), seccomp (O8, O11), import (O7), manifest | `kube`, `seccomp`, `import`, `manifest` | 450 / 550 | `just check` | no |
-| 6 | Pod mode: its commands with R8, R10, R11, E7. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `pod`, `commands`, `run.sh`, `justfile`, `ci.yml` | 300 / 500 | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
+| 1a | Crate, settings and guards (R1-R6), work dir and completed-`up` record (O1, E2) | `Cargo.toml`, `main`, `lib`, `settings`, `paths`, `work` | 741 / 519 / 24 (measured) | `just check` | no |
+| 1b | Command runner and fake, step list, `all` and signals (D2, E1, E3) | `runner`, `teardown`, `signal` | 400 / 450 / 30 | `just check`, `just stress` | no |
+| 2 | Secrets (S1-S3, S6) and AppArmor (O9, D5, D7, D9) | `secrets`, `apparmor` | 350 / 450 / 30 | `just check` | no |
+| 3 | Builder and image (O3, O4, D8), throwaway containers, gate, generate, stage dir (O2, R12) | `docker`, `image_run`, `stage` | 450 / 500 / 30 | `just check` | no |
+| 4 | Container mode: its commands with R8, R10, R11, the check run (E4), token copy (O10, S4), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `check_run`, `commands`, `container.sh`, `test-drivers.sh` | 400 / 700 / 100 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
+| 5 | Pod parts, not wired: this host's k3s only (R9), cluster ownership (O6), Secret (S5), seccomp (O8, O11), import (O7), manifest | `kube`, `seccomp`, `import`, `manifest` | 450 / 550 / 30 | `just check` | no |
+| 6 | Pod mode: its commands with R8, R10, R11, E7. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `pod`, `commands`, `run.sh`, `justfile`, `ci.yml` | 300 / 500 / 120 | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
 
-- **Order.** 1, 2, 3, 4 in that order (slice 3 renders the opencode config with slice 2's stdin
-  lines). Slice 5 needs 1 to 3 and may run beside 4. Slice 6 needs 4 and 5.
+- **Order.** 1a, 1b, 2, 3, 4 in that order (slice 3 renders the opencode config with slice 2's
+  stdin lines). Slice 5 needs 1a to 3 and may run beside 4. Slice 6 needs 4 and 5.
+- **Slice 1 was split** on 2026-12-24, because the whole of it would pass the 800 line limit. 1b
+  starts from `Claim` in `lib.rs` and `WorkDir` in `work.rs`.
 - **The bed stays usable after every slice.** Until slice 4 the shell drives both modes and the
   crate is built and tested but not called. After slice 4 container mode is Rust and pod mode is
   shell; `lib.sh` stays for `run.sh`, and the stub tests cover pod mode only. After slice 6 no
@@ -214,5 +218,5 @@ Sizes are estimates of added lines against the limits (800 code, 1,200 tests, 12
 - **Shared state.** Labels, marker names and the files under the work dir and
   `/run/workcell-e2e` keep their names and formats until slice 6 has landed, so one mode in
   shell and one in Rust share the AppArmor profile correctly.
-- **Docs.** Each slice updates this document, slice 1 adds the crate to the layout in
+- **Docs.** Each slice updates this document, slice 1a adds the crate to the layout in
   `AGENTS.md`, and slices 4 and 6 record their live run in the bed's README.

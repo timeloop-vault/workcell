@@ -1967,6 +1967,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "workcell-live-host"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "workcell-testkit",
+]
+
+[[package]]
 name = "workcell-stress"
 version = "0.0.0"
 dependencies = [
