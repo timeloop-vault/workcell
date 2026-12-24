@@ -28,9 +28,10 @@ There are no released versions yet. Only the latest `main` is supported. Fixes l
 - Secret handling. Any path where a secret value reaches the sandbox, logs, the event log or the
   repo. Secrets are passed by reference and resolved by the proxies. See
   [ADR-0003](docs/adr/0003-no-secrets-in-the-sandbox.md).
-- The proxies and egress: the MCP proxy, the model proxy and edge egress. See
-  [ADR-0009](docs/adr/0009-reuse-agentgateway-for-proxies-and-egress.md). The proxies are not
-  built yet, so design flaws in the ADRs are welcome too.
+- The proxies and egress. See
+  [ADR-0009](docs/adr/0009-reuse-agentgateway-for-proxies-and-egress.md). Built: the model proxy,
+  the forge git route and the sandbox's own egress allowlist. Not built: the MCP proxy and the edge
+  egress layer. Design flaws in the ADRs are welcome too.
 - The permission policy. See [ADR-0013](docs/adr/0013-harness-permission-policy.md).
 - The control-plane REST API (`workcell serve`).
 

@@ -6,7 +6,8 @@ Kubernetes pod) with security built in. A factory work cell is one fenced statio
 controller sequences several workers. Workcell is the same idea for coding agents. Chat is
 possible but secondary.
 
-This is the design before any implementation. The decisions behind it are recorded as ADRs in
+This is the design, and it is partly implemented. Each part says what is built and what is a
+target. The decisions behind it are recorded as ADRs in
 [`adr/`](adr/README.md). When this document and an ADR disagree, the ADR wins.
 
 ## Components
@@ -45,8 +46,9 @@ or a scheduler) that talks to it over REST, A2A and an event stream. Figure 11 s
 timer starts.
 
 **Workflow engine.** A small in-process engine. It keeps step states in an SQLite event log, runs
-steps in dependency order, expands parallel and foreach steps at runtime, waits for approvals,
-retries, and resumes after a restart by re-running incomplete steps. It starts harnesses and talks
+steps in order, runs loops and retries, and resumes after a restart by re-running incomplete
+steps. Parallel branches (`fork`) and waiting for a human's approval are targets: the engine
+refuses `fork`, and no approver exists. It starts harnesses and talks
 to them over ACP on stdio ([ADR-0010](adr/0010-drive-harnesses-over-acp.md),
 [ADR-0007](adr/0007-own-minimal-workflow-engine.md),
 [ADR-0005](adr/0005-concurrency-is-the-workflows-concern.md)). Workflows are YAML, a subset of
@@ -159,8 +161,8 @@ with a stub model and no credentials, asked the engine before a tool call
 round trip: real Claude Code under srt, a real subscription token held by agentgateway, one
 pod, agentgateway started by a script (ADR-0017, "Live run through `serve`"; ADR-0020; the
 [bed](../scripts/live-e2e/README.md)). A further live run the same day drove opencode 2.6.6
-through an OpenAI-compatible server. The MCP proxy, egress and opencode with provider `anthropic`
-are untested.
+through an OpenAI-compatible server. opencode with provider `anthropic` is untested. The MCP proxy
+and the edge egress layer are not built.
 A REST call starts a run (Figure 8). The approval API and cancel are still to build, so every
 `ask` is a deny. Figure 5 shows one agent step.
 
@@ -255,11 +257,12 @@ always emits a header allowlist on the model route, and, only when `model_proxy.
 set, a CONNECT egress listener pinned to port 443. Figure 10 and the
 [explainer](explainers/serve-starts-agentgateway.html) show the lifecycle.
 
-**MCP proxy.** The harness reaches MCP servers only through this proxy. It receives secret
-references, adds the real credentials on the way out, and forwards the call. It is agentgateway
-as a separate process in the same container (not a sidecar container), run under a mandatory
-hardening baseline ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted).
-Per-tool MCP rules would be enforced here, not in the engine
+**MCP proxy (target, not built).** The harness is to reach MCP servers only through this proxy. It
+will receive secret references, add the real credentials on the way out, and forward the call.
+Today nothing generates its config and no sandbox profile has a route to it. The decision is
+agentgateway as a separate process in the same container (not a sidecar container), run under a
+mandatory hardening baseline
+([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Per-tool MCP rules would be enforced here, not in the engine
 ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted).
 
 **Model proxy.** Same idea for model APIs, including streamed (SSE) responses. It is agentgateway
@@ -303,13 +306,15 @@ would call it. Every
 generated gateway file normalises paths (ADR-0026, rule 2). agentgateway 1.8.1 takes that setting
 for the whole file only, so it applies to the model listener too (ADR-0037, D3).
 
-**Controlled egress.** The route out for the harness's own HTTPS traffic. It allows CONNECT to
-listed hosts and refuses the rest, and it holds no secret. The two proxies call the upstreams
-directly, with secrets injected. It is agentgateway as a separate process
-([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Egress has two
-layers: the sandbox runtime enforces an allowlist inside the sandbox, and agentgateway enforces
-an allowlist at the container edge (ADR-0009). Known gaps: the egress is CONNECT-only, and it is
-open which agentgateway artifact goes into the image (its release binary is static musl, upstream's
+**Controlled egress.** The route out for the harness's own traffic to other hosts. The decision is
+two layers ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Only the
+first is built: the sandbox runtime enforces an allowlist (`allowed_domains`), and its proxy
+connects to the listed hosts directly. The second layer, agentgateway at the container edge, is a
+target. It would allow CONNECT to listed hosts, refuse the rest and hold no secret. The generator
+can write its listener (`model_proxy.gateway.egress`, off by default), but nothing sends traffic
+to it: the srt settings the engine writes name no upstream proxy. The pod's own egress is not
+restricted either. The model proxy calls its upstream directly, with the secret injected. Known
+gaps of the target: the egress is CONNECT-only, and it is open which agentgateway artifact goes into the image (its release binary is static musl, upstream's
 container image is glibc-based) and whether the musl binary behaves the same there.
 
 **Generator.** Turns the generic config into the files a specific harness needs, plus the engine
@@ -429,18 +434,19 @@ flowchart LR
             MODP["Model listener on 127.0.0.1: holds the model credential"]
             GITR["Git route on 127.0.0.1: holds the forge credential"]
             APIR["API route: not built"]
-            EGR["Controlled egress: HTTPS CONNECT only, holds no secret"]
+            EGR["Edge egress: target, not built"]
         end
     end
     EXT -->|"1. A2A / MCP / REST, REST with a bearer token"| CP
     CP -->|"2. start and track work"| ENG
     ENG -->|"3. agent-session step, ACP over stdio"| HARN
-    HARN -->|"4. MCP calls, secret refs only"| MCPP
+    HARN -.->|"4. target: MCP calls, secret refs only"| MCPP
     HARN -->|"5. model calls via srt's proxy, one loopback port allowed, placeholder token"| MODP
-    MCPP -->|"6. secrets injected"| UP
+    MCPP -.->|"6. target: secrets injected"| UP
     MODP -->|"7. real credential injected: x-api-key or Authorization: Bearer"| UP
-    HARN -->|"8. HTTPS via CONNECT, through srt's proxy"| EGR
-    EGR -->|"9. allowlisted hosts, port 443"| UP
+    HARN -->|"8. other traffic, through srt's proxy, listed hosts only"| UP
+    HARN -.->|"9. target: HTTPS via CONNECT, through srt's proxy"| EGR
+    EGR -.->|"9. target: listed hosts, port 443"| UP
     CP -.->|"10. starts and supervises, fail fast (ADR-0023)"| AGW
     CP -.->|"11. reads once at start-up (ADR-0032)"| APIT
     ENG -->|"12. run: shell step"| SH
@@ -451,8 +457,9 @@ flowchart LR
 ```
 
 *Figure 1: a request enters the control plane, the engine drives a sandboxed harness, and the
-harness reaches the outside through the two secret-injecting proxies or, for its own HTTPS traffic,
-through the allowlisting egress. A command step runs in its own sandbox. It reaches nothing outside
+harness reaches the outside through the secret-injecting model proxy or, for its other traffic,
+through srt's allowlisting proxy. The dashed edges 4, 6 and 9 (the MCP proxy and the edge egress)
+are targets, not built. A command step runs in its own sandbox. It reaches nothing outside
 by default, and only the git route with the forge-git profile.*
 
 1. External clients call the control plane over A2A, MCP or REST. Only REST is built so far
@@ -462,28 +469,29 @@ by default, and only the git route with the forge-git profile.*
    ACP on stdio ([ADR-0010](adr/0010-drive-harnesses-over-acp.md)). The sandbox runs in strict mode
    (the target) or a weak-mode fallback under a tight AppArmor profile
    ([ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md), Accepted).
-4. The harness calls tools through the MCP proxy. It sends only secret references, never values.
+4. Target, not built: the harness calls tools through the MCP proxy. It sends only secret
+   references, never values.
 5. The harness calls models through the model proxy. For Claude subscription auth it sends only a
    placeholder token; the proxy holds the real one
    ([ADR-0011](adr/0011-claude-subscription-auth.md)). The call goes through srt's proxy. srt's
    address guard refuses loopback and the container's own addresses, so exactly one loopback
    address and port, where the model listener binds, is allow-listed. Everything else stays
    refused (Figure 7; [ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted).
-6. The MCP proxy replaces the secret references with real secrets and sends the call straight to
-   the MCP server upstream.
+6. Target, not built: the MCP proxy replaces the secret references with real secrets and sends the
+   call straight to the MCP server upstream.
 7. The model proxy drops the placeholder, adds the real credential and sends the call straight to
    the model API upstream. The credential is an `x-api-key` header (API key, measured in
    ADR-0018) or an `Authorization: Bearer` header (subscription token, ADR-0011), read from a
    file or variable by reference. The subscription form was measured with a stub and fake
    credentials (ADR-0020); a real subscription token through agentgateway is not tested.
-8. For its own HTTPS traffic the harness uses HTTPS CONNECT through srt's proxy, which enforces an
-   allowlist inside the sandbox, to the edge egress.
-9. The egress lets the connection through only if the host is on the allowlist, on port 443, and
-   only as HTTPS CONNECT. It holds no secret. agentgateway runs under a hardening baseline
+8. The harness's other traffic goes through srt's proxy, which enforces the agent profile's
+   allowlist and connects to the listed hosts directly. This is the only egress layer that is built.
+9. Target, not built: srt's proxy sends that traffic on to the edge egress, which lets a connection
+   through only if the host is on its own allowlist, on port 443, and only as HTTPS CONNECT. It
+   holds no secret. agentgateway runs under a hardening baseline
    ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). The upstreams
    (model APIs, MCP servers) are outside the pod. The egress listener is generated only when
-   `model_proxy.gateway.egress` is set. It is off by default, because agentgateway 1.8.1 cannot
-   bind it to loopback (ADR-0023).
+   `model_proxy.gateway.egress` is set, and nothing sends traffic to it yet. It is off by default, because agentgateway 1.8.1 cannot bind it to loopback (ADR-0023).
 10. The control plane (`workcell serve`) starts agentgateway before it accepts runs, watches it,
     and shuts down if it dies (dashed: lifecycle, not a call path; Figure 10,
     [ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted).
@@ -498,8 +506,9 @@ by default, and only the git route with the forge-git profile.*
 15. git in that sandbox speaks smart HTTP to the git route, by name, and sends no credential.
 16. The route injects the forge credential and forwards to the one repository on the forge.
 
-The harness's only routes out are the ACP link to the engine, the two proxies, and HTTPS through
-srt's proxy to the edge egress allowlist. No route carries a secret value.
+The harness's only routes out are the ACP link to the engine, the model proxy, and srt's proxy to
+the hosts on its allowlist. The MCP proxy and the edge egress will be added to these. No route
+carries a secret value.
 
 Renders: "Components" and "Security model" in this document. Non-normative: the text is
 authoritative.
@@ -615,7 +624,7 @@ flowchart LR
     CP["Control plane: approval"]
     HUM["Human approver"]
     LOG["Event log"]
-    LIM["Sandbox boundary: files, egress, MCP proxy"]
+    LIM["Sandbox boundary: files, network"]
     HARN -->|"1. permission request over ACP"| ENG
     ENG -->|"2. look up by tool-call kind"| POL
     POL -->|"3. allow, deny or ask"| ENG
@@ -658,8 +667,8 @@ do.*
 9. Every request and decision goes to the event log, as `permission_decided`. A tool call that ran
    with no request is logged as `tool_call_unasked`.
 10. The policy is a least-privilege and audit layer, not the security boundary. An allowed call
-    still runs inside the sandbox: files are limited by the sandbox, network by the egress, and
-    MCP calls by the MCP proxy, which is where per-tool MCP rules would be enforced.
+    still runs inside the sandbox: files and network are limited by the sandbox. MCP calls will be
+    limited by the MCP proxy (not built), which is where per-tool MCP rules would be enforced.
 
 Renders: "Workflow engine", "Generator" and "Security model in brief" in this document
 ([ADR-0013](adr/0013-harness-permission-policy.md), Accepted). Non-normative: the text is
@@ -927,7 +936,7 @@ flowchart LR
     end
     SPX["srt proxy: the agent profile's allow-list, address guard on"]
     MODP["agentgateway model proxy on 127.0.0.1: injects the real credential"]
-    EGR["agentgateway egress: HTTPS CONNECT only"]
+    EGR["agentgateway edge egress: target, not built"]
     UP["Upstreams"]
     NEVER["Never inside: secret values, credentials files, user or global harness config"]
     ENG -->|"1. create"| SESS
@@ -937,9 +946,10 @@ flowchart LR
     HARN --- FS
     HARN -->|"4. all network traffic"| SPX
     SPX -->|"5. model calls, one loopback port exempt (Figure 7)"| MODP
-    SPX -->|"6. other HTTPS"| EGR
+    SPX -->|"6. other traffic, listed hosts only"| UP
+    SPX -.->|"6. target: other HTTPS"| EGR
     MODP --> UP
-    EGR --> UP
+    EGR -.-> UP
     ENG -->|"7. run completed: delete run_id directory only if marked"| SESS
     MARK -.- SESS
     NEVER -.- HARN
@@ -950,7 +960,8 @@ flowchart LR
 *Figure 6: the engine builds a session directory and a cleared environment, checks `.git`, runs the
 harness under srt with writes limited and the protected `.git` paths denied, and deletes the marked
 directory when the run completes. Edge 5 reaches the in-container model proxy through one
-allow-listed loopback port (ADR-0018, Accepted).*
+allow-listed loopback port (ADR-0018, Accepted). The dashed edges to and from the edge egress are a
+target, not built.*
 
 1. The engine creates `<sessions_root>/<run_id>/<agent>/` on the first step of that run and agent,
    and an empty marker file `.workcell-run` in the run directory. The step working directory must
@@ -984,7 +995,8 @@ allow-listed loopback port (ADR-0018, Accepted).*
    `127.0.0.1:<port>` from `model_loopback_port`, and the hostname resolves to `127.0.0.1` in the
    container. See Figure 7
    ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted).
-6. The harness's other HTTPS goes to the agentgateway CONNECT egress
+6. The harness's other traffic goes from srt's proxy straight to the listed hosts. Sending it
+   through an agentgateway CONNECT egress at the container edge is a target, not built
    ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)).
 7. When the run completes, the engine deletes `<sessions_root>/<run_id>/`, only if the marker is
    there. An absent directory is success. A directory without the marker, or a link, is refused
@@ -1570,9 +1582,9 @@ authoritative.
   capabilities until it drops. The pod needs Pod Security `baseline`, not `restricted`, and the
   `workcell-srt` AppArmor profile gains `setuid setgid`. Without `harness_user`, everything runs
   as one uid.
-- Egress is an allowlist, enforced twice: by the sandbox runtime inside the sandbox, and by
-  agentgateway at the container edge (ADR-0009). The harness's own HTTPS traffic leaves the pod
-  only through the controlled egress to listed hosts.
+- Egress is an allowlist, enforced once today: by the sandbox runtime, for sandboxed steps. The
+  second layer, agentgateway at the container edge (ADR-0009), is a target and not built. Until
+  then nothing at the edge limits a process that runs outside srt.
 - The sandbox privileges inside a pod are decided in
   [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md). The agentgateway hardening baseline is
   mandatory ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)). References are
