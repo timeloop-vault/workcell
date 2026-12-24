@@ -35,9 +35,9 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
   for an API key or a subscription token, with the secrets by reference
   ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md)), and an
   OpenAI-compatible provider ([ADR-0021](adr/0021-openai-compatible-model-provider.md)). All are
-  Accepted. Shown live on 2026-12-20 with Claude Code and a subscription token, and with opencode and
-  an OpenAI-compatible key (one step, one llama.cpp server over http). What the runs left out is in
-  the [live-e2e README](../scripts/live-e2e/README.md).
+  Accepted. Shown live on 2026-12-20 with Claude Code and a subscription token, and with opencode
+  and an OpenAI-compatible key (one step, one llama.cpp server over http). What the runs left out
+  is in the [live-e2e README](../scripts/live-e2e/README.md).
 - Per-step sandbox profiles, the forge git route and the `.git` protection of agent steps (parts of
   N5 and N10; [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted).
   Shown live in container mode only, on 2026-12-23, with live checks 9 and 10. The pod run is under

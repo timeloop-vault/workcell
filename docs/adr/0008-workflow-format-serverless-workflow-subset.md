@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-17
+- Amended: 2026-12-21 (ADR-0024, Accepted: the subset gains `run: shell` and `call: http`)
 
 ## Context
 

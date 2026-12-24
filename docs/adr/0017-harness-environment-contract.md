@@ -6,6 +6,7 @@
   item 5)
 - Amended: 2026-12-20 (ADR-0021, Accepted: opencode gets model settings with an OpenAI-compatible
   provider)
+- Amended: 2026-12-23 (ADR-0034, Accepted: the engine may create the configured workspace directory)
 - Amended: 2026-12-23 (ADR-0037, Accepted: the launch directory and write denials of agent steps;
   the engine may create protected `.git` paths in a repo)
 

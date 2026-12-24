@@ -64,6 +64,9 @@ tell whether an option was ignored or rejected for good reasons. The template is
   `Superseded by ADR-0012`.
 - **Rejected**: considered and turned down. Kept so the question is not reopened blindly.
 
+"Amended" is not a status. It is a dated line in the header of an ADR that stays in force. It names
+the later ADR, or the finding, that changed a part of it.
+
 ## How to add an ADR
 
 1. Copy `template.md` to `NNNN-short-title.md`. Use the next free four-digit number and a
