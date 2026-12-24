@@ -6,7 +6,6 @@
 1405 crates/workcell-config/src/generate.rs
 1066 crates/workcell-config/src/validate.rs
 2677 crates/workcell-engine/src/acp/session.rs
-1011 crates/workcell-engine/src/command.rs
 1781 crates/workcell-engine/src/config.rs
 3418 crates/workcell-engine/src/engine.rs
 1210 crates/workcell-engine/src/git_guard/tests.rs
