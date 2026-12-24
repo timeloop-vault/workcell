@@ -131,6 +131,58 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
 The follow-up of the [code base review](codebase-review.md) of 2026-12-23: file splits,
 shared test helpers, the live bed's drivers and the engine's inner structure. Each part is a GitHub
 issue (29 to 40). The accepted order is in the review, under "Recommended order of work".
+Issue 29 is done, and the change that adds the section below finishes issue 32.
+
+## Proven only by the live bed
+
+No test in the product crates runs the real srt: the engine tests use `fake-srt`, which shows what
+srt is told, not that it denies. No CI job runs the live checks; someone starts the
+[live bed](../scripts/live-e2e/README.md#the-ten-checks) by hand. These
+are the main properties that it alone proves:
+
+- Token: a request through the model proxy with only the placeholder gets a reply, and the same
+  request sent straight to the upstream is refused (check 1). The sent header is not observed.
+- Secrets inside srt: the token file, the forge credential file and the API token file cannot be
+  read, and the token or key pattern is not found where the probe searches (checks 2, 7 D).
+- Agent sandbox network: direct TCP connects are refused, srt's proxy blocks `serve`'s port, the
+  gateway's admin ports, the git route and the forge, and the model port answers (check 3).
+- A real harness: a run completes and writes its file (check 4). In opencode mode, its requests
+  go through agentgateway (check 5).
+- `SESSION_KEY` is not in the environment of the real `serve` and in none of the files searched;
+  `/stage` is read-only (check 6).
+- Uid separation: the harness uid cannot read the token, gateway config, log, database or API
+  token, and cannot switch uid (check 7 A to D). In a real run every process has the harness uid
+  and no capability outside its own user namespace, and srt holds no open file of `serve`'s
+  (check 7 E, H).
+- Clean-up and kill across the uids: the session directory, whose files belong to the harness uid,
+  is gone after a run, and stopping `serve` ends every process inside the real sandbox (check 7 F,
+  G).
+- Command step: it runs as uid 1000, cannot reach the control host, `serve` or the gateway, and
+  cannot read the API token files (check 8 A, E, F; F shows uid separation only).
+- Git route: a `forge-git` step clones and pushes with a credential it never holds, and the gateway
+  refuses other repositories and traversal paths (check 9 B, C, D, F). The route and the model
+  port listen on 127.0.0.1 only (check 9 A).
+- Step profiles: a `forge-git` step reaches only the route, a workspace step cannot use it, and
+  srt enforces the allow lists (check 9 G, H, I).
+- `.git` protection: under real srt, normal git works and the attacks on protected paths are
+  refused (check 10 C to F). The attacks run in a probe, not inside an agent step.
+
+The last recorded runs of the current checks were on 2026-12-23, in container mode with Claude
+Code:
+
+- Checks 1, 2, 3, 4, 6, 7 and 8 passed in the README's
+  [final run](../scripts/live-e2e/README.md#the-final-run) of a full cycle.
+- Checks 9 and 10 and the new rows of checks 2 and 3 ran later the same day "on the final code of
+  this change" and passed, per
+  [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md).
+- Neither record names the commit that was run: it is not recorded. The ADR-0037 results were
+  first written down in commit `1341b20`, which is not a statement of what code was run.
+- The current drivers and the Rust checks have never run in pod mode, so check 5 (opencode mode
+  only) has not run with them. Pod mode, with check 5, last passed on 2026-12-23 with the
+  [earlier scripts](../scripts/live-e2e/README.md#on-the-rebased-tree); that commit is not recorded
+  either. See the pod run in [Next](#next).
+
+Rule: the next live run records its commit here.
 
 ## Next
 
@@ -168,8 +220,8 @@ issue (29 to 40). The accepted order is in the review, under "Recommended order 
     The next start refuses because the readiness port answers. In a deployment `serve` should be
     the container's main process.
   - No live check inspects the headers that reach an OpenAI-compatible upstream. The allowlist
-    variant is covered by the real-binary header test (it passed on Linux against agentgateway
-    1.8.1).
+    variant is covered by the real-binary header test, which CI now runs with a pinned
+    agentgateway 1.8.1.
   - Left from the uid split ([ADR-0022](adr/0022-separate-uids-for-gateway-serve-and-harness.md),
     built, see Done): a container run with its own user namespace (deferred, below). Also missing,
     not decided: a live observation of the `0 1000 1` acceptance in check 7 item E, covered only by
@@ -234,6 +286,11 @@ issue (29 to 40). The accepted order is in the review, under "Recommended order 
     output, and `a_process_that_left_the_group_does_not_hold_up_the_step` needs output that was
     already written to be read before the drain wait ends. Closing it needs a setting for these
     limits, or reading what is already buffered after the drain deadline.
+  - `just stress` does not run ignored tests, so it leaves out the four tests of `just outside-tests`
+    (agentgateway, git, setsid). Give `workcell-stress` an option to include them. Until then they
+    are repeated by hand.
+  - Two unit tests in `crates/workcell-engine/src/acp/session.rs` return early and count as passed
+    when `mkfifo` is missing, against the testing rule of [AGENTS.md](../AGENTS.md).
   - A command step fails to start when the run id is long enough that srt's socket path under
     `<sessions_root>/runs/<run id>/_command/tmp` exceeds 108 bytes (seen on 2026-12-23 with a
     33-character id in the live bed; the REST API accepts ids up to 128 characters). Not caused by
