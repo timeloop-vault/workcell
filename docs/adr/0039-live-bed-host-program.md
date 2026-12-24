@@ -1,6 +1,6 @@
 # 0039. Live bed host program: a Rust crate that runs as root on the host
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 
 <!-- Status: Proposed, Accepted, Superseded by ADR-NNNN, or Rejected. -->
