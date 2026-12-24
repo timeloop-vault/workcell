@@ -1126,6 +1126,7 @@ pub(crate) fn probe_command(ops: &[String]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use workcell_testkit::TempDir;
 
     /// What each row gives when all is as it should be.
     fn good(rows: &[Row]) -> Vec<Outcome> {
@@ -1388,9 +1389,7 @@ mod tests {
 
     #[test]
     fn file_operations_tell_absent_from_done() {
-        let dir = std::env::temp_dir().join(format!("wce2e-c7-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("c7");
         let at = |kind: &str, name: &str| operate(&format!("{kind}:{}", dir.join(name).display()));
         assert_eq!(at("create", "f"), Outcome::Done);
         assert_eq!(at("read", "f"), Outcome::Absent);
@@ -1401,7 +1400,6 @@ mod tests {
         assert!(matches!(at("create", "f"), Outcome::Error(_)));
         assert_eq!(at("remove", "f"), Outcome::Done);
         assert_eq!(at("remove", "f"), Outcome::Done);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

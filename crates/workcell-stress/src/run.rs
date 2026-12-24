@@ -82,6 +82,8 @@ pub fn failed_tests(log: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use workcell_testkit::TempDir;
+
     use super::*;
 
     #[test]
@@ -100,7 +102,8 @@ mod tests {
     /// known: cargo succeeds and git exits with 1.
     #[test]
     fn counts_failed_copies_and_gives_each_a_log() {
-        let dir = std::env::temp_dir().join(format!("workcell-stress-{}", std::process::id()));
+        let temp = TempDir::new("stress");
+        let dir = temp.join("logs");
         let binary = |executable: &str| TestBinary {
             name: "a.lib.a".to_owned(),
             executable: PathBuf::from(executable),
@@ -124,6 +127,5 @@ mod tests {
         for log in (1..=3).map(|copy| dir.join(format!("r1-p{copy}.log"))) {
             assert!(fs::read_to_string(log).unwrap().starts_with("# "));
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 }

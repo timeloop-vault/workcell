@@ -337,31 +337,15 @@ pub fn covering_mount(mountinfo: &str, path: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
+    use workcell_testkit::TempDir;
 
-    pub(in super::super) struct TempDir(pub PathBuf);
-
-    impl TempDir {
-        pub fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("wce2e-c2-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        pub fn write(&self, name: &str, content: &[u8]) -> PathBuf {
-            let path = self.0.join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, content).unwrap();
-            path
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    fn put(dir: &TempDir, name: &str, content: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
     }
 
     const MARKER: &str = "wce2e-c2-marker-test";
@@ -427,16 +411,16 @@ pub(super) mod tests {
     fn process_search_needs_the_holder_in_both_files() {
         let (secret, marker) = patterns();
         let fake = TempDir::new("proc");
-        assert!(processes(&fake.0, 7, &secret, &marker).starts_with("search failed (0 files"));
-        fake.write("7/cmdline", MARKER.as_bytes());
-        fake.write("7/environ", b"A=b\0");
-        assert!(processes(&fake.0, 7, &secret, &marker).ends_with(CONTROL_NOT_SEEN));
-        fake.write("7/environ", MARKER.as_bytes());
-        assert!(processes(&fake.0, 7, &secret, &marker).ends_with(CONTROL_SEEN));
-        assert!(processes(&fake.0, 8, &secret, &marker).ends_with(CONTROL_NOT_SEEN));
-        fake.write("9/environ", TOKEN);
-        assert!(processes(&fake.0, 7, &secret, &marker).starts_with("FOUND in: "));
-        assert!(processes(&fake.0.join("none"), 7, &secret, &marker).starts_with("search failed"));
+        assert!(processes(fake.path(), 7, &secret, &marker).starts_with("search failed (0 files"));
+        put(&fake, "7/cmdline", MARKER.as_bytes());
+        put(&fake, "7/environ", b"A=b\0");
+        assert!(processes(fake.path(), 7, &secret, &marker).ends_with(CONTROL_NOT_SEEN));
+        put(&fake, "7/environ", MARKER.as_bytes());
+        assert!(processes(fake.path(), 7, &secret, &marker).ends_with(CONTROL_SEEN));
+        assert!(processes(fake.path(), 8, &secret, &marker).ends_with(CONTROL_NOT_SEEN));
+        put(&fake, "9/environ", TOKEN);
+        assert!(processes(fake.path(), 7, &secret, &marker).starts_with("FOUND in: "));
+        assert!(processes(&fake.join("none"), 7, &secret, &marker).starts_with("search failed"));
     }
 
     #[test]
@@ -454,20 +438,20 @@ pub(super) mod tests {
     fn a_search_over_no_file_is_never_plain_not_found() {
         let (secret, marker) = patterns();
         let dir = TempDir::new("empty");
-        let control = dir.0.join("control");
-        let outcome = tree(&dir.0, &control, &secret, &marker);
+        let control = dir.join("control");
+        let outcome = tree(dir.path(), &control, &secret, &marker);
         assert_eq!(
             outcome,
             format!("not found (0 files searched){CONTROL_NOT_VISIBLE}")
         );
         dir.write("control", b"something else");
-        assert!(tree(&dir.0, &control, &secret, &marker).ends_with(CONTROL_NOT_SEEN));
+        assert!(tree(dir.path(), &control, &secret, &marker).ends_with(CONTROL_NOT_SEEN));
         // The marker in another file is not the control.
         dir.write("other", MARKER.as_bytes());
-        assert!(tree(&dir.0, &control, &secret, &marker).ends_with(CONTROL_NOT_SEEN));
+        assert!(tree(dir.path(), &control, &secret, &marker).ends_with(CONTROL_NOT_SEEN));
         dir.write("control", MARKER.as_bytes());
         assert_eq!(
-            tree(&dir.0, &control, &secret, &marker),
+            tree(dir.path(), &control, &secret, &marker),
             format!("not found (2 files searched){CONTROL_SEEN}")
         );
     }
@@ -476,20 +460,17 @@ pub(super) mod tests {
     fn tree_finds_and_skips() {
         let (secret, marker) = patterns();
         let dir = TempDir::new("tree");
-        let control = dir.write("control", MARKER.as_bytes());
-        dir.write("bin/x", TOKEN);
-        dir.write("a/proc/x", TOKEN);
-        assert!(tree(&dir.0, &control, &secret, &marker).starts_with("not found (1 files"));
-        dir.write("a/b/held", TOKEN);
-        let found = tree(&dir.0, &control, &secret, &marker);
+        let control = put(&dir, "control", MARKER.as_bytes());
+        put(&dir, "bin/x", TOKEN);
+        put(&dir, "a/proc/x", TOKEN);
+        assert!(tree(dir.path(), &control, &secret, &marker).starts_with("not found (1 files"));
+        put(&dir, "a/b/held", TOKEN);
+        let found = tree(dir.path(), &control, &secret, &marker);
         assert!(
             found.starts_with("FOUND in: ") && found.contains("held"),
             "{found}"
         );
-        assert_eq!(
-            tree(&dir.0.join("no"), &control, &secret, &marker),
-            "absent"
-        );
+        assert_eq!(tree(&dir.join("no"), &control, &secret, &marker), "absent");
         assert!(tree(&control, &control, &secret, &marker).starts_with("search failed"));
     }
 

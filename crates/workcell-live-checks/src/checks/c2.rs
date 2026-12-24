@@ -448,11 +448,11 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use workcell_testkit::TempDir;
 
     #[test]
     fn a_reproduction_root_goes_whole_and_nothing_else_does() {
-        let base = std::env::temp_dir().join(format!("wce2e-c2-remove-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let base = TempDir::new("c2-remove");
         let root = base.join(format!("{SESSION_PREFIX}1"));
         let other = base.join("other");
         std::fs::create_dir_all(root.join("repro/coder")).unwrap();
@@ -461,7 +461,6 @@ mod tests {
         let again = remove_named(&root, SESSION_PREFIX);
         let refused = remove_named(&other, SESSION_PREFIX);
         let left = (root.exists(), other.exists());
-        std::fs::remove_dir_all(&base).unwrap();
         assert!(removed.is_ok() && again.is_ok() && refused.is_err());
         assert_eq!(left, (false, true));
     }

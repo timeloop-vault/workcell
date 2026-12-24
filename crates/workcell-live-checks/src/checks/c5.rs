@@ -114,6 +114,7 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
 mod tests {
     use super::*;
     use crate::verdict::Status;
+    use workcell_testkit::TempDir;
 
     fn judged(oc2: &str, state: &str, lines: &str) -> Status {
         let text = format!("version=v2.6.6\noc2={oc2}\nstate={state}\nchat_lines={lines}\n");
@@ -142,12 +143,12 @@ mod tests {
         let status = |path: Option<&Path>| read(path, "r").unwrap_err().status;
         assert_eq!(status(None), Status::NotRun);
         assert_eq!(status(Some(Path::new("no-such-evidence"))), Status::NotRun);
-        assert_eq!(status(Some(&std::env::temp_dir())), Status::NotRun);
-        let path = std::env::temp_dir().join(format!("wlc-c5-{}", std::process::id()));
+        let dir = TempDir::new("c5");
+        assert_eq!(status(Some(dir.path())), Status::NotRun);
+        let path = dir.join("evidence");
         std::fs::write(&path, [0xff, 0xfe]).unwrap();
         assert_eq!(status(Some(&path)), Status::Fail);
         std::fs::write(&path, "oc2=yes\n").unwrap();
         assert_eq!(read(Some(&path), "r").unwrap(), "oc2=yes\n");
-        std::fs::remove_file(path).unwrap();
     }
 }

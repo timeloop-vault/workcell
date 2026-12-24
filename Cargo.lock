@@ -1964,6 +1964,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "workcell-engine",
+ "workcell-testkit",
 ]
 
 [[package]]
@@ -1980,6 +1981,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "serde_json",
+ "workcell-testkit",
 ]
 
 [[package]]

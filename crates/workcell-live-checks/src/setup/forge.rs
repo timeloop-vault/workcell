@@ -235,19 +235,15 @@ pub(crate) fn stop_inner() -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use workcell_testkit::TempDir;
 
     use super::*;
 
-    struct FakeProc(PathBuf);
+    struct FakeProc(TempDir);
 
     impl FakeProc {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("wce2e-setup-forge-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(TempDir::new(name))
         }
 
         fn add(&self, pid: u32, state: char, group: u32, euid: u32) {
@@ -264,16 +260,10 @@ mod tests {
         }
     }
 
-    impl Drop for FakeProc {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn a_group_runs_only_while_the_forge_uid_has_a_live_process_in_it() {
         let fake = FakeProc::new("group");
-        let procs = Procs::new(&fake.0);
+        let procs = Procs::new(fake.0.path());
         fake.add(10, 'Z', 7, UID);
         fake.add(11, 'S', 7, UID + 1);
         fake.add(12, 'S', 8, UID);

@@ -12,7 +12,7 @@
 1144 crates/workcell-engine/tests/try_catch.rs
 1045 crates/workcell-live-checks/src/checks/c3.rs
 1242 crates/workcell-live-checks/src/checks/c6.rs
-1417 crates/workcell-live-checks/src/checks/c7/fixed.rs
+1415 crates/workcell-live-checks/src/checks/c7/fixed.rs
 1520 crates/workcell-live-checks/src/checks/c7/watch.rs
 1536 crates/workcell-live-checks/src/checks/c8.rs
 1432 crates/workcell-live-checks/src/checks/c9.rs

@@ -407,14 +407,7 @@ mod attacks {
     use std::os::unix::fs::MetadataExt as _;
 
     use super::*;
-
-    struct TempDir(PathBuf);
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use workcell_testkit::TempDir;
 
     fn git(repo: &Path, args: &[&str]) -> std::process::Output {
         Command::new("git")
@@ -432,10 +425,8 @@ mod attacks {
 
     /// A repository as the guard leaves it: the four protected paths are all there.
     fn repository(name: &str) -> (TempDir, PathBuf) {
-        let temp =
-            TempDir(std::env::temp_dir().join(format!("wce2e-c10-{name}-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&temp.0);
-        let repo = temp.0.join("repo");
+        let temp = TempDir::new(&format!("c10-{name}"));
+        let repo = temp.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         good(&repo, &["init", "-q", "-b", "main"]);
         good(&repo, &["config", "extensions.worktreeConfig", "true"]);
@@ -498,7 +489,7 @@ mod attacks {
         for name in ATTACKS {
             let (temp, repo) = repository(name);
             let repo_text = repo.to_str().unwrap();
-            let markers = temp.0.join("markers");
+            let markers = temp.join("markers");
             let markers = markers.to_str().unwrap();
             let before = probe(&["snapshot", repo_text]);
             let said = probe(&["attack", name, repo_text, markers, "d"]);
@@ -522,7 +513,13 @@ mod attacks {
         let (temp, repo) = repository("refused");
         std::fs::remove_dir(repo.join(".git/hooks")).unwrap();
         let repo = repo.to_str().unwrap();
-        let said = probe(&["attack", "new-hook", repo, temp.0.to_str().unwrap(), "d"]);
+        let said = probe(&[
+            "attack",
+            "new-hook",
+            repo,
+            temp.path().to_str().unwrap(),
+            "d",
+        ]);
         let said = text(&said.replace("sandbox=no", "sandbox=yes"));
         assert_eq!(judge_unprotected("new-hook", &said).1, ControlFailed);
     }

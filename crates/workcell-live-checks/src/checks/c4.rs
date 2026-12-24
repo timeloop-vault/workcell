@@ -535,6 +535,7 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
 mod tests {
     use super::*;
     use crate::verdict::Status;
+    use workcell_testkit::TempDir;
 
     fn good() -> Observed {
         let mut kinds = EXPECTED.to_vec();
@@ -559,13 +560,6 @@ mod tests {
         let mut seen = good();
         change(&mut seen);
         judge(Mode::Claude, &seen).status
-    }
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("wlc-c4-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 
     #[test]
@@ -613,19 +607,18 @@ mod tests {
 
     #[test]
     fn the_file_after_the_run() {
-        let dir = scratch("after");
+        let dir = TempDir::new("after");
         assert_eq!(after_run(&dir.join(HELLO)), Hello::Missing);
-        assert_eq!(after_run(&dir), Hello::NotAFile);
+        assert_eq!(after_run(dir.path()), Hello::NotAFile);
         std::fs::write(dir.join(HELLO), "x").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            let uid = std::fs::metadata(&dir).unwrap().uid();
+            let uid = std::fs::metadata(dir.path()).unwrap().uid();
             assert_eq!(after_run(&dir.join(HELLO)), file(uid, "x"));
             std::os::unix::fs::symlink(dir.join(HELLO), dir.join("link")).unwrap();
             assert_eq!(after_run(&dir.join("link")), Hello::NotAFile);
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -640,16 +633,15 @@ mod tests {
             }),
             Status::Fail
         );
-        let dir = scratch("before");
-        assert_eq!(before_run(&dir, HELLO), Before::Absent);
+        let dir = TempDir::new("before");
+        assert_eq!(before_run(dir.path(), HELLO), Before::Absent);
         std::fs::write(dir.join(HELLO), "old").unwrap();
-        assert_eq!(before_run(&dir, HELLO), Before::Present);
+        assert_eq!(before_run(dir.path(), HELLO), Before::Present);
         // A directory that cannot be listed is not an absent file.
         assert!(matches!(
             before_run(&dir.join("none"), HELLO),
             Before::Unknown(_)
         ));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -725,7 +717,7 @@ mod tests {
 
     #[test]
     fn capture_takes_a_whole_file_and_says_why_not() {
-        let dir = scratch("capture");
+        let dir = TempDir::new("capture");
         let (live, copy) = (dir.join("live.json"), dir.join("copy.json"));
         assert!(capture(&live, &copy).unwrap_err().contains("not seen"));
         std::fs::write(&live, "{\"a\":").unwrap();
@@ -735,7 +727,6 @@ mod tests {
         capture(&live, &copy).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"{}");
         assert!(capture(&live, &dir.join("no/copy.json")).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

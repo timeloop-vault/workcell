@@ -20,6 +20,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 # The typed errors of the library; already a workspace dependency.
 thiserror.workspace = true
 
+[dev-dependencies]
+workcell-testkit.workspace = true
+
 # Non-blocking reads of a check's output and signals to its process group, without `unsafe`;
 # already a workspace dependency. The checks only run on Linux.
 [target.'cfg(unix)'.dependencies]

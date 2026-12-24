@@ -221,23 +221,7 @@ pub(crate) fn main(args: &[String]) -> u8 {
 mod tests {
     use super::*;
     use crate::wait::wait_until;
-
-    struct Temp(std::path::PathBuf);
-
-    impl Temp {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("wce2e-c7-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use workcell_testkit::TempDir;
 
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|&a| a.to_owned()).collect()
@@ -245,10 +229,10 @@ mod tests {
 
     #[test]
     fn lists_a_tree_with_types_and_modes() {
-        let temp = Temp::new("list");
-        std::fs::create_dir(temp.0.join("d")).unwrap();
-        std::fs::write(temp.0.join("d/a\nb"), "x").unwrap();
-        let dir = temp.0.to_string_lossy().into_owned();
+        let temp = TempDir::new("list");
+        std::fs::create_dir(temp.join("d")).unwrap();
+        std::fs::write(temp.join("d/a\nb"), "x").unwrap();
+        let dir = temp.path().to_string_lossy().into_owned();
         let out = run(&args(&[LIST, &dir])).unwrap();
         let kinds: Vec<_> = out
             .lines()
@@ -268,9 +252,9 @@ mod tests {
 
     #[test]
     fn copies_readably_and_removes() {
-        let temp = Temp::new("copy");
-        let from = temp.0.join("from").to_string_lossy().into_owned();
-        let to = temp.0.join("to").to_string_lossy().into_owned();
+        let temp = TempDir::new("copy");
+        let from = temp.join("from").to_string_lossy().into_owned();
+        let to = temp.join("to").to_string_lossy().into_owned();
         assert!(run(&args(&[COPY, &from, &to])).is_err());
         std::fs::write(&from, "x").unwrap();
         run(&args(&[COPY, &from, &to])).unwrap();
@@ -310,8 +294,8 @@ mod tests {
 
     #[test]
     fn the_fd_table_holds_what_is_open() {
-        let temp = Temp::new("fds");
-        let held = temp.0.join("held");
+        let temp = TempDir::new("fds");
+        let held = temp.join("held");
         let _file = std::fs::File::create(&held).unwrap();
         let out = run(&args(&[FDS, &std::process::id().to_string()])).unwrap();
         assert!(out.lines().any(|l| l.ends_with(&*held.to_string_lossy())));

@@ -404,6 +404,7 @@ mod tests {
     use std::path::Path;
 
     use rustix::process::kill_process;
+    use workcell_testkit::TempDir;
 
     use super::*;
     use crate::gate::check_bwrap;
@@ -433,21 +434,25 @@ mod tests {
 
     /// A directory of one test, and the working directory of all it starts. Dropping it, also in a
     /// failing test, kills whatever still runs there.
-    struct Scratch(PathBuf);
+    struct Scratch {
+        dir: PathBuf,
+        // Removes the directory when dropped, which is after `drop` has killed what runs there.
+        _temp: TempDir,
+    }
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let dir = format!("wce2e-exec-{name}-{}", std::process::id());
-            let dir = std::env::temp_dir().join(dir);
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir(&dir).unwrap();
-            // As `/proc` names it.
-            Self(dir.canonicalize().unwrap())
+            let temp = TempDir::new(name);
+            Self {
+                // As `/proc` names it.
+                dir: temp.path().canonicalize().unwrap(),
+                _temp: temp,
+            }
         }
 
         fn command(&self, program: &str, args: &[&str]) -> Command {
             let mut command = Command::new(program);
-            command.args(args).current_dir(&self.0);
+            command.args(args).current_dir(&self.dir);
             command
         }
     }
@@ -456,13 +461,12 @@ mod tests {
         fn drop(&mut self) {
             for pid in Procs::default().pids().unwrap_or_default() {
                 let cwd = std::fs::read_link(format!("/proc/{pid}/cwd"));
-                if cwd.is_ok_and(|cwd| cwd == self.0)
+                if cwd.is_ok_and(|cwd| cwd == self.dir)
                     && let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw)
                 {
                     let _ = kill_process(pid, Signal::KILL);
                 }
             }
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -515,7 +519,7 @@ mod tests {
     #[test]
     fn the_guard_kills_the_group_and_drains_the_pipe() {
         let scratch = Scratch::new("kill");
-        let marker = scratch.0.join("marker");
+        let marker = scratch.dir.join("marker");
         // More than one read, less than the pipe holds, and a line cut off by the kill.
         let script = "i=0; while [ $i -lt 40 ]; do printf '%0500d\\n' $i; i=$((i+1)); done; \
                       printf half; sleep infinity & : > \"$1\"; wait";

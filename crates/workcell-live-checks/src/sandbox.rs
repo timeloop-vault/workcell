@@ -378,25 +378,9 @@ impl Source {
 
 #[cfg(test)]
 mod tests {
+    use workcell_testkit::TempDir;
+
     use super::*;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("wce2e-sandbox-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn config(sessions_root: &Path) -> EngineConfig {
         let text = serde_json::json!({
@@ -418,13 +402,13 @@ mod tests {
     }
 
     fn run(temp: &TempDir) -> SandboxRun {
-        SandboxRun::new(&config(&temp.0), None, "r1", "coder", Path::new("work")).unwrap()
+        SandboxRun::new(&config(temp.path()), None, "r1", "coder", Path::new("work")).unwrap()
     }
 
     #[test]
     fn settings_equal_what_the_engine_writes() {
         let temp = TempDir::new("equal");
-        let token = temp.0.join("api-token");
+        let token = temp.join("api-token");
         std::fs::write(&token, "not-a-real-token").unwrap();
         let mut run = run(&temp);
         run.hide_token_file(&token).unwrap();
@@ -432,7 +416,7 @@ mod tests {
 
         // The engine's side: its config with serve's two entries, its own function for an agent
         // step, which the engine's own tests compare with the file its executor writes.
-        let mut sandbox = config(&temp.0).environment().sandbox;
+        let mut sandbox = config(temp.path()).environment().sandbox;
         let SandboxConfig::Srt { deny_read, .. } = &mut sandbox else {
             panic!("srt");
         };
@@ -446,7 +430,7 @@ mod tests {
             }
         }
         let denied = deny_read.clone();
-        let dir = SessionDir::locate(&temp.0, "r1", "coder").unwrap();
+        let dir = SessionDir::locate(temp.path(), "r1", "coder").unwrap();
         let start = cfg!(unix).then(|| dir.root.join("start"));
         let written =
             agent_srt_settings_json(&sandbox, Path::new("work"), &dir, start.as_deref(), &[])
@@ -483,7 +467,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt as _;
         let temp = TempDir::new("shared");
         // This process's own ids, so that no privilege is needed.
-        let own = std::fs::metadata(&temp.0).unwrap();
+        let own = std::fs::metadata(temp.path()).unwrap();
         let user = HarnessUser {
             uid: own.uid(),
             gid: own.gid(),
@@ -546,8 +530,8 @@ mod tests {
     fn settings_that_deny_writes_are_the_engines_own() {
         let temp = TempDir::new("denying");
         let run = run(&temp);
-        let deny = [temp.0.join(".git/config"), temp.0.join(".git/hooks")];
-        let sandbox = config(&temp.0).environment().sandbox;
+        let deny = [temp.join(".git/config"), temp.join(".git/hooks")];
+        let sandbox = config(temp.path()).environment().sandbox;
         let start = cfg!(unix).then(|| run.dir.start_dir());
         let engine = agent_srt_settings_json(
             &sandbox,
@@ -604,12 +588,12 @@ mod tests {
     #[test]
     fn refusals() {
         let temp = TempDir::new("refusals");
-        let config = config(&temp.0);
+        let config = config(temp.path());
         let new = |run_id, agent| SandboxRun::new(&config, None, run_id, agent, Path::new("w"));
         assert!(matches!(new("r", "other"), Err(SandboxError::UnknownAgent)));
         assert!(matches!(new("..", "coder"), Err(SandboxError::Session(_))));
         assert!(matches!(
-            load_config(&temp.0.join("engine.json")),
+            load_config(&temp.join("engine.json")),
             Err(SandboxError::ConfigAbsent)
         ));
     }

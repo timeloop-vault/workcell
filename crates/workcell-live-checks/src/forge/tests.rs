@@ -1,26 +1,5 @@
 use super::*;
 
-/// A directory of one test's own, removed with it.
-#[cfg(unix)]
-struct TempDir(PathBuf);
-
-#[cfg(unix)]
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("wce2e-forge-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-#[cfg(unix)]
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn words(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| (*a).to_owned()).collect()
 }
@@ -95,6 +74,8 @@ mod served {
     use std::io::Read as _;
     use std::net::{Ipv4Addr, TcpStream};
 
+    use workcell_testkit::TempDir;
+
     use super::*;
 
     fn has(program: &str, version: &str) -> bool {
@@ -113,8 +94,8 @@ mod served {
 
     fn served(name: &str) -> Served {
         let temp = TempDir::new(name);
-        let root = temp.0.join("repos");
-        let log = temp.0.join("requests.log");
+        let root = temp.join("repos");
+        let log = temp.join("requests.log");
         init(&words(&["--root", root.to_str().unwrap()])).unwrap();
         let forge = Arc::new(Forge {
             root: root.clone(),
@@ -185,9 +166,9 @@ mod served {
             return; // No git on PATH: there is nothing to make a repository with.
         }
         let temp = TempDir::new("init");
-        init(&words(&["--root", temp.0.to_str().unwrap()])).unwrap();
+        init(&words(&["--root", temp.path().to_str().unwrap()])).unwrap();
         for name in ["acme/allowed.git", "acme/other.git"] {
-            let dir = temp.0.join(name);
+            let dir = temp.join(name);
             let read = |args: &[&str]| {
                 let out = git()
                     .arg("--git-dir")
@@ -255,7 +236,7 @@ mod served {
         }
         let forge = served("clone");
         let url = format!("http://127.0.0.1:{}/acme/allowed.git", forge.port);
-        let clone = forge.temp.0.join("clone");
+        let clone = forge.temp.join("clone");
         let header = format!("http.extraHeader=Authorization: {}", right());
         let run = |dir: &Path, header: Option<&str>, args: &[&str]| {
             let mut command = git();
@@ -280,9 +261,9 @@ mod served {
             String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
         };
         let target = clone.to_str().unwrap();
-        let refused = run(&forge.temp.0, None, &["clone", "-q", &url, target]);
+        let refused = run(forge.temp.path(), None, &["clone", "-q", &url, target]);
         assert!(!refused.status.success());
-        good(&forge.temp.0, &["clone", "-q", &url, target]);
+        good(forge.temp.path(), &["clone", "-q", &url, target]);
         assert_eq!(
             std::fs::read_to_string(clone.join("README")).unwrap(),
             "acme/allowed.git\n"
@@ -315,26 +296,23 @@ mod served {
             return; // No openssl on PATH.
         }
         let temp = TempDir::new("tls");
-        make_certificates(&temp.0).unwrap();
+        make_certificates(temp.path()).unwrap();
         for file in ["ca.crt", "leaf.crt", "leaf.key"] {
-            assert!(temp.0.join(file).is_file(), "{file}");
+            assert!(temp.join(file).is_file(), "{file}");
         }
-        assert!(!temp.0.join("ca.key").exists());
+        assert!(!temp.join("ca.key").exists());
     }
 
     #[test]
     fn clean_empties_a_directory_and_keeps_it() {
         let temp = TempDir::new("clean");
-        let dir = temp.0.join("d");
+        let dir = temp.join("d");
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::write(dir.join("a/b/c"), "x").unwrap();
         std::fs::write(dir.join("f"), "x").unwrap();
         let args = words(&[dir.to_str().unwrap()]);
         assert_eq!(clean(&args), Ok(()));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        assert_eq!(
-            clean(&words(&[temp.0.join("no").to_str().unwrap()])),
-            Ok(())
-        );
+        assert_eq!(clean(&words(&[temp.join("no").to_str().unwrap()])), Ok(()));
     }
 }

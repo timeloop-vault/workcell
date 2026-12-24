@@ -315,6 +315,7 @@ pub(super) mod recorded {
 mod tests {
     use super::recorded::*;
     use super::*;
+    use workcell_testkit::TempDir;
 
     fn pids(snapshot: &Snapshot, known: &BTreeSet<(u32, u64)>) -> Vec<u32> {
         let tree = snapshot.run_tree(RUN, OWN, known);
@@ -361,8 +362,7 @@ mod tests {
 
     #[test]
     fn maps_are_read_with_a_holder_of_capabilities() {
-        let root = std::env::temp_dir().join(format!("wce2e-c7-maps-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TempDir::new("c7-maps");
         for (pid, caps) in [(7, "1"), (8, "0")] {
             let dir = root.join(pid.to_string());
             std::fs::create_dir_all(&dir).unwrap();
@@ -378,8 +378,7 @@ mod tests {
             std::fs::write(dir.join("cmdline"), "bwrap\0").unwrap();
             std::fs::write(dir.join("uid_map"), "0 1000 1\n").unwrap();
         }
-        let snapshot = Snapshot::take(&Procs::new(&root));
-        std::fs::remove_dir_all(&root).unwrap();
+        let snapshot = Snapshot::take(&Procs::new(root.path()));
         assert!(snapshot.unread.is_empty(), "{:?}", snapshot.unread);
         let line = IdMap {
             inside: 0,

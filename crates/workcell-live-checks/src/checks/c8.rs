@@ -1125,6 +1125,7 @@ fn verdict(items: &Items, control: &Control) -> Verdict {
 mod tests {
     use super::*;
     use ItemState::{ControlFailed, Failed, NotObserved, Ok as Holds};
+    use workcell_testkit::TempDir;
 
     const PRIVATE: &str = "https://Control.lan.test:8443/";
 
@@ -1239,8 +1240,8 @@ mod tests {
 
     #[test]
     fn the_step_sleep_is_told_by_uid_argument_and_state() {
-        let root = std::env::temp_dir().join(format!("wce2e-c8-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let temp = TempDir::new("c8");
+        let root = temp.path();
         let add = |pid: u32, uid: u32, nap: &str, state: char| {
             let dir = root.join(pid.to_string());
             std::fs::create_dir_all(&dir).unwrap();
@@ -1259,10 +1260,9 @@ mod tests {
         add(3, HARNESS_UID, "300", 'S');
         add(4, 0, "9.5", 'S');
         add(5, HARNESS_UID, "9.5", 'Z');
-        let found = step_sleeps(&Procs::new(&root), "9.5");
+        let found = step_sleeps(&Procs::new(root), "9.5");
         std::fs::write(root.join("3/status"), "Name:\tsleep\n").unwrap();
-        let broken = step_sleeps(&Procs::new(&root), "9.5");
-        let _ = std::fs::remove_dir_all(&root);
+        let broken = step_sleeps(&Procs::new(root), "9.5");
         assert_eq!(found, Ok(HashSet::from([ProcessId { pid: 2, start: 7 }])));
         assert!(broken.is_err());
     }

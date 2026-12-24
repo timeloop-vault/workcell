@@ -996,6 +996,7 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use workcell_testkit::TempDir;
 
     #[test]
     fn environ_states() {
@@ -1195,8 +1196,8 @@ mod tests {
 
     #[test]
     fn walking_finds_names_and_values_and_reports_a_missing_root() {
-        let root = std::env::temp_dir().join(format!("wce2e-c6-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let temp = TempDir::new("c6");
+        let root = temp.path().to_path_buf();
         fs::create_dir_all(root.join("db/serve")).unwrap();
         fs::write(root.join("db/serve/control"), "has fake-known in it").unwrap();
         fs::write(root.join("config.session.key.x"), "has fake-key in it").unwrap();
@@ -1218,7 +1219,6 @@ mod tests {
             ])
         );
         assert_eq!((content.files, content.errors.len()), (2, 1));
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

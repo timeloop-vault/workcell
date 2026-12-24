@@ -1,4 +1,5 @@
 use super::*;
+use workcell_testkit::TempDir;
 
 fn reply(status: u16, body: &str) -> Reply {
     Reply {
@@ -378,15 +379,12 @@ fn no_capture_is_said_and_a_read_error_fails() {
     assert_eq!(Settings::parse(&captured.to_line()), Some(captured.clone()));
     assert!(!usable(Some(("r1", captured))).unwrap().unwrap().same);
 
-    let dir = std::env::temp_dir().join(format!("wce2e-c3-capture-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir).unwrap();
+    let dir = TempDir::new("c3-capture");
     let file = dir.join("captured.json");
     let absent = read_capture(&file);
     // There, but not text.
     std::fs::write(&file, [0xff, 0xfe]).unwrap();
     let unreadable = read_capture(&file);
-    std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(absent, Ok(None));
     assert!(unreadable.is_err());
 }

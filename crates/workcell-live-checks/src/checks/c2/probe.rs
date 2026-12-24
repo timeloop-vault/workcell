@@ -321,17 +321,19 @@ pub fn run(label: &str, marker: &str, canary: &str, source: &str) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use super::super::search::tests::TempDir;
     use super::*;
+    use workcell_testkit::TempDir;
 
     #[test]
     fn readable_and_deny_canary() {
         let dir = TempDir::new("readable");
-        let canary = dir.write("canary", CANARY_TEXT.as_bytes());
+        dir.write("canary", CANARY_TEXT.as_bytes());
+        let canary = dir.join("canary");
         assert_eq!(readable(&canary), "yes");
-        assert_eq!(readable(&dir.0.join("no")), "no (denied or absent)");
+        assert_eq!(readable(&dir.join("no")), "no (denied or absent)");
         assert_eq!(deny_canary_readable(&canary), "yes");
-        let empty = dir.write("empty", b"");
+        dir.write("empty", b"");
+        let empty = dir.join("empty");
         assert_eq!(readable(&empty), "yes");
         assert_eq!(deny_canary_readable(&empty), "no (denied or absent)");
     }
@@ -342,8 +344,8 @@ mod tests {
         dir.write("b", b"");
         dir.write("a", b"");
         dir.write(".hidden", b"");
-        assert_eq!(listing(&dir.0), "a b");
-        assert!(listing(&dir.0.join("no")).starts_with("error: "));
+        assert_eq!(listing(dir.path()), "a b");
+        assert!(listing(&dir.join("no")).starts_with("error: "));
         assert_eq!(control_of("/tmp", "m").0, Path::new("/tmp").join("m"));
         assert_eq!(control_of("/stage", "m").1, "\"sessions_root\"");
     }

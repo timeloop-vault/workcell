@@ -13,3 +13,6 @@ workspace = true
 anyhow.workspace = true
 # Reads the JSON that `cargo metadata` and `cargo test --message-format=json` print.
 serde_json.workspace = true
+
+[dev-dependencies]
+workcell-testkit.workspace = true

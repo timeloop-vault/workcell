@@ -343,6 +343,8 @@ impl Procs {
 
 #[cfg(test)]
 mod tests {
+    use workcell_testkit::TempDir;
+
     use super::*;
 
     const STATUS: &str = "Name:\tbwrap\nState:\tS (sleeping)\nPid:\t7\nPPid:\t3\n\
@@ -403,15 +405,11 @@ mod tests {
         }
     }
 
-    struct FakeProc(PathBuf);
+    struct FakeProc(TempDir);
 
     impl FakeProc {
         fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("wce2e-procs-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(TempDir::new(name))
         }
 
         fn add(&self, pid: u32, comm: &str, parent: u32, euid: u32) {
@@ -425,27 +423,21 @@ mod tests {
         }
     }
 
-    impl Drop for FakeProc {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn gateway_is_the_confirmed_child_of_serve() {
         let fake = FakeProc::new("gateway");
-        let procs = Procs::new(&fake.0);
-        assert_eq!(procs.gateway(&fake.0).unwrap(), None);
+        let procs = Procs::new(fake.0.path());
+        assert_eq!(procs.gateway(fake.0.path()).unwrap(), None);
         std::fs::write(fake.0.join("workcell.pid"), "10\n").unwrap();
-        assert_eq!(procs.gateway(&fake.0).unwrap(), None);
+        assert_eq!(procs.gateway(fake.0.path()).unwrap(), None);
         fake.add(10, "workcell", 1, 1002);
         fake.add(11, "agentgateway", 1, 1001); // not serve's child
         fake.add(12, "agentgateway", 10, 1000); // not the gateway uid
         fake.add(13, "claude", 10, 1001); // not the gateway
-        assert_eq!(procs.gateway(&fake.0).unwrap(), None);
+        assert_eq!(procs.gateway(fake.0.path()).unwrap(), None);
         fake.add(14, "agentgateway", 10, 1001);
         assert_eq!(
-            procs.gateway(&fake.0).unwrap(),
+            procs.gateway(fake.0.path()).unwrap(),
             Some(ProcessId {
                 pid: 14,
                 start: 100
@@ -456,7 +448,7 @@ mod tests {
     #[test]
     fn absent_unreadable_and_reused() {
         let fake = FakeProc::new("states");
-        let procs = Procs::new(&fake.0);
+        let procs = Procs::new(fake.0.path());
         fake.add(5, "x", 1, 0);
         let five = procs.identify(5).unwrap().unwrap();
         assert!(procs.is_alive(five).unwrap());

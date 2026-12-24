@@ -88,33 +88,16 @@ fn walk(path: &Path, left: &mut Vec<Left>) {
 
 #[cfg(test)]
 mod tests {
+    use workcell_testkit::TempDir;
+
     use super::*;
-
-    /// A unique temporary directory, removed on drop.
-    struct Temp(PathBuf);
-
-    impl Temp {
-        fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("wce2e-remove-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[cfg(unix)]
     #[test]
     fn an_entry_that_stays_does_not_stop_its_siblings() {
         use std::os::unix::fs::PermissionsExt as _;
-        let temp = Temp::new("stays");
-        let tree = temp.0.join("tree");
+        let temp = TempDir::new("stays");
+        let tree = temp.join("tree");
         let locked = tree.join("locked");
         fs::create_dir_all(&locked).unwrap();
         fs::write(locked.join("kept"), "x").unwrap();
@@ -148,25 +131,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_symlink_is_removed_and_its_target_stays() {
-        let temp = Temp::new("link");
-        let tree = temp.0.join("tree");
-        let outside = temp.0.join("outside");
+        let temp = TempDir::new("link");
+        let tree = temp.join("tree");
+        let outside = temp.join("outside");
         fs::create_dir_all(&tree).unwrap();
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("f"), "x").unwrap();
         std::os::unix::fs::symlink(&outside, tree.join("link")).unwrap();
-        std::os::unix::fs::symlink(&outside, temp.0.join("top")).unwrap();
+        std::os::unix::fs::symlink(&outside, temp.join("top")).unwrap();
         assert!(remove_tree(&tree).is_empty());
-        assert!(remove_tree(&temp.0.join("top")).is_empty());
+        assert!(remove_tree(&temp.join("top")).is_empty());
         assert!(!tree.exists());
-        assert!(fs::symlink_metadata(temp.0.join("top")).is_err());
+        assert!(fs::symlink_metadata(temp.join("top")).is_err());
         assert!(outside.join("f").exists());
     }
 
     #[test]
     fn a_missing_directory_is_fine() {
-        let temp = Temp::new("missing");
-        assert!(remove_tree(&temp.0.join("none/deeper")).is_empty());
+        let temp = TempDir::new("missing");
+        assert!(remove_tree(&temp.join("none/deeper")).is_empty());
     }
 
     #[test]
