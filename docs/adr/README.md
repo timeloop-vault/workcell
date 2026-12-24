@@ -55,6 +55,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0036 | [Workflow positions, task addresses and text edits](0036-workflow-positions-and-text-edits.md) | Accepted | 2026-12-23 |
 | 0037 | [Per-step sandbox profiles and `.git` protection in agent steps](0037-per-step-sandbox-profiles-and-git-protection.md) | Accepted | 2026-12-23 |
 | 0038 | [Remote tools: Workcell builds the route, not the tool server](0038-remote-tools-workcell-builds-the-route.md) | Accepted | 2026-12-23 |
+| 0039 | [Live bed host program: a Rust crate that runs as root on the host](0039-live-bed-host-program.md) | Proposed | 2026-12-24 |
 
 ## Status vocabulary
 

@@ -198,13 +198,15 @@ Rule: the next live run records its commit here.
     credential is attached (seen during a live measurement on 2026-12-23, not caused by the change
     of [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md)).
 - Port the logic of the live bed's drivers (`lib.sh`, `run.sh`, `container.sh`) to a Rust
-  host program: ownership checks before a delete, the completed-`up` marker, the shared AppArmor
-  profile, recovery of an interrupted import. It is shell today, against the shell rule of
-  [AGENTS.md](../AGENTS.md). The shell then only builds the image, copies the program out and
-  starts it. The pod run of 2026-12-24 is the known-good behaviour to match. After the port, run
-  pod mode and container mode again. The stub tests in `scripts/live-e2e/test-drivers.sh` become
-  unit tests. Also: `purge` leaves a copy of the AppArmor profile text in
-  `/run/workcell-e2e/apparmor/<name>/profile` until the next reboot, and does not print that.
+  host program, `workcell-live-host` ([ADR-0039](adr/0039-live-bed-host-program.md), issue 34). It
+  is shell today, against the shell rule of [AGENTS.md](../AGENTS.md). The agreed requirements
+  and the six slices are in [live-bed-host-program.md](live-bed-host-program.md); none is built
+  yet. The host gets a Rust toolchain, and `run.sh` and `container.sh` stay as wrappers that
+  start the program with cargo. Container mode switches in slice 4 and pod mode in slice 6, each
+  with one live run; the pod run of 2026-12-24 is the known-good behaviour to match. The stub
+  tests in `scripts/live-e2e/test-drivers.sh` become unit and scenario tests. `purge` then also
+  removes the copy of the AppArmor profile text under `/run/workcell-e2e` once no mode uses the
+  profile, and the kubelet seccomp profiles directory when the program made it and it is empty.
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - REST authentication follow-ups
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher

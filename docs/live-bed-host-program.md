@@ -1,0 +1,219 @@
+# Live bed host program: requirements and slices
+
+The plan for porting the live bed's shell drivers to the Rust program `workcell-live-host`
+(issue 34, [ADR-0039](adr/0039-live-bed-host-program.md)). The owner agreed the requirements on
+2026-12-24. Rooms that build a slice work from this document and update it when a slice lands.
+
+It lives here and not in the ADR or the issue because an accepted ADR is not rewritten while a
+plan changes with every slice, and an issue cannot be reviewed and signed off with the change.
+
+## Parts, and who owns what
+
+```mermaid
+flowchart TB
+  op["Operator, root shell"]
+  subgraph host["Docker host (root)"]
+    wrap["run.sh, container.sh: wrappers"]
+    prog["workcell-live-host"]
+    seam["command runner"]
+    files["work dir, stage dir, token copy, records"]
+    tools["docker, k3s, apparmor_parser"]
+    things["builder, image, k3s image, AppArmor load, seccomp file"]
+  end
+  subgraph unit["Unit: container or pod"]
+    lc["workcell-live-checks (start: uid 0, then drops)"]
+    gw["agentgateway, uid 1001"]
+    serve["workcell serve, uid 1002"]
+    harness["harness in srt, uid 1000"]
+  end
+  op -->|"1 command"| wrap
+  wrap -->|"2 cargo run"| prog
+  prog -->|"3 guards, records"| files
+  prog -->|"4 every command"| seam
+  seam --> tools
+  tools -->|"5 make, delete"| things
+  tools -->|"6 exec, stdin"| lc
+  lc --> gw
+  lc --> serve
+  serve --> harness
+  files -.->|"7 /stage, token: read-only"| unit
+```
+
+*Figure: the host program is the only part that decides and deletes; it reaches everything else
+through one command runner.* Renders this document and ADR-0039; the text is authoritative.
+
+1. The operator runs `run.sh <command>` (pod mode) or `container.sh <command>` as root.
+2. The wrapper starts `workcell-live-host pod|container <command>` with cargo. It holds no logic.
+3. The program checks its settings and paths, then writes its records in the work dir and under
+   `/run/workcell-e2e` before it changes anything.
+4. Every external command goes through the command runner. Tests replace it with a fake.
+5. The tools make and delete the things the program owns. Each delete needs proof (table O).
+6. The program starts `workcell-live-checks` in the unit with `docker exec` or `kubectl exec`.
+   Plain settings are arguments; secrets and private hosts go to it on stdin (S3). It starts the
+   processes and judges every check.
+7. The unit mounts the stage dir and the token (container mode: the token copy; pod mode: the
+   Secret) read-only. The uids in the unit are those of ADR-0022 and do not change.
+
+## Requirements
+
+"Today" points at the shell (`lib` is `scripts/live-e2e/lib.sh`, `run` is `run.sh`, `ctr` is
+`container.sh`, at commit 9f8c5d6). Decision: keep, simplify, drop, fix or new.
+
+### R. What it refuses
+
+| # | Guarantee | Today | Decision |
+|---|---|---|---|
+| R1 | A wrong command line exits 2. A refused setting exits 1. Path, name and image settings are refused before anything changes; a later refusal in `up` finds the completed-`up` record already cleared (E2). | run:478-485, ctr:355-363, run:391-394 | keep |
+| R2 | The work dir is an absolute plain path (no `..`, `//`, `./`, trailing `/`, odd characters), not a system directory, and its name starts with `workcell-e2e`. | lib:42-50 | keep |
+| R3 | Image names (bed image, Rust image, Node image) hold plain characters only. | lib:53-55 | keep |
+| R4 | The AppArmor name is `workcell-srt` or `workcell-srt-<a-z0-9->`. `WORKCELL_E2E_AA_REPLACE` is 0 or 1. | lib:56-62 | keep |
+| R5 | The egress wait is a number. Mode is `claude` or `opencode`. Systempaths is `unconfined` or `masked`. Control URL and upstream are one line. Opencode mode needs upstream, model and key file. | lib:65-72, run:101-137, ctr:96 | keep |
+| R6 | The pod stage dir is a plain path under `/var/tmp`. | run:111-121 | simplify: one name directly under `/var/tmp`. Drop the refusal of the old names `wclive*` and `wcproxy*`; R7 and O2 cover them |
+| R7 | Every directory the program writes into as root is owned by root and not writable by group or others, parents included. If not, it refuses. Exception: the stage dir of R6, which the program makes itself. | lib:74-86 | new |
+| R8 | It runs as root only, and needs docker with buildx, `apparmor_parser`, AppArmor enabled, the repo files, and in pod mode k3s with a Ready node. | run:307-333, ctr:138-162 | keep |
+| R9 | Pod mode talks to the k3s of this host only, whatever `KUBECONFIG` says. | run:68, run:106 | keep |
+| R10 | `up` refuses when a container, pod, Secret, image tag, builder, k3s image, stage dir, differing seccomp file or loaded AppArmor profile exists and is not its own. | see table O | keep |
+| R11 | `check` runs only after an `up` that finished, in the same mode, with the same tag naming the same image id, on a unit that is its own (container: and running). It writes the repo's workflows into the stage dir only after proving that dir its own. | lib:231-252, lib:461-467, run:412-425, ctr:281-291 | keep |
+| R12 | The image is refused unless its bubblewrap version is in `measured-versions` (ADR-0035). | lib:366-374 | keep |
+| R13 | Under another AppArmor name the profile and its peer rules are renamed. `up` refuses if the rename did not take or a rule for the old name remains. | lib:162-167 | keep |
+| R14 | Container mode is always claude mode, whatever `WORKCELL_E2E_MODE` says. | ctr:71 | keep |
+
+### O. What it owns, and the proof
+
+| # | Thing | Proof that it is ours | Today | Decision |
+|---|---|---|---|---|
+| O1 | Work dir (mode 0700) | Marker file in a real directory. A directory without the marker is taken only when empty. | lib:74-95 | keep, plus R7 |
+| O2 | Stage dir | Not a link, a directory, owned by the caller, marker file. | lib:404-436 | keep |
+| O3 | Image tag | Label `workcell-e2e.managed-by` with this mode's value. | lib:256-260, lib:298-304 | keep |
+| O4 | buildx builder, one per mode | Its node name, recorded in the work dir before the builder is made. | lib:262-296 | keep |
+| O5 | Container | The label. The list of containers tells "absent" from "cannot tell". | ctr:123-131 | keep |
+| O6 | Pod and Secret | The label. A Secret that cannot be labelled is deleted at once. | run:139-164, run:357-359 | keep; fix: the Secret is sent as one manifest that already carries the label (E5) |
+| O7 | Image in k3s | Name and digest in `imported`. `importing` is written before an import, and what an interrupted import left is adopted only with that digest. | run:229-278 | keep |
+| O8 | Seccomp file on the node | A file equal to the repo's is used, not owned. Ours is the file whose sha256 the record beside it holds. | run:168-193 | keep |
+| O9 | AppArmor load, shared by both modes | It was not loaded before, and the kernel's policy directory and hash still equal the record. With `AA_REPLACE=1` it loads without owning. No hash: never ours. | lib:133-183 | keep |
+| O10 | Token copy (container mode) | It is under the work dir. No other proof is needed. | ctr:164-193, ctr:219-226 | keep |
+| O11 | Kubelet seccomp profiles directory | A record that the program made it. | run:188 | new |
+
+A claim has four answers. Absent: nothing to do. Ours: the proof holds. Foreign: the thing is
+there and no record or label proves it ours; it is left alone, the output says so, and that alone
+does not fail a command. Unknown: the tool gave no answer; it is left alone, the records are
+kept and the exit code is not zero. Stale AppArmor records of a load that is no longer the
+bed's are dropped (lib:199-208).
+
+Also kept as they are, because the checks and the sandbox boundary rest on them: the flags of the
+throwaway containers (uid 1000, no capability, no network, read-only root; lib:361-364), the
+strict flags and tmpfs mounts of the container (ctr:107-118, ctr:206-213), the pod manifest with
+its three substitutions that must each hit once (run:366-379), and the owners and modes in the
+stage dir, where the gateway's config is for uid 1001 alone (lib:428-459). The build context
+holds only the cargo inputs and `crates/` (lib:308-312), and the rendered opencode config is
+written only inside the work dir (lib:381-387).
+
+### D. What it deletes
+
+| # | Guarantee | Today | Decision |
+|---|---|---|---|
+| D1 | `down` stops the processes, removes the unit, the Secret or the token copy, the stage dir, the completed-`up` record and the token state, and releases the AppArmor profile. | run:427-455, ctr:293-332 | keep |
+| D2 | A failing step warns, the rest runs, and the exit code is 1. | run:440-454, ctr:309-331 | keep, as a step list (ADR-0039) |
+| D3 | If the unit could not be removed and may still run: pod mode keeps the stage dir, the token state and the profile; container mode still removes the token copy and the stage dir and keeps only the profile. | run:447-453, ctr:320-330 | keep, per mode |
+| D4 | If it cannot tell whether the unit is there: pod mode changes nothing, container mode removes only the token copy, and `purge` stops. | run:435-439, run:461, ctr:300-308, ctr:340 | keep |
+| D5 | The profile is unloaded only if the bed loaded it, it is still that load and no mode uses it. A load that is no longer the bed's is foreign: left loaded, exit 0. | lib:187-209 | keep |
+| D6 | `purge` runs `down`, then removes what O3, O4, O7 and O8 prove (the seccomp file only when no pod uses it), then the work dir. A k3s entry by image id goes only when no other name holds that content. A failed `down` does not stop it. | run:457-476, ctr:336-353, lib:329-351, run:195-205, run:280-303 | keep |
+| D7 | `purge` keeps the work dir while a record is still needed: a failed removal, or a profile loaded under another name. | lib:213-225, run:464-473, ctr:345-350 | keep |
+| D8 | No machine-wide prune, and no base image of the host is removed. | lib:353-356 | keep |
+| D9 | `purge` removes the directory of O11 when empty, and the AppArmor record directory with its profile copy once no mode uses the profile. It prints what it leaves. | not done | fix |
+
+### E. What runs on every exit
+
+| # | Guarantee | Today | Decision |
+|---|---|---|---|
+| E1 | An `up` that fails or is interrupted once it has reached the token step removes the token copy. An `up` that fails earlier leaves an existing copy alone. | ctr:228-235, ctr:246 | keep, for SIGINT, SIGTERM and SIGHUP |
+| E2 | The completed-`up` record is cleared when `up` starts and written only when it ends. | lib:231-240 | keep |
+| E3 | `all` always runs `down`. Its exit code is the first failure of `up` or `check`, else `down`'s. A failing probe is only reported. | lib:511-528 | keep |
+| E4 | A check run is saved under `results/`. It is never a pass when the stream was cut off, or when its settings or its saved file failed. The exit code 0, 1 or 3 is the program's. | lib:486-509 | keep |
+| E5 | After a kill, the next `up`, `down` or `purge` recovers: a change writes its record first. | run:232-245 (import), lib:288-290 (builder) | keep, extended to every change that can record first. One window stays: a kill between the kernel's load of the profile and the record of that load. The next `up` then refuses and prints the two ways out (`WORKCELL_E2E_AA_REPLACE=1`, or unload by hand) |
+| E7 | In pod mode an old pod of the bed is deleted before its stage dir is replaced, and `up` stops if that fails. | run:401-403 | keep |
+| E6 | `container.sh probe` runs the full preflight and makes a builder. | ctr:262-279 | simplify: it needs a completed `up` (R11's record) and makes nothing |
+
+### S. How secrets travel
+
+| # | Guarantee | Today | Decision |
+|---|---|---|---|
+| S1 | The token or key file is not empty, not only whitespace, mode 600, owned by root or the invoking user. | lib:99-110 | keep |
+| S2 | The secret is only ever a stream, never a variable or an argument. CR and LF are dropped. | lib:112-113, run:342 | simplify: held in a type with no `Debug` or `Display`; leaves only as a child's stdin or the token copy |
+| S3 | Upstream, key and control URL reach the unit's program as `name=value` lines on stdin, never as arguments. Each step gets only what it needs: the key goes to `start` and `run` only, never to `egress` or `render-config`; the control URL goes to `run` only. | lib:115-129, lib:384, lib:473, lib:482, lib:498 | keep |
+| S4 | Token copy: directory 0700 root, inner directory 0755, files owned by 1001, mode 0400. | ctr:164-193 | keep |
+| S5 | The Secret is made from stdin and labelled with the token state, which is also recorded. | run:335-362 | keep |
+| S6 | Without a token file, claude mode uses the placeholder and opencode mode fails. | run:347-355, ctr:179-184 | keep |
+| S7 | Shell tracing is off (`set +x`). | run:66, ctr:64 | drop: the program has no tracing, and prints no stdin |
+
+Guards against something that can no longer happen: the old stage names (R6), `set +x` (S7), and
+the subshell and `PIPESTATUS` handling of lib:498-501 and lib:511-527, whose behaviour stays
+(E3, E4) while the mechanism goes. Line ends are still normalised when a repo file is read, in
+one function.
+
+Small points decided in design: the crate name; no shared crate with `workcell-live-checks`
+(the host crate writes arguments and stdin lines, and a test in `workcell-live-checks`, with the
+host crate as a dev-dependency, reads them); the fake runner lives in the host crate's tests;
+exit code 128 plus the signal number.
+
+## Tests
+
+The fake runner proves: which commands run, in which order, with which arguments and stdin; that
+a secret is in no argument and no output; each decision on absent, ours, foreign and "cannot
+tell"; that teardown goes on after each failing step; and the records, in a temp directory.
+
+Only a live run proves: the real output and exit codes of docker, buildx, k3s and
+`apparmor_parser`; real root ownership and `chown`; the kernel's AppArmor files; a signal that
+reaches a real child; the mounts in the unit.
+
+Every scenario of `test-drivers.sh` (numbered by its line) moves to a named test. A slice deletes
+a scenario from the shell file only when its Rust test exists.
+
+| `test-drivers.sh` lines | Scenarios | New tests | Slice |
+|---|---|---|---|
+| 178-189 | usage, refused settings (line 189, the old stage name, is removed with R6) | unit: settings | 1 |
+| 190-199 | opencode settings, key file | unit: settings, secrets | 1, 2 |
+| 203-221 | container flow, exit codes 0, 1, 3, `all` | scenario: container | 4 |
+| 223-239 | failed start removes the token copy; foreign container and image; token not in output | scenario: container | 4 |
+| 244-266 | pod flow in opencode mode, stdin lines, manifest, `purge` | scenario: pod | 6 |
+| 270-303 | foreign pod and k3s image; seccomp cases; node not Ready; foreign stage dir | unit: kube, seccomp, import; scenario: pod | 5, 6 |
+| 307-322, 389-428, 544-554 | shared profile, whose load, replace, other name, no hash | unit: apparmor, manifest; scenario: both modes | 2, 5, 6 |
+| 326-336, 565 | cut-off run, failed save | unit: check run | 4 |
+| 341-383 | builder: own, foreign, failed create, failed removal | unit: docker | 3 |
+| 432-443, 526-540 | interrupted import, foreign image under our name | unit: import; scenario: pod | 5, 6 |
+| 446-482 | completed-`up` record, mode mismatch | unit: work dir; scenario: both modes | 1, 4, 6 |
+| 486-523 | docker or cluster gives no answer | scenario: container, pod | 4, 6 |
+| 559-562 | containerd names | unit: import | 5 |
+| 567-572 | `all` exit codes | unit: teardown | 1 |
+
+A kill of the program (lines 432-443) is tested by ending a flow at a chosen command without
+its cleanup, then running the next command on the same directories.
+
+## Slices
+
+Sizes are estimates of added lines against the limits (800 code, 1,200 tests, 12 code files,
+2 crates). Each slice measures itself and splits again if it reaches 75%. Files are under
+`crates/workcell-live-host/`.
+
+| # | Scope | Code files | Code / tests | Verified by | Live run |
+|---|---|---|---|---|---|
+| 1 | Crate, settings and guards (R1-R7), work dir and completed-`up` record (O1, E2), command runner and fake, step list and signals (D2, E1, E3) | `Cargo.toml`, `main`, `lib`, `settings`, `paths`, `work`, `runner`, `teardown`, `signal` | 450 / 500 | `just check` | no |
+| 2 | Secrets (S1-S3, S6) and AppArmor (O9, D5, D7, D9) | `secrets`, `apparmor` | 350 / 450 | `just check` | no |
+| 3 | Builder and image (O3, O4, D8), throwaway containers, gate, generate, stage dir (O2, R12) | `docker`, `image_run`, `stage` | 450 / 500 | `just check` | no |
+| 4 | Container mode: its commands with R8, R10, R11, the check run (E4), token copy (O10, S4), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `check_run`, `commands`, `container.sh`, `test-drivers.sh` | 400 / 700 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
+| 5 | Pod parts, not wired: this host's k3s only (R9), cluster ownership (O6), Secret (S5), seccomp (O8, O11), import (O7), manifest | `kube`, `seccomp`, `import`, `manifest` | 450 / 550 | `just check` | no |
+| 6 | Pod mode: its commands with R8, R10, R11, E7. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `pod`, `commands`, `run.sh`, `justfile`, `ci.yml` | 300 / 500 | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
+
+- **Order.** 1, 2, 3, 4 in that order (slice 3 renders the opencode config with slice 2's stdin
+  lines). Slice 5 needs 1 to 3 and may run beside 4. Slice 6 needs 4 and 5.
+- **The bed stays usable after every slice.** Until slice 4 the shell drives both modes and the
+  crate is built and tested but not called. After slice 4 container mode is Rust and pod mode is
+  shell; `lib.sh` stays for `run.sh`, and the stub tests cover pod mode only. After slice 6 no
+  driver logic is shell.
+- **From slice 4 the host needs a Rust toolchain** for container mode, from slice 6 for both.
+  Slice 4 changes the prerequisites in `scripts/live-e2e/README.md`.
+- **Shared state.** Labels, marker names and the files under the work dir and
+  `/run/workcell-e2e` keep their names and formats until slice 6 has landed, so one mode in
+  shell and one in Rust share the AppArmor profile correctly.
+- **Docs.** Each slice updates this document, slice 1 adds the crate to the layout in
+  `AGENTS.md`, and slices 4 and 6 record their live run in the bed's README.
