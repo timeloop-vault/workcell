@@ -170,6 +170,38 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 - `just stress` runs every test binary many at a time. Run it when you add or change a test that
   starts a process, waits, or uses a port, and before you land such a change.
 
+## Change size
+
+A change is the whole branch against `main`. One change stays within all of these limits:
+
+| Kind | Limit per change |
+|---|---|
+| Code: product, live checks, shell | 800 added lines |
+| Tests | 1,200 added lines |
+| Docs | 500 added lines |
+| Code files (not tests, not docs) | 12 |
+| Crates | 2 |
+
+- Count added lines. Deletions, pure moves, lock files and `spikes/` are free.
+- No tool checks this. Whoever makes the change measures the branch, starting from
+  `git diff --numstat -M main...HEAD`, and states the numbers when handing it over for review.
+  Lines of inline `#[cfg(test)]` modules count as tests, which `--numstat` cannot see.
+
+Stop and split:
+
+1. Before you start, list the slices. If the estimate is over any limit, propose the split first
+   and take only the first slice.
+2. After each commit, measure the branch against `main`.
+3. At 75% of any limit, finish the current unit and start nothing new.
+4. At the limit, stop adding. Hand over for review the largest part that works alone, passes
+   `just check` and has its tests and docs.
+5. Write the rest down as a follow-up: what is left, why it was cut, where to start. Do not build
+   it in the same branch.
+6. Review fixes may go over the limit. New features found in review go to a follow-up.
+7. Never meet a limit by dropping tests or docs, or by compressing code. A change that cannot be
+   split (a port, a crate move) needs the owner's yes before it starts. Moves go in a change of
+   their own.
+
 ## Commits
 
 - Short imperative subject, about 72 characters at most, then a blank line, then a body that says
