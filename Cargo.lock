@@ -1928,6 +1928,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "workcell-engine",
+ "workcell-testkit",
 ]
 
 [[package]]

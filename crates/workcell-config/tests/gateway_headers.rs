@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use workcell_config::{AGENTGATEWAY_CONFIG_PATH, generate_for, load};
 use workcell_engine::HarnessKind;
+use workcell_testkit::{TempDir, claim_port, spawning};
 
 const FAKE_KEY: &str = "sk-test-not-a-real-key";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
@@ -70,42 +71,6 @@ impl Drop for Gateway {
         self.0.kill().ok();
         self.0.wait().ok();
     }
-}
-
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
-    }
-}
-
-/// A port that belongs to this test until this is dropped.
-struct Port {
-    number: u16,
-    /// Listens on the port below `number`. Whoever holds it owns the pair.
-    _claim: TcpListener,
-}
-
-/// Claims a port for the gateway. The test cannot listen on it, because the gateway must, so the
-/// claim is held on the neighbouring port instead. The pairs lie below the ephemeral ranges, and
-/// the scheme is that of `claim_ready_addr` in the `workcell` crate, so the two never pick the
-/// same port.
-fn claim_port() -> Port {
-    let at = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
-    (10_000..15_000)
-        .step_by(2)
-        .find_map(|port| {
-            let claim = TcpListener::bind(at(port)).ok()?;
-            // Skip a pair whose second port some other program uses. Windows lets a test listen
-            // beside a program on 0.0.0.0, so look for an answer too.
-            TcpListener::bind(at(port + 1)).ok()?;
-            TcpStream::connect(at(port + 1)).is_err().then_some(Port {
-                number: port + 1,
-                _claim: claim,
-            })
-        })
-        .expect("a free pair of ports")
 }
 
 /// Reads one HTTP request from `stream`: the lowercased headers (the request line is skipped)
@@ -339,28 +304,25 @@ fn expected(kind: Kind, case: usize) -> Headers {
 }
 
 fn run_variant(bin: &str, variant: &Variant) {
-    let tmp = TempDir(std::env::temp_dir().join(format!(
-        "workcell-gwhdr-{}-{}",
-        std::process::id(),
-        variant.name
-    )));
-    fs::create_dir_all(&tmp.0).unwrap();
+    let tmp = TempDir::new(&format!("workcell-gwhdr-{}", variant.name));
     let (stub_port, seen) = start_stub();
     // Held to the end of the variant; the gateway, declared later, is dropped first.
     let (model, ready, stats) = (claim_port(), claim_port(), claim_port());
-    let model_port = model.number;
+    let model_port = model.port();
     let ports = Ports {
         model: model_port,
-        ready: ready.number,
-        stats: stats.number,
+        ready: ready.port(),
+        stats: stats.port(),
         stub: stub_port,
     };
-    let config = render(variant, &tmp.0, &ports);
+    let config = render(variant, tmp.path(), &ports);
     // A file, not a pipe: the gateway never blocks on it and nothing has to drain it.
-    let log = tmp.0.join("gateway.log");
+    let log = tmp.join("gateway.log");
     let output = fs::File::create(&log).unwrap();
 
-    let mut gateway = Gateway(
+    let child = {
+        // A child forked while a port is being claimed would hold that listener until its exec.
+        let _no_listener = spawning();
         Command::new(bin)
             .arg("-f")
             .arg(&config)
@@ -369,9 +331,10 @@ fn run_variant(bin: &str, variant: &Variant) {
             .stdout(output.try_clone().unwrap())
             .stderr(output)
             .spawn()
-            .expect("cannot start AGENTGATEWAY_BIN"),
-    );
-    wait_ready(&mut gateway, ready.number, &log);
+            .expect("cannot start AGENTGATEWAY_BIN")
+    };
+    let mut gateway = Gateway(child);
+    wait_ready(&mut gateway, ready.port(), &log);
 
     let (path, body) = match variant.kind {
         Kind::OpenAi => (

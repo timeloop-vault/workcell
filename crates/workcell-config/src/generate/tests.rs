@@ -1,6 +1,7 @@
 use super::*;
 use crate::validate::{SAMPLE, load};
 use workcell_engine::EngineConfig;
+use workcell_testkit::TempDir;
 
 mod gateway;
 mod git_identity;
@@ -496,19 +497,20 @@ fn no_file_contains_a_secret_name_or_source() {
 
 #[test]
 fn write_tree_writes_bytes_verbatim() {
-    let dir = std::env::temp_dir().join(format!("workcell-config-test-{}", std::process::id()));
+    let tmp = TempDir::new("workcell-config-test");
+    let dir = tmp.join("out");
     let out = files_for(SAMPLE, CLAUDE);
     write_tree(&out, &dir).unwrap();
     for f in &out {
         let bytes = std::fs::read(dir.join(&f.path)).unwrap();
         assert_eq!(bytes, f.contents.as_bytes());
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn write_tree_refuses_unsafe_paths_before_writing() {
-    let dir = std::env::temp_dir().join(format!("workcell-config-unsafe-{}", std::process::id()));
+    let tmp = TempDir::new("workcell-config-unsafe");
+    let dir = tmp.join("out");
     for bad in ["../x", "a/../x", "/abs", "", "a\\b", "./x"] {
         let files = [
             GeneratedFile {

@@ -16,6 +16,7 @@ use workcell_config::{
 };
 use workcell_engine::acp::{AcpExecutor, OPENCODE_CONFIG_ENV};
 use workcell_engine::{EngineConfig, HarnessKind, PermissionAction, PermissionKind};
+use workcell_testkit::TempDir;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -447,31 +448,19 @@ fn no_generated_file_mentions_a_secret() {
     }
 }
 
-/// A unique temp directory that is removed on drop, also when an assertion fails.
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
-    }
-}
-
 #[test]
 fn write_tree_round_trips_the_bytes() {
-    let dir =
-        TempDir(std::env::temp_dir().join(format!("workcell-config-it-{}", std::process::id())));
+    let tmp = TempDir::new("workcell-config-it");
+    let dir = tmp.join("out");
     let files = sample_files();
-    write_tree(&files, &dir.0).unwrap();
-    let written = list_files(&dir.0);
+    write_tree(&files, &dir).unwrap();
+    let written = list_files(&dir);
     assert_eq!(
         written,
         files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
     );
     for f in &files {
-        assert_eq!(
-            fs::read(dir.0.join(&f.path)).unwrap(),
-            f.contents.as_bytes()
-        );
+        assert_eq!(fs::read(dir.join(&f.path)).unwrap(), f.contents.as_bytes());
     }
 }
 
