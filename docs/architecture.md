@@ -1025,7 +1025,7 @@ running.
 Never inside the sandbox: secret values, credentials files such as `.credentials.json`, and any
 user or global harness config. The credential-name list can miss a name, so the sandbox and the
 proxies remain the boundary ([ADR-0003](adr/0003-no-secrets-in-the-sandbox.md)). The model path was
-measured with a stub upstream, including an engine-driven step. A real upstream is not tested.
+measured with a stub upstream, then live against a real one on 2026-12-20 (Figure 7).
 
 Whether a harness can read another session's directory depends on the deployment's settings. srt
 allows reads unless `deny_read` lists the path

@@ -35,8 +35,9 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
   for an API key or a subscription token, with the secrets by reference
   ([ADR-0020](adr/0020-agentgateway-management-baseline-and-subscription-auth.md)), and an
   OpenAI-compatible provider ([ADR-0021](adr/0021-openai-compatible-model-provider.md)). All are
-  Accepted. Shown live on 2026-12-20 with Claude Code and with opencode (one step, one llama.cpp
-  server over http).
+  Accepted. Shown live on 2026-12-20 with Claude Code and a subscription token, and with opencode and
+  an OpenAI-compatible key (one step, one llama.cpp server over http). What the runs left out is in
+  the [live-e2e README](../scripts/live-e2e/README.md).
 - Per-step sandbox profiles, the forge git route and the `.git` protection of agent steps (parts of
   N5 and N10; [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted).
   Shown live in container mode only, on 2026-12-23, with live checks 9 and 10. The pod run is under
@@ -61,7 +62,7 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
     [ADR-0011](adr/0011-claude-subscription-auth.md).
   - E, `spikes/permission-policy/`: a generic permission policy for ACP requests. Result:
     [ADR-0013](adr/0013-harness-permission-policy.md).
-  - F, `spikes/git-route/`: git clone, fetch and push through agentgateway with the forge
+  - F, `spikes/git-route/` (N6): git clone, fetch and push through agentgateway with the forge
     credential injected there. Result: an accepted ADR
     ([ADR-0026](adr/0026-forge-token-only-in-agentgateway.md)).
   - G, `spikes/visual-editor/`: a visual canvas editor over the workflow YAML. Result:
@@ -127,10 +128,9 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
 
 ## Now
 
-The follow-up of the [code base review](codebase-review.md) of 2026-12-23: the change size rule, doc
-fixes, file splits, shared test helpers, the live bed's drivers and the engine's inner structure.
-Each part is a GitHub issue (25 to 40). The accepted order is in the review, under "Recommended
-order of work".
+The follow-up of the [code base review](codebase-review.md) of 2026-12-23: file splits,
+shared test helpers, the live bed's drivers and the engine's inner structure. Each part is a GitHub
+issue (29 to 40). The accepted order is in the review, under "Recommended order of work".
 
 ## Next
 
@@ -144,6 +144,12 @@ order of work".
   - Check what the model listener forwards for paths that are not model API paths, and whether the
     credential is attached (seen during a live measurement on 2026-12-23, not caused by the change
     of [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md)).
+- On a Linux Docker host with k3s: run the live checks in pod mode with the current shell drivers,
+  before the port below and with small fixes only, in claude mode and in opencode mode, with
+  check 5 (opencode mode) and check 8. Until then the proof that no check got weaker is open in pod
+  mode, and no version of these drivers has run on k3s. Record the results in the
+  [live-e2e README](../scripts/live-e2e/README.md). After the port, run pod mode and container mode
+  again.
 - Port the logic of the live bed's drivers (`lib.sh`, `run.sh`, `container.sh`) to a Rust
   host program: ownership checks before a delete, the completed-`up` marker, the shared AppArmor
   profile, recovery of an interrupted import. It is shell today, against the shell rule of
@@ -151,10 +157,6 @@ order of work".
   starts it. The stub tests in `scripts/live-e2e/test-drivers.sh` become unit tests. Also: `purge`
   leaves a copy of the AppArmor profile text in `/run/workcell-e2e/apparmor/<name>/profile` until
   the next reboot, and does not print that.
-- On a Linux Docker host with k3s: run the ported live checks in pod mode, in claude
-  mode and in opencode mode, with check 5 (opencode mode) and check 8. Until then the proof that
-  no check got weaker is open in pod mode, and no version of these drivers has run on k3s. Record
-  the results in the [live-e2e README](../scripts/live-e2e/README.md).
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - REST authentication follow-ups
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher
