@@ -68,8 +68,7 @@ through one command runner.* Renders this document and ADR-0039; the text is aut
 | R3 | Image names (bed image, Rust image, Node image) hold plain characters only. | lib:53-55 | keep |
 | R4 | The AppArmor name is `workcell-srt` or `workcell-srt-<a-z0-9->`. `WORKCELL_E2E_AA_REPLACE` is 0 or 1. | lib:56-62 | keep |
 | R5 | The egress wait is a number. Mode is `claude` or `opencode`. Systempaths is `unconfined` or `masked`. Control URL and upstream are one line. Opencode mode needs upstream, model and key file. | lib:65-72, run:101-137, ctr:96 | keep |
-| R6 | The pod stage dir is a plain path under `/var/tmp`. | run:111-121 | simplify: one name directly under `/var/tmp`. Drop the refusal of the old names `wclive*` and `wcproxy*`; R7 and O2 cover them |
-| R7 | Every directory the program writes into as root is owned by root and not writable by group or others, parents included. If not, it refuses. Exception: the stage dir of R6, which the program makes itself. | lib:74-86 | new |
+| R6 | The pod stage dir is a plain path under `/var/tmp`. | run:111-121 | simplify: one name directly under `/var/tmp`. Drop the refusal of the old names `wclive*` and `wcproxy*`; O2 covers them |
 | R8 | It runs as root only, and needs docker with buildx, `apparmor_parser`, AppArmor enabled, the repo files, and in pod mode k3s with a Ready node. | run:307-333, ctr:138-162 | keep |
 | R9 | Pod mode talks to the k3s of this host only, whatever `KUBECONFIG` says. | run:68, run:106 | keep |
 | R10 | `up` refuses when a container, pod, Secret, image tag, builder, k3s image, stage dir, differing seccomp file or loaded AppArmor profile exists and is not its own. | see table O | keep |
@@ -82,8 +81,8 @@ through one command runner.* Renders this document and ADR-0039; the text is aut
 
 | # | Thing | Proof that it is ours | Today | Decision |
 |---|---|---|---|---|
-| O1 | Work dir (mode 0700) | Marker file in a real directory. A directory without the marker is taken only when empty. | lib:74-95 | keep, plus R7 |
-| O2 | Stage dir | Not a link, a directory, owned by the caller, marker file. | lib:404-436 | keep |
+| O1 | Work dir (mode 0700) | Marker file in a real directory that root owns and that group and others cannot write, and the same for each parent. A directory without the marker is taken only when empty. | lib:74-95 | keep |
+| O2 | Stage dir | Not a link, a directory, owned by the caller, marker file. The program makes it itself, under a parent that root owns. | lib:404-436 | keep |
 | O3 | Image tag | Label `workcell-e2e.managed-by` with this mode's value. | lib:256-260, lib:298-304 | keep |
 | O4 | buildx builder, one per mode | Its node name, recorded in the work dir before the builder is made. | lib:262-296 | keep |
 | O5 | Container | The label. The list of containers tells "absent" from "cannot tell". | ctr:123-131 | keep |
@@ -197,7 +196,7 @@ Sizes are estimates of added lines against the limits (800 code, 1,200 tests, 12
 
 | # | Scope | Code files | Code / tests | Verified by | Live run |
 |---|---|---|---|---|---|
-| 1 | Crate, settings and guards (R1-R7), work dir and completed-`up` record (O1, E2), command runner and fake, step list and signals (D2, E1, E3) | `Cargo.toml`, `main`, `lib`, `settings`, `paths`, `work`, `runner`, `teardown`, `signal` | 450 / 500 | `just check` | no |
+| 1 | Crate, settings and guards (R1-R6), work dir and completed-`up` record (O1, E2), command runner and fake, step list and signals (D2, E1, E3) | `Cargo.toml`, `main`, `lib`, `settings`, `paths`, `work`, `runner`, `teardown`, `signal` | 450 / 500 | `just check` | no |
 | 2 | Secrets (S1-S3, S6) and AppArmor (O9, D5, D7, D9) | `secrets`, `apparmor` | 350 / 450 | `just check` | no |
 | 3 | Builder and image (O3, O4, D8), throwaway containers, gate, generate, stage dir (O2, R12) | `docker`, `image_run`, `stage` | 450 / 500 | `just check` | no |
 | 4 | Container mode: its commands with R8, R10, R11, the check run (E4), token copy (O10, S4), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `check_run`, `commands`, `container.sh`, `test-drivers.sh` | 400 / 700 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
