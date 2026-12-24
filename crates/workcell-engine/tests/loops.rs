@@ -4,29 +4,14 @@
 
 mod common;
 
-use std::fmt::Write as _;
-
+use common::flow::*;
 use common::*;
 use serde_json::{Value, json};
 use workcell_engine::{
-    Engine, Event, EventKind, EventLog, LocalEngine, RunOutcome, RunPhase, RunStatus, Workflow,
+    Engine, Event, EventKind, EventLog, LocalEngine, RunOutcome, RunPhase, Workflow,
 };
 
 // ---- builders ----
-
-/// An agent step at list indent `indent` whose prompt is `prompt` (a plain string or a whole
-/// `${ ... }` expression), with `extra` lines at the task's own indent plus 4.
-fn step_at(indent: usize, name: &str, prompt: &str, extra: &str) -> String {
-    let pad = " ".repeat(indent);
-    let mut text = format!(
-        "{pad}- {name}:\n{pad}    call: agent-session:1.0.0@default\n{pad}    with:\n\
-         {pad}      agent: a\n{pad}      prompt: '{prompt}'\n{pad}      cwd: /work\n"
-    );
-    for line in extra.lines() {
-        writeln!(text, "{pad}    {line}").unwrap();
-    }
-    text
-}
 
 /// A body step with a plain prompt, at the indent of a loop body.
 fn body(name: &str, extra: &str) -> String {
@@ -36,24 +21,7 @@ fn body(name: &str, extra: &str) -> String {
 /// A top-level `for` task: `spec` is the `for` mapping, `extra` are task-level lines (such as
 /// `while`).
 fn for_at(name: &str, spec: &str, extra: &str, children: &[String]) -> String {
-    let mut text = format!("  - {name}:\n      for: {spec}\n");
-    for line in extra.lines() {
-        writeln!(text, "      {line}").unwrap();
-    }
-    text.push_str("      do:\n");
-    text.push_str(&children.concat());
-    text
-}
-
-/// `for: each: round, in: .items`.
-const ROUNDS: &str = "{ each: round, in: '${ .items }' }";
-
-fn items(list: &Value) -> Value {
-    json!({ "items": list })
-}
-
-fn setup() -> (EventLog, FakeExecutor) {
-    (EventLog::open_in_memory().unwrap(), FakeExecutor::new())
+    for_in(2, name, spec, extra, children)
 }
 
 async fn go(log: &EventLog, exec: &FakeExecutor, w: &Workflow, input: Value) -> RunOutcome {
@@ -67,53 +35,12 @@ fn completed(output: Value) -> RunOutcome {
     RunOutcome::Completed { output }
 }
 
-fn ran(exec: &FakeExecutor) -> Vec<String> {
-    exec.call_paths()
-}
-
-/// The resolved prompts of every call of step `name`, in order.
-fn prompts_of(exec: &FakeExecutor, name: &str) -> Vec<String> {
-    exec.calls()
-        .into_iter()
-        .filter(|c| c.name == name)
-        .map(|c| c.call.prompt)
-        .collect()
-}
-
-fn skips(log: &EventLog) -> Vec<(String, String)> {
-    events(log, "r")
-        .iter()
-        .filter(|e| e.kind == EventKind::StepSkipped)
-        .map(|e| {
-            (
-                e.step_path.clone().unwrap(),
-                e.payload["reason"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect()
-}
-
-fn pair(path: &str, reason: &str) -> (String, String) {
-    (path.to_owned(), reason.to_owned())
-}
-
-fn status(log: &EventLog) -> RunStatus {
-    RunStatus::from_events("r", &events(log, "r")).unwrap()
-}
-
 fn kinds_at(log: &EventLog, path: &str) -> Vec<EventKind> {
     events(log, "r")
         .iter()
         .filter(|e| e.step_path.as_deref() == Some(path))
         .map(|e| e.kind)
         .collect()
-}
-
-fn failed(outcome: &RunOutcome) -> (&str, &str) {
-    match outcome {
-        RunOutcome::Failed { step_path, message } => (step_path, message),
-        other => panic!("expected a failed run, got {other:?}"),
-    }
 }
 
 const PASS: &str = "/do/0/loop/for";
@@ -508,19 +435,6 @@ fn crash_after(all: &[Event], path: &str) -> Vec<Event> {
         .position(|e| e.kind == EventKind::StepCompleted && e.step_path.as_deref() == Some(path))
         .unwrap();
     all[..=end].to_vec()
-}
-
-fn append_all(log: &EventLog, events: &[Event]) {
-    for e in events {
-        log.append(&workcell_engine::NewEvent {
-            run_id: e.run_id.clone(),
-            step_path: e.step_path.clone(),
-            attempt: e.attempt,
-            kind: e.kind,
-            payload: e.payload.clone(),
-        })
-        .unwrap();
-    }
 }
 
 #[tokio::test]

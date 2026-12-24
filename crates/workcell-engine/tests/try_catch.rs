@@ -6,28 +6,15 @@ mod common;
 
 use std::fmt::Write as _;
 
+use common::flow::*;
 use common::*;
 use serde_json::{Value, json};
 use workcell_engine::{
-    Engine, EngineError, Event, EventKind, EventLog, LocalEngine, NewEvent, RunOutcome, RunPhase,
-    RunStatus, StepErrorKind, StepPhase, Workflow,
+    Engine, EngineError, Event, EventKind, EventLog, LocalEngine, RunOutcome, RunPhase,
+    StepErrorKind, StepPhase, Workflow,
 };
 
 // ---- builders ----
-
-/// An agent step at list indent `indent` whose prompt is `prompt` (a plain string or a whole
-/// `${ ... }` expression), with `extra` lines at the task's own indent plus 4.
-fn step_at(indent: usize, name: &str, prompt: &str, extra: &str) -> String {
-    let pad = " ".repeat(indent);
-    let mut text = format!(
-        "{pad}- {name}:\n{pad}    call: agent-session:1.0.0@default\n{pad}    with:\n\
-         {pad}      agent: a\n{pad}      prompt: '{prompt}'\n{pad}      cwd: /work\n"
-    );
-    for line in extra.lines() {
-        writeln!(text, "{pad}    {line}").unwrap();
-    }
-    text
-}
 
 /// A step of the guarded list of a top-level `try` (indent 8).
 fn g(name: &str) -> String {
@@ -82,32 +69,10 @@ fn retries_no_delay(count: u64) -> String {
     format!("retry:\n  limit:\n    attempt:\n      count: {count}\n")
 }
 
-/// A `for` task at list indent `indent`; `children` are built at indent + 6.
-fn for_in(indent: usize, name: &str, spec: &str, extra: &str, children: &[String]) -> String {
-    let pad = " ".repeat(indent);
-    let mut text = format!("{pad}- {name}:\n{pad}    for: {spec}\n");
-    for line in extra.lines() {
-        writeln!(text, "{pad}    {line}").unwrap();
-    }
-    writeln!(text, "{pad}    do:").unwrap();
-    text.push_str(&children.concat());
-    text
-}
-
-const ROUNDS: &str = "{ each: round, in: '${ .items }' }";
-
-fn items(list: &Value) -> Value {
-    json!({ "items": list })
-}
-
 /// The prompt that shows `$error.detail` and `$error.instance`.
 const ERROR_PROMPT: &str = "${ \"\\($error.detail)|\\($error.instance)\" }";
 
 // ---- observations ----
-
-fn setup() -> (EventLog, FakeExecutor) {
-    (EventLog::open_in_memory().unwrap(), FakeExecutor::new())
-}
 
 async fn go(log: &EventLog, exec: &FakeExecutor, w: &Workflow, input: Value) -> RunOutcome {
     LocalEngine::new(log.clone(), exec.clone())
@@ -120,22 +85,6 @@ fn completed(output: &str) -> RunOutcome {
     RunOutcome::Completed {
         output: json!(output),
     }
-}
-
-fn ran(exec: &FakeExecutor) -> Vec<String> {
-    exec.call_paths()
-}
-
-fn prompts_of(exec: &FakeExecutor, name: &str) -> Vec<String> {
-    exec.calls()
-        .into_iter()
-        .filter(|c| c.name == name)
-        .map(|c| c.call.prompt)
-        .collect()
-}
-
-fn status(log: &EventLog) -> RunStatus {
-    RunStatus::from_events("r", &events(log, "r")).unwrap()
 }
 
 fn caught(log: &EventLog) -> Vec<Event> {
@@ -162,20 +111,6 @@ fn caught_summary(log: &EventLog) -> Vec<(String, u32, String, String)> {
 
 fn count_kind(log: &EventLog, kind: EventKind) -> usize {
     events(log, "r").iter().filter(|e| e.kind == kind).count()
-}
-
-fn count_at(log: &EventLog, kind: EventKind, path: &str) -> usize {
-    events(log, "r")
-        .iter()
-        .filter(|e| e.kind == kind && e.step_path.as_deref() == Some(path))
-        .count()
-}
-
-fn failed(outcome: &RunOutcome) -> (&str, &str) {
-    match outcome {
-        RunOutcome::Failed { step_path, message } => (step_path, message),
-        other => panic!("expected a failed run, got {other:?}"),
-    }
 }
 
 const T: &str = "/do/0/guard";
@@ -736,19 +671,6 @@ fn cut_after(all: &[Event], kind: EventKind, path: &str) -> Vec<Event> {
     all[..=end].to_vec()
 }
 
-fn append_all(log: &EventLog, events: &[Event]) {
-    for e in events {
-        log.append(&NewEvent {
-            run_id: e.run_id.clone(),
-            step_path: e.step_path.clone(),
-            attempt: e.attempt,
-            kind: e.kind,
-            payload: e.payload.clone(),
-        })
-        .unwrap();
-    }
-}
-
 /// A full run in which `b` fails once and the second attempt succeeds, and its workflow.
 async fn flaky_run() -> (Workflow, Vec<Event>) {
     let (log, exec) = setup();
@@ -783,11 +705,8 @@ async fn a_rerun_interrupted_in_attempt_one_does_not_run_attempt_zero_again() {
     assert_eq!(ran(&exec), [attempt(1, "1/b")]);
     // No second record of the caught failure.
     assert_eq!(caught(&log).len(), 1);
-    assert_eq!(count_at(&log, EventKind::StepFailed, &attempt(0, "1/b")), 1);
-    assert_eq!(
-        count_at(&log, EventKind::StepStarted, &attempt(0, "1/b")),
-        1
-    );
+    assert_eq!(count(&log, EventKind::StepFailed, &attempt(0, "1/b")), 1);
+    assert_eq!(count(&log, EventKind::StepStarted, &attempt(0, "1/b")), 1);
     assert_eq!(status(&log).state, RunPhase::Completed);
 }
 
@@ -802,11 +721,8 @@ async fn a_rerun_after_error_caught_raises_the_failure_again_without_running_the
     // Attempt 0 is replayed: `b` is not run again, and attempt 1 runs whole.
     assert_eq!(ran(&exec), [attempt(1, "0/a"), attempt(1, "1/b")]);
     assert_eq!(caught(&log).len(), 1);
-    assert_eq!(count_at(&log, EventKind::StepFailed, &attempt(0, "1/b")), 1);
-    assert_eq!(
-        count_at(&log, EventKind::StepStarted, &attempt(0, "1/b")),
-        1
-    );
+    assert_eq!(count(&log, EventKind::StepFailed, &attempt(0, "1/b")), 1);
+    assert_eq!(count(&log, EventKind::StepStarted, &attempt(0, "1/b")), 1);
     assert_eq!(count_kind(&log, EventKind::RunFailed), 0);
 }
 
@@ -838,10 +754,7 @@ async fn a_failure_without_error_caught_runs_again_on_a_rerun() {
     assert_eq!(outcome, completed("out:b"));
     assert_eq!(ran(&exec), [attempt(0, "1/b")]);
     assert_eq!(caught(&log).len(), 0);
-    assert_eq!(
-        count_at(&log, EventKind::StepStarted, &attempt(0, "1/b")),
-        2
-    );
+    assert_eq!(count(&log, EventKind::StepStarted, &attempt(0, "1/b")), 2);
 }
 
 // ---- replay of retry delays and attempt numbers ----
@@ -940,39 +853,17 @@ async fn attempt_ten_is_not_confused_with_attempt_one_on_replay() {
 
 // ---- run-start validation inside nested lists ----
 
-/// A task at list indent `indent` with the raw `body` lines under it.
-fn raw_at(indent: usize, name: &str, body: &str) -> String {
-    let pad = " ".repeat(indent);
-    let mut text = format!("{pad}- {name}:\n");
-    for line in body.lines() {
-        writeln!(text, "{pad}    {line}").unwrap();
-    }
-    text
-}
-
-/// Run `w` and return the error; nothing may be logged or executed.
-async fn refused(w: &Workflow) -> EngineError {
-    let (log, exec) = setup();
-    let err = LocalEngine::new(log.clone(), exec.clone())
-        .run("r", w, items(&json!([1, 2])))
-        .await
-        .unwrap_err();
-    assert_eq!(events(&log, "r"), Vec::<Event>::new(), "nothing is logged");
-    assert_eq!(ran(&exec), Vec::<String>::new());
-    err
-}
-
 const LISTEN: &str = "listen:\n  to:\n    one:\n      with:\n        type: example.com.approval";
 const FORK: &str = "fork:\n  branches:\n    - left:\n        call: agent-session:1.0.0@default\n        with: { agent: a, prompt: p, cwd: /work }";
 
 #[tokio::test]
 async fn listen_and_fork_are_refused_in_for_try_and_catch_bodies() {
     for body in [LISTEN, FORK] {
-        let in_for = workflow(&[for_in(2, "loop", ROUNDS, "", &[raw_at(8, "x", body)])]);
-        let in_try = guard_task(&[raw_at(8, "x", body)], "", &[h("c")]);
-        let in_catch = guard_task(&[g("a")], "", &[raw_at(10, "x", body)]);
+        let in_for = workflow(&[for_in(2, "loop", ROUNDS, "", &[task_at(8, "x", body)])]);
+        let in_try = guard_task(&[task_at(8, "x", body)], "", &[h("c")]);
+        let in_catch = guard_task(&[g("a")], "", &[task_at(10, "x", body)]);
         for w in [in_for, in_try, in_catch] {
-            let err = refused(&w).await;
+            let err = refused(&w, items(&json!([1, 2]))).await;
             assert!(
                 matches!(&err, EngineError::NotExecutableYet { path, .. } if path.ends_with("/x")),
                 "{body}: {err:?}"
@@ -988,13 +879,13 @@ async fn data_flow_keys_on_a_switch_in_a_for_body_are_refused() {
         "output:\n  as: '${ . }'",
         "export:\n  as: '${ . }'",
     ] {
-        let route = raw_at(
+        let route = task_at(
             8,
             "route",
             &format!("switch:\n  - c:\n      then: continue\n{key}"),
         );
         let w = workflow(&[for_in(2, "loop", ROUNDS, "", &[route])]);
-        let err = refused(&w).await;
+        let err = refused(&w, items(&json!([1, 2]))).await;
         assert!(
             matches!(&err, EngineError::NotExecutableYet { path, .. } if path.ends_with("/route")),
             "{key}: {err:?}"
@@ -1013,7 +904,7 @@ async fn a_backward_then_is_refused_in_a_for_body_and_in_catch_do() {
     )]);
     let in_catch = guard_task(&[g("a")], "", &[h("c"), step_at(10, "d", "p", "then: c")]);
     for (w, task) in [(in_for, "b"), (in_catch, "d")] {
-        let err = refused(&w).await;
+        let err = refused(&w, items(&json!([1, 2]))).await;
         assert!(
             matches!(&err, EngineError::BackwardJump { path, .. } if path.ends_with(task)),
             "{task}: {err:?}"
@@ -1026,7 +917,7 @@ async fn a_retry_delay_that_cannot_be_slept_is_refused_before_the_run_starts() {
     let retry =
         "retry:\n  limit:\n    attempt:\n      count: 1\n  delay: { days: 18446744073709551615 }\n";
     let w = guard_task(&[g("a")], retry, &[]);
-    let err = refused(&w).await;
+    let err = refused(&w, items(&json!([1, 2]))).await;
     assert!(
         matches!(&err, EngineError::BadRetryDelay { path, .. } if path == T),
         "{err:?}"
@@ -1035,9 +926,9 @@ async fn a_retry_delay_that_cannot_be_slept_is_refused_before_the_run_starts() {
 
 #[tokio::test]
 async fn a_wait_that_cannot_be_slept_is_refused_inside_a_try_body() {
-    let pause = raw_at(8, "pause", "wait:\n  days: 18446744073709551615");
+    let pause = task_at(8, "pause", "wait:\n  days: 18446744073709551615");
     let w = guard_task(&[pause], "", &[h("c")]);
-    let err = refused(&w).await;
+    let err = refused(&w, items(&json!([1, 2]))).await;
     assert!(
         matches!(&err, EngineError::BadWaitDuration { path, .. } if path.ends_with("/pause")),
         "{err:?}"
@@ -1084,23 +975,6 @@ async fn a_loop_cap_reached_inside_catch_do_is_not_caught_by_an_outer_try() {
 
 // ---- flow directives inside a try ----
 
-fn skips(log: &EventLog) -> Vec<(String, String)> {
-    events(log, "r")
-        .iter()
-        .filter(|e| e.kind == EventKind::StepSkipped)
-        .map(|e| {
-            (
-                e.step_path.clone().unwrap(),
-                e.payload["reason"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect()
-}
-
-fn skip(path: &str, reason: &str) -> (String, String) {
-    (path.to_owned(), reason.to_owned())
-}
-
 #[tokio::test]
 async fn then_exit_in_a_try_body_skips_the_rest_of_the_attempt_and_the_try_completes() {
     let (log, exec) = setup();
@@ -1109,7 +983,7 @@ async fn then_exit_in_a_try_body_skips_the_rest_of_the_attempt_and_the_try_compl
     let outcome = go(&log, &exec, &w, json!({})).await;
     assert_eq!(outcome, completed("out:after"));
     assert_eq!(ran(&exec), [attempt(0, "0/a"), "/do/1/after".to_owned()]);
-    assert_eq!(skips(&log), [skip(&attempt(0, "1/b"), "exited")]);
+    assert_eq!(skips(&log), [pair(&attempt(0, "1/b"), "exited")]);
     assert_eq!(prompts_of(&exec, "after"), ["p"]);
     assert_eq!(caught(&log).len(), 0);
 }
@@ -1138,7 +1012,7 @@ async fn then_exit_in_catch_do_skips_the_rest_of_the_handler() {
             "/do/1/after".to_owned()
         ]
     );
-    assert_eq!(skips(&log), [skip(&format!("{T}/catch/do/1/d"), "exited")]);
+    assert_eq!(skips(&log), [pair(&format!("{T}/catch/do/1/d"), "exited")]);
 }
 
 #[tokio::test]
@@ -1152,8 +1026,8 @@ async fn then_end_in_a_try_body_ends_the_run() {
     assert_eq!(
         skips(&log),
         [
-            skip(&attempt(0, "1/b"), "ended"),
-            skip("/do/1/after", "ended")
+            pair(&attempt(0, "1/b"), "ended"),
+            pair("/do/1/after", "ended")
         ]
     );
 }

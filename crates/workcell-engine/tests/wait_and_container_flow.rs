@@ -3,68 +3,22 @@
 
 mod common;
 
-use std::fmt::Write as _;
-
+use common::flow::*;
 use common::*;
 use serde_json::{Value, json};
 use workcell_engine::{
-    Engine, EngineError, Event, EventKind, EventLog, LocalEngine, NewEvent, RunOutcome, Workflow,
+    Engine, EngineError, Event, EventKind, EventLog, LocalEngine, RunOutcome, Workflow,
     parse_workflow,
 };
 
 // ---- builders ----
-
-/// A task at list indent `indent` whose body lines sit at the task's own indent plus 4.
-fn task_at(indent: usize, name: &str, body: &str) -> String {
-    let pad = " ".repeat(indent);
-    let mut text = format!("{pad}- {name}:\n");
-    for line in body.lines() {
-        writeln!(text, "{pad}    {line}").unwrap();
-    }
-    text
-}
-
-/// A `do` task with `children` (built at indent + 8) and `extra` task-level lines.
-fn do_at(indent: usize, name: &str, children: &str, extra: &str) -> String {
-    let pad = " ".repeat(indent);
-    let mut text = format!("{pad}- {name}:\n{pad}    do:\n{children}");
-    for line in extra.lines() {
-        writeln!(text, "{pad}    {line}").unwrap();
-    }
-    text
-}
-
-/// An agent step whose prompt shows the data flowing in and the context.
-fn probe_at(indent: usize, name: &str, extra: &str) -> String {
-    let body = format!(
-        "call: agent-session:1.0.0@default\nwith:\n  agent: a\n  prompt: '${{ \"in=\\(. | \
-         tojson) ctx=\\($context | tojson)\" }}'\n  cwd: /work\n{extra}"
-    );
-    task_at(indent, name, &body)
-}
 
 /// A `wait` of a few milliseconds, with `extra` task-level lines.
 fn wait_at(indent: usize, name: &str, extra: &str) -> String {
     task_at(indent, name, &format!("wait:\n  milliseconds: 5\n{extra}"))
 }
 
-/// A `for` task with `children` (already built at indent + 8) and `extra` task-level lines.
-fn for_in(indent: usize, name: &str, spec: &str, extra: &str, children: &[String]) -> String {
-    let pad = " ".repeat(indent);
-    let mut text = format!("{pad}- {name}:\n{pad}    for: {spec}\n");
-    for line in extra.lines() {
-        writeln!(text, "{pad}    {line}").unwrap();
-    }
-    writeln!(text, "{pad}    do:").unwrap();
-    text.push_str(&children.concat());
-    text
-}
-
 // ---- observations ----
-
-fn setup() -> (EventLog, FakeExecutor) {
-    (EventLog::open_in_memory().unwrap(), FakeExecutor::new())
-}
 
 async fn go_in(log: &EventLog, exec: &FakeExecutor, w: &Workflow, input: Value) -> RunOutcome {
     LocalEngine::new(log.clone(), exec.clone())
@@ -81,27 +35,6 @@ fn completed(output: Value) -> RunOutcome {
     RunOutcome::Completed { output }
 }
 
-fn ran(exec: &FakeExecutor) -> Vec<String> {
-    exec.call_paths()
-}
-
-fn prompt_of(exec: &FakeExecutor, name: &str) -> String {
-    exec.calls()
-        .iter()
-        .find(|c| c.name == name)
-        .unwrap()
-        .call
-        .prompt
-        .clone()
-}
-
-fn count(log: &EventLog, kind: EventKind, path: &str) -> usize {
-    events(log, "r")
-        .iter()
-        .filter(|e| e.kind == kind && e.step_path.as_deref() == Some(path))
-        .count()
-}
-
 fn payload_of(log: &EventLog, kind: EventKind, path: &str) -> Value {
     events(log, "r")
         .iter()
@@ -111,32 +44,10 @@ fn payload_of(log: &EventLog, kind: EventKind, path: &str) -> Value {
         .clone()
 }
 
-fn skipped(log: &EventLog) -> Vec<(String, String)> {
-    events(log, "r")
-        .iter()
-        .filter(|e| e.kind == EventKind::StepSkipped)
-        .map(|e| {
-            (
-                e.step_path.clone().unwrap(),
-                e.payload["reason"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect()
-}
-
 /// A log of run `r` holding only `prefix`, as if the process had stopped after the last event.
 fn log_with(prefix: &[Event]) -> EventLog {
     let log = EventLog::open_in_memory().unwrap();
-    for e in prefix {
-        log.append(&NewEvent {
-            run_id: e.run_id.clone(),
-            step_path: e.step_path.clone(),
-            attempt: e.attempt,
-            kind: e.kind,
-            payload: e.payload.clone(),
-        })
-        .unwrap();
-    }
+    append_all(&log, prefix);
     log
 }
 
@@ -349,7 +260,7 @@ async fn a_do_where_nothing_ran_passes_its_input_through() {
     assert_eq!(ran(&exec), ["/do/0/one", "/do/2/last"]);
     assert_eq!(prompt_of(&exec, "last"), r#"in={"v":1} ctx={}"#);
     assert_eq!(
-        skipped(&log),
+        skips(&log),
         [
             ("/do/1/grp/do/0/p".to_owned(), "condition".to_owned()),
             ("/do/1/grp/do/1/q".to_owned(), "condition".to_owned()),
@@ -371,7 +282,7 @@ async fn output_as_and_export_as_still_apply_when_then_exit_leaves_the_do() {
     );
     assert_eq!(outcome, completed(json!("out:last")));
     assert_eq!(
-        skipped(&log),
+        skips(&log),
         [("/do/0/grp/do/1/q".to_owned(), "exited".to_owned())]
     );
 }

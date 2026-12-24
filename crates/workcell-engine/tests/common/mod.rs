@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod fake;
+pub mod flow;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

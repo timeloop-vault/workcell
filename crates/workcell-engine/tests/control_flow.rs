@@ -3,45 +3,20 @@
 
 mod common;
 
-use std::fmt::Write as _;
-
+use common::flow::*;
 use common::*;
 use serde_json::{Value, json};
 use workcell_engine::engine::MAX_STEP_RESULT_BYTES;
 use workcell_engine::{
-    Engine, EngineError, Event, EventKind, EventLog, LocalEngine, NewEvent, RunOutcome, RunPhase,
-    RunStatus, SkipReason, StepPhase, Workflow, parse_workflow,
+    Engine, EngineError, Event, EventKind, EventLog, LocalEngine, RunOutcome, RunPhase, SkipReason,
+    StepPhase, Workflow, parse_workflow,
 };
 
 // ---- builders ----
 
-/// A task at list indent `indent` whose body lines sit at the task's own indent plus 4.
-fn task_at(indent: usize, name: &str, body: &str) -> String {
-    let pad = " ".repeat(indent);
-    let mut text = format!("{pad}- {name}:\n");
-    for line in body.lines() {
-        writeln!(text, "{pad}    {line}").unwrap();
-    }
-    text
-}
-
-/// A `do` task with `children` (built at indent + 8) and `extra` task-level lines.
-fn do_at(indent: usize, name: &str, children: &str, extra: &str) -> String {
-    let pad = " ".repeat(indent);
-    let mut text = format!("{pad}- {name}:\n{pad}    do:\n{children}");
-    for line in extra.lines() {
-        writeln!(text, "{pad}    {line}").unwrap();
-    }
-    text
-}
-
 /// An agent step whose prompt shows the data flowing in and the context.
 fn probe(name: &str, extra: &str) -> String {
-    let body = format!(
-        "call: agent-session:1.0.0@default\nwith:\n  agent: a\n  prompt: '${{ \"in=\\(. | \
-         tojson) ctx=\\($context | tojson)\" }}'\n  cwd: /work\n{extra}"
-    );
-    task_at(2, name, &body)
+    probe_at(2, name, extra)
 }
 
 /// A workflow with `top` lines (such as a workflow `output`) before `do:`.
@@ -51,10 +26,6 @@ fn workflow_with(top: &str, tasks: &[String]) -> Workflow {
 }
 
 // ---- observations ----
-
-fn setup() -> (EventLog, FakeExecutor) {
-    (EventLog::open_in_memory().unwrap(), FakeExecutor::new())
-}
 
 async fn go_as(
     log: &EventLog,
@@ -77,53 +48,10 @@ fn completed(output: Value) -> RunOutcome {
     RunOutcome::Completed { output }
 }
 
-fn ran(exec: &FakeExecutor) -> Vec<String> {
-    exec.call_paths()
-}
-
-fn prompt_of(exec: &FakeExecutor, name: &str) -> String {
-    let calls = exec.calls();
-    calls
-        .iter()
-        .find(|c| c.name == name)
-        .unwrap()
-        .call
-        .prompt
-        .clone()
-}
-
-fn skips(log: &EventLog) -> Vec<(String, String)> {
-    events(log, "r")
-        .iter()
-        .filter(|e| e.kind == EventKind::StepSkipped)
-        .map(|e| {
-            (
-                e.step_path.clone().unwrap(),
-                e.payload["reason"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect()
-}
-
 fn sorted_skips(log: &EventLog) -> Vec<(String, String)> {
     let mut all = skips(log);
     all.sort();
     all
-}
-
-fn pair(path: &str, reason: &str) -> (String, String) {
-    (path.to_owned(), reason.to_owned())
-}
-
-fn count(log: &EventLog, kind: EventKind, path: &str) -> usize {
-    events(log, "r")
-        .iter()
-        .filter(|e| e.kind == kind && e.step_path.as_deref() == Some(path))
-        .count()
-}
-
-fn status(log: &EventLog) -> RunStatus {
-    RunStatus::from_events("r", &events(log, "r")).unwrap()
 }
 
 /// `(path, phase, skip reason)` of every step in the status, sorted by path.
@@ -153,27 +81,6 @@ fn result_of(log: &EventLog, path: &str) -> Value {
         .unwrap()
         .payload["output"]
         .clone()
-}
-
-fn append_all(log: &EventLog, events: &[Event]) {
-    for e in events {
-        log.append(&NewEvent {
-            run_id: e.run_id.clone(),
-            step_path: e.step_path.clone(),
-            attempt: e.attempt,
-            kind: e.kind,
-            payload: e.payload.clone(),
-        })
-        .unwrap();
-    }
-}
-
-fn failed(outcome: &RunOutcome) -> (&str, &str) {
-    match outcome {
-        RunOutcome::Failed { step_path, message } => (step_path, message),
-        other @ RunOutcome::Completed { .. } => panic!("expected a failed run, got {other:?}"),
-        _ => panic!("unexpected outcome"),
-    }
 }
 
 // ---- 1. `if` ----
@@ -593,17 +500,6 @@ async fn a_passed_over_do_is_one_record() {
 
 // ---- 5. refusals at run start ----
 
-async fn refused(w: &Workflow) -> EngineError {
-    let (log, exec) = setup();
-    let err = LocalEngine::new(log.clone(), exec.clone())
-        .run("r", w, json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(events(&log, "r"), Vec::<Event>::new(), "nothing is logged");
-    assert_eq!(ran(&exec), Vec::<String>::new());
-    err
-}
-
 #[tokio::test]
 async fn backward_and_self_jumps_are_refused_for_a_task_then_and_a_case_then() {
     let case =
@@ -627,7 +523,7 @@ async fn backward_and_self_jumps_are_refused_for_a_task_then_and_a_case_then() {
         ),
     ];
     for (w, path, target) in cases {
-        let err = refused(&w).await;
+        let err = refused(&w, json!({})).await;
         assert!(
             matches!(&err, EngineError::BackwardJump { path: p, target: t } if p == path && t == target),
             "{path}: {err:?}"
@@ -645,7 +541,7 @@ async fn data_flow_on_a_switch_is_refused() {
     for key in keys {
         let body = format!("switch:\n  - c:\n      then: continue\n{key}");
         let on_switch = workflow(&[task_at(2, "route", &body)]);
-        let err = refused(&on_switch).await;
+        let err = refused(&on_switch, json!({})).await;
         assert!(
             matches!(&err, EngineError::NotExecutableYet { path, .. } if path == "/do/0/route"),
             "{key}: {err:?}"
@@ -665,7 +561,7 @@ async fn listen_and_fork_are_still_refused() {
     ];
     for body in bodies {
         let w = workflow(&[agent("a"), task_at(2, "x", &body)]);
-        let err = refused(&w).await;
+        let err = refused(&w, json!({})).await;
         assert!(
             matches!(&err, EngineError::NotExecutableYet { path, .. } if path == "/do/1/x"),
             "{body}: {err:?}"
