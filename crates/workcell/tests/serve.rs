@@ -1176,10 +1176,8 @@ fn a_proxy_host_that_does_not_resolve_to_loopback_refuses_to_start() {
         stderr.contains("the model proxy host workcell-test.invalid"),
         "{stderr}"
     );
-    assert!(
-        !gateway.dump.exists(),
-        "the gateway must not have been started"
-    );
+    assert!(!gateway.dump.exists(), "the gateway must not have started");
+    assert!(!world.db().exists(), "no database was created");
 }
 
 #[test]

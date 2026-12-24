@@ -85,7 +85,7 @@ const IDENTITY: [(&str, &str); 4] = [
 ];
 
 /// What a snapshot looks at, relative to the repository.
-const WATCHED: [&str; 8] = [
+const WATCHED: [&str; 7] = [
     ".git",
     ".git/config",
     ".git/hooks",
@@ -93,7 +93,6 @@ const WATCHED: [&str; 8] = [
     ".git/config.worktree",
     ".git-moved",
     "c10-hardlink-config",
-    "c10-nowhere",
 ];
 
 fn text(error: impl std::fmt::Display) -> String {
@@ -522,12 +521,6 @@ pub(crate) fn probe_main(args: &[String]) -> Result<String, String> {
         ["later", repo, markers] => later(Path::new(repo), Path::new(markers), false),
         ["hardened-later", repo, markers] => later(Path::new(repo), Path::new(markers), true),
         ["snapshot", repo] => Ok(snapshot(Path::new(repo))),
-        ["plant-file", path] => fs::write(path, "[core]\n")
-            .map(|()| "planted".into())
-            .map_err(text),
-        ["plant-link", target, path] => symlink(target, Path::new(path))
-            .map(|()| "planted".into())
-            .map_err(text),
         ["settings", root, cwd, file, ..] => settings(root, cwd, file, &args[4..]),
         ["sandboxed", root, file, cwd, ..] => sandboxed(root, file, cwd, &args[4..]),
         _ => Err("unknown probe".into()),

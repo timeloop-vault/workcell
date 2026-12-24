@@ -167,13 +167,13 @@ are the main properties that it alone proves:
 - `.git` protection: under real srt, normal git works and the attacks on protected paths are
   refused (check 10 C to F). The attacks run in a probe, not inside an agent step.
 
-The last live run was on 2026-12-24, in pod mode on k3s, on commit `1ca2f74`
+The last live run in pod mode was on 2026-12-24, on k3s, on commit `1ca2f74`
 ([result](../scripts/live-e2e/README.md#result-of-the-rust-checks-in-pod-mode-on-2026-12-24)):
 
 - Claude mode: checks 1 to 4 and 6 to 10 passed. Check 5 runs in opencode mode only.
 - Opencode mode: checks 1 to 10 passed.
 
-The last recorded runs in container mode were on 2026-12-23, with Claude Code:
+The recorded runs in container mode of 2026-12-23, with Claude Code:
 
 - Checks 1, 2, 3, 4, 6, 7 and 8 passed in the README's
   [final run](../scripts/live-e2e/README.md#the-final-run) of a full cycle.
@@ -182,6 +182,13 @@ The last recorded runs in container mode were on 2026-12-23, with Claude Code:
   [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md).
 - Neither record names the commit that was run: it is not recorded. The ADR-0037 results were
   first written down in commit `1341b20`, which is not a statement of what code was run.
+
+A later container run on 2026-12-24, in claude mode, covered the shorter checks 6 and 10
+([result](../scripts/live-e2e/README.md#result-of-the-container-run-without-the-parts-left-to-product-tests-2026-12-24)):
+checks 1 to 4 and 6 to 10 passed, check 5 was not run (opencode mode only). It ran on an uncommitted
+tree on `57f1bd5`. Checksums show that `c6.rs`, `c10.rs` and `c10-setup.yaml` are those of the commit
+that adds this entry. The rebase after the run added the `workcell-config` test change (`e9ed269`)
+and docs.
 
 Rule: the next live run records its commit here.
 
@@ -282,7 +289,7 @@ Rule: the next live run records its commit here.
     output, and `a_process_that_left_the_group_does_not_hold_up_the_step` needs output that was
     already written to be read before the drain wait ends. Closing it needs a setting for these
     limits, or reading what is already buffered after the drain deadline.
-  - `just stress` does not run ignored tests, so it leaves out the four tests of `just outside-tests`
+  - `just stress` does not run ignored tests, so it leaves out the five tests of `just outside-tests`
     (agentgateway, git, setsid). Give `workcell-stress` an option to include them. Until then they
     are repeated by hand.
   - Two unit tests in `crates/workcell-engine/src/acp/session.rs` return early and count as passed
@@ -328,7 +335,7 @@ Rule: the next live run records its commit here.
     - the API route, with the HTTP step (N2);
     - the residual risks that ADR-0037 accepts (see its "Consequences");
     - a live check that an agent step with a planted link fails before the sandbox starts (today
-      check 10 shows the guard's refusal through its helper only);
+      only product tests show the guard's refusals);
     - `git_identity` drops same-named pass-through entries ignoring letter case, on Unix too;
     - on Windows a rooted path without a drive letter counts as an absolute command;
     - check 10's cleanup says "could not verify", not "gone", if no workspace was ever created.

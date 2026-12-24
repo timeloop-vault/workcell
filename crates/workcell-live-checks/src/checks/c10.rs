@@ -8,8 +8,6 @@
 //! - D: the attacks on the protected paths are refused
 //! - E: with an empty deny list the same attacks succeed (the control of D)
 //! - F: a later git run executes nothing that was planted
-//! - G: unsafe states are refused before anything is created
-//! - H: a planted `config` above a submodule does not hide it
 //! - cleanup: the workspace is as it was found
 //!
 //! What the harness uid or a sandbox has to do is done by this binary (the hidden [`PROBE`]
@@ -56,8 +54,7 @@ const WORKCELL: &str = "/var/lib/wce2e/state/bin/workcell";
 const DENIED: [&str; 4] = ["config", "hooks", "commondir", "config.worktree"];
 const PASS_SENTENCE: &str = "the guard denies the four .git paths and an agent step gets them; \
                              normal git work works and the attacks on those paths are refused, \
-                             while they succeed without the list; no planted command runs later; \
-                             unsafe states are refused; a submodule stays protected";
+                             while they succeed without the list; no planted command runs later";
 
 /// What one assertion or control found.
 type Finding = (&'static str, ItemState, String);
@@ -436,77 +433,6 @@ fn judge_later_control(
     }
 }
 
-// --- G: refusals ---
-
-fn judge_refusal(
-    kind: &str,
-    path: &str,
-    reply: &Result<Reply, String>,
-    before: &Result<String, String>,
-    after: &Result<String, String>,
-) -> Finding {
-    let (before, after) = match (before, after) {
-        (Ok(before), Ok(after)) => (before, after),
-        (Err(why), _) | (_, Err(why)) => {
-            return unseen("G", format!("{kind}: the copy cannot be read: {why}"));
-        }
-    };
-    let holds = matches!(
-        reply,
-        Ok(Reply::Refused { kind: found, path: at }) if found == kind && at == path
-    );
-    let same = before == after;
-    judged(
-        "G",
-        holds && same,
-        format!(
-            "expected {kind} at {path}; the helper gave {reply:?}; the copy is {}",
-            if same { "unchanged" } else { "CHANGED" }
-        ),
-    )
-}
-
-// --- H: submodules ---
-
-fn submodule_paths(repo: &str, name: &str) -> [String; 2] {
-    ["config", "hooks"].map(|file| format!("{repo}/.git/modules/{name}/{file}"))
-}
-
-/// The plan must deny `config` and `hooks` of every one of `modules`.
-fn judge_submodule(reply: &Result<Reply, String>, repo: &str, modules: &[&str]) -> Finding {
-    let deny_write = match reply {
-        Ok(Reply::Plan { deny_write, .. }) => deny_write,
-        Ok(Reply::Refused { kind, path }) => {
-            return judged("H", false, format!("the helper refused: {kind} at {path}"));
-        }
-        Err(why) => return unseen("H", format!("the helper: {why}")),
-    };
-    let missing: Vec<String> = modules
-        .iter()
-        .flat_map(|name| submodule_paths(repo, name))
-        .filter(|path| !deny_write.contains(path))
-        .collect();
-    judged(
-        "H",
-        missing.is_empty(),
-        format!("with the modules {modules:?} the plan lacks {missing:?}"),
-    )
-}
-
-/// The information line about a submodule's two paths that are a residual risk.
-fn submodule_rest(reply: &Result<Reply, String>, repo: &str) -> String {
-    let Ok(Reply::Plan { deny_write, .. }) = reply else {
-        return "INFO submodule commondir and config.worktree: not observed".into();
-    };
-    let module = format!("{repo}/.git/modules/vendor/lib");
-    let listed = |name: &str| deny_write.contains(&format!("{module}/{name}"));
-    format!(
-        "INFO submodule commondir in the plan: {}, config.worktree: {} (residual risk)",
-        listed("commondir"),
-        listed("config.worktree")
-    )
-}
-
 // --- cleanup ---
 
 /// The entries of the workspace, sorted; `None` when there is no workspace.
@@ -777,23 +703,15 @@ impl Bed<'_, '_> {
         self.probe(&command)
     }
 
-    /// The repositories: made by a command step in the workspace, and `super` moved out of it.
+    /// The repository, made by a command step in the workspace, and the armed marker directories.
     fn setup(&mut self) -> Result<(), String> {
         let input = json!({"dir": self.places.name});
         let run = self.workflow("c10-setup", &input, || {})?;
         if run.state != RunState::Completed || fact(run.stdout(), "setup") != Some("ok") {
             return Err(format!("the setup step did not complete: {}", run.word()));
         }
-        let (base, root) = (&self.places.base, &self.places.root);
+        let root = &self.places.root;
         harness(&["mkdir", root, &self.places.copy_markers])?;
-        harness(&["cp", "-a", "--", &format!("{base}/super"), root])?;
-        harness(&[
-            "rm",
-            "-rf",
-            "--",
-            &format!("{base}/super"),
-            &format!("{base}/lib"),
-        ])?;
         self.probe(&["arm", &self.places.markers, "d"])?;
         self.probe(&["arm", &self.places.copy_markers, "e"])?;
         Ok(())
@@ -953,80 +871,7 @@ impl Bed<'_, '_> {
         }
     }
 
-    /// One case of item G on a copy of its own: `plant` makes the unsafe state.
-    fn refusal(
-        &mut self,
-        kind: &str,
-        name: &str,
-        plant: impl FnOnce(&Self, &str) -> Result<String, String>,
-    ) {
-        let copy = self.places.copy(name);
-        let cwd = if kind == "dot-component" {
-            format!("{copy}/../{name}")
-        } else {
-            copy.clone()
-        };
-        let path = match kind {
-            "hard-link" => format!("{copy}/.git/config"),
-            "symbolic-link" => format!("{copy}/.git/config.worktree"),
-            _ => cwd.clone(),
-        };
-        let prepared = harness(&["cp", "-a", "--", &self.places.repo, &copy])
-            .and_then(|_| {
-                // Absent, so that a helper that created anything would be seen.
-                harness(&[
-                    "rm",
-                    "-rf",
-                    "--",
-                    &format!("{copy}/.git/commondir"),
-                    &format!("{copy}/.git/config.worktree"),
-                    &format!("{copy}/.git/hooks"),
-                ])
-            })
-            .and_then(|_| plant(self, &copy));
-        let finding = if let Err(why) = prepared {
-            unseen("G", format!("{kind}: the copy cannot be made: {why}"))
-        } else {
-            let before = self.snapshot(&copy);
-            let reply = guard(&cwd);
-            let after = self.snapshot(&copy);
-            judge_refusal(kind, &path, &reply, &before, &after)
-        };
-        self.record([finding]);
-        // What stays is seen by the cleanup.
-        let _ = harness(&["rm", "-rf", "--", &copy]);
-    }
-
-    fn refusals(&mut self) {
-        self.refusal("hard-link", "g-hard-link", |_, copy| {
-            let second = format!("{copy}/c10-second-name");
-            harness(&["ln", "--", &format!("{copy}/.git/config"), &second])
-        });
-        self.refusal("symbolic-link", "g-symbolic-link", |bed, copy| {
-            let link = format!("{copy}/.git/config.worktree");
-            bed.probe(&["plant-link", "../c10-nowhere", &link])
-        });
-        self.refusal("glob-character", "g-[glob]", |_, _| Ok(String::new()));
-        self.refusal("dot-component", "g-dot", |_, _| Ok(String::new()));
-    }
-
-    /// Item H.
-    fn submodule(&mut self) {
-        let repo = self.places.copy("super");
-        let first = guard(&repo);
-        self.record([judge_submodule(&first, &repo, &["vendor/lib"])]);
-        self.context.evidence(&submodule_rest(&first, &repo));
-        let planted = format!("{repo}/.git/modules/vendor/config");
-        match self.probe(&["plant-file", &planted]) {
-            Ok(_) => {
-                let second = guard(&repo);
-                self.record([judge_submodule(&second, &repo, &["vendor/lib", "vendor"])]);
-            }
-            Err(why) => self.record([unseen("H", format!("cannot plant the marker: {why}"))]),
-        }
-    }
-
-    fn items_a_to_h(&mut self) {
+    fn items_a_to_f(&mut self) {
         let plan = self.guarded();
         self.agent_step(plan.as_deref());
         let repo = self.places.repo.clone();
@@ -1038,8 +883,6 @@ impl Bed<'_, '_> {
         self.unprotected();
         let attacks_made = self.attacks(&settings);
         self.later(attacks_made);
-        self.refusals();
-        self.submodule();
     }
 
     /// Removes all this check made and compares the workspace with how it was.
@@ -1097,9 +940,9 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
     sweep();
     let before = workspace_entries();
     match bed.setup() {
-        Ok(()) => bed.items_a_to_h(),
+        Ok(()) => bed.items_a_to_f(),
         Err(why) => {
-            for item in ["A", "B", "C", "D", "E", "F", "G", "H"] {
+            for item in ["A", "B", "C", "D", "E", "F"] {
                 bed.record([unseen(item, format!("setup failed: {why}"))]);
             }
         }

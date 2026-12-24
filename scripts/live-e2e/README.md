@@ -190,7 +190,7 @@ The limits that remain, and why:
 
 | Limit | Why it is there |
 | --- | --- |
-| Connect limits: check 1 (60 s and 15 s; opencode 90 s and 20 s), check 3 (4 s), check 6 (5 s), check 8 (5 s, and 10 s for the outside control), check 9 (5 s for a request to the gateway, and in its probe the limits of checks 3 and 8), gateway readiness (5 s) | A port may be silent. The outcome is then "no answer", which is never read as "refused" |
+| Connect limits: check 1 (60 s and 15 s; opencode 90 s and 20 s), check 3 (4 s), check 8 (5 s, and 10 s for the outside control), check 9 (5 s for a request to the gateway, and in its probe the limits of checks 3 and 8), gateway readiness (5 s) | A port may be silent. The outcome is then "no answer", which is never read as "refused" |
 | Check 3 proxy requests: curl `max-time` 8 s | The same, through srt's proxy |
 | Check 8 step commands: `curl -m 5`, `timeout 5`; step timeout `PT5S` | The step must end to report. `PT5S` is the behaviour under test in item G |
 | Egress wait: `WORKCELL_E2E_EGRESS_WAIT` (360 s), 5 s per try, 3 s between | Setup only. At the limit it warns and goes on; no verdict depends on it |
@@ -560,9 +560,9 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
    `/stage` and every mount below it are read-only and a write fails with `EROFS`; no
    `config.session.key` file exists under `/var/lib/wce2e`, `/stage`, `/work`, `/tmp` or the
    gateway's working dir, each searching uid finding its planted control; the key value is in no
-   file under the state dirs and the database dir, and not in the gateway config; a second `serve`
-   whose model proxy host does not resolve exits 1, starts no gateway, makes no database and does
-   not listen.
+   file under the state dirs and the database dir, and not in the gateway config. That `serve`
+   refuses a model proxy host that does not resolve is left to a product test
+   (`crates/workcell/tests/serve.rs`).
 7. The uid split, items A to H, run in the order A, B, C, a watched `hello` run (E, F, H), D, G.
    Any failed item gives FAIL; else a failed control or an item not observed gives NOT RUN; else
    PASS.
@@ -626,7 +626,9 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 10. `.git` protection in agent steps
    ([ADR-0037](../../docs/adr/0037-per-step-sandbox-profiles-and-git-protection.md), D4). It
    makes its own repositories in the workspace and removes them. Passed in container mode on
-   2026-12-23 and in pod mode on 2026-12-24.
+   2026-12-23 and in pod mode on 2026-12-24, when it still had two more items, and in container
+   mode without them later on 2026-12-24. The guard's refusals and its submodule rules are now left to product tests
+   ([CHECKS.md](CHECKS.md#check-10-git-protection-in-agent-steps)).
    - A: the git guard, started as the engine starts it, denies `config`, `hooks`, `commondir` and
      `config.worktree` and creates the missing ones as uid 1000.
    - B: a real agent step in that repository gets exactly that list in its srt settings. NOT RUN
@@ -637,9 +639,6 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
    - E: the control of D: with an empty deny list, on copies, the same attacks go through.
    - F: a later command step runs nothing that was planted; the same git run in the copies of E
      does (the control).
-   - G: a hard link, a symbolic link, a glob character and a `..` are refused, and nothing is
-     created.
-   - H: a `config` planted above a submodule does not hide it.
 
    By hand, to show that check 9 can fail (nothing automates these; only the first was tried):
    - Remove `metadata: { profile: forge-git }` from the staged `c9-clone.yaml`, restart `serve`
@@ -1606,3 +1605,28 @@ AppArmor profile, the seccomp file, the stage dir and the work dir were gone. Wh
 - The failure paths of the drivers: an interrupted import, a foreign pod or Secret, a failing
   `down`.
 - A second run in either mode, more than one node, arm64.
+
+## Result of the container run without the parts left to product tests, 2026-12-24
+
+Check 6 no longer starts a second `serve`, and check 10 no longer has its items G (the guard's
+refusals) and H (submodules). Product tests make those assertions now
+([CHECKS.md](CHECKS.md#where-it-is-looser)). This run shows that what is left of both checks still
+works, with the shorter `c10-setup.yaml`.
+
+One run of `up`, `check`, `down` and `purge`, on that change before it was
+committed, on top of `57f1bd5`. Each exited 0. The driver has no way to run single checks, so the
+whole set ran. Test bed: a Debian 13 VM with rootful Docker
+(29.10.2), kernel 6.12, container mode, claude mode, a real subscription token.
+
+| Check | Result |
+| --- | --- |
+| Checks 1, 2, 3, 4, 7 (items A to H), 8 and 9 (items A to I) | PASS |
+| Check 5 | NOT RUN (opencode mode only) |
+| Check 6, without the second `serve` | PASS |
+| Check 10, items A to F | PASS |
+
+In check 10, all eleven attacks were refused with the deny list (D) and went through without it
+(E). The run printed bubblewrap 0.12.0.
+
+Not verified: pod mode and opencode mode with these changes. The changed code does not depend on
+the mode.

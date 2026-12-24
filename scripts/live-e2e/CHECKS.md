@@ -57,6 +57,16 @@ Other:
   The hang guard ends the stop (exit 1); in check 7 that ends the check as FAIL and `serve` is not
   started again.
 
+Left to product tests. The live bed no longer makes these assertions:
+
+- C6-24 to C6-31 and `database_left`: no live run sees `serve` refuse a model proxy host that does
+  not resolve. A product test does, on the built binary.
+- C10-19 to C10-21: the guard's refusals are no longer run as the real harness uid in the real
+  container. The refusal does not depend on the uid, and check 10 item A runs the same helper as
+  that uid.
+- C10-22, C10-24: the plan for a submodule is no longer judged in the live bed. Product tests
+  judge it.
+
 ## Rows without a counterpart
 
 - C7-G-13: the old script killed (`kill -KILL`) processes left over after the forced stop. Now the
@@ -79,10 +89,12 @@ Taken from the tables below. The looser ones are explained above.
 - C2-55, C2-56: covered by C2-54
 - C3-06: not applicable (subcommand); `probe_main` refuses other words
 - C4-03: could never remove the file; replaced by `before_run`
+- C6-24 to C6-31, and the new `database_left`: the second `serve`; a product test covers it
 - C7-W-05: hang guard only
 - C7-D-06: none (hang guard) (time rule)
 - C7-G-05: no fixed sleeps. The negative test is a_run_that_ended_first_is_not_observed
 - C7-G-13: the check only goes on when nothing is left; a hang leaves them
+- C10-19 to C10-22, C10-24: check 10 items G and H; product tests cover them
 - G-37: there is no VM to start
 - G-55: there is no host build; the image is built every `up`
 - G-57: no host target dir
@@ -426,16 +438,10 @@ scripts.
 | C6-21 | grep of value in state, errors dropped | assert | value_part, value_as_gateway/serve, holds (needles_across_reads) | stricter: db dir, control, unread path fails |
 | C6-22 | key readable after each search | assert | value_search refuses an empty key, key reader exit status, final is_alive + gateway_env | equal or stricter |
 | C6-23 | info lines | info | same lines; note extended | equal |
-| C6-24 | sed copy, grep | setup | prepare_refusal, with_bad_host (only_the_proxy_host_changes), load_config | stricter: only that field changes |
-| C6-25 | second serve, no caps, timeout 30 | bound | second_serve: serve's identity with its caps, no limit | stricter; a serve that does not refuse ends at the hang guard |
-| C6-26 | exit 1 | assert | judge_refusal (a_refusal_is_that_very_refusal) | equal |
-| C6-27 | gateway count equal | assert | judge_refusal, gateway_count | stricter: before > 0, read errors fail |
-| C6-28 | curl 000 on 18080 | assert | connect | stricter: must be "refused"; control on 8080 |
-| C6-29, C6-30 | output strings | assert | judge_refusal: last stderr line is the Resolve error with host and port | stricter |
-| C6-31 | rm -rf | setup | refusal_part | equal |
+| C6-24 to C6-31 | a second `serve` whose model proxy host does not resolve: the changed config copy, the bounded start, exit 1, no new gateway, not listening, the output strings, the clean-up | setup, bound, assert | product test `a_proxy_host_that_does_not_resolve_to_loopback_refuses_to_start` (`crates/workcell/tests/serve.rs`) | dropped: the test runs the built binary with a gateway command that cannot start. It asserts exit 1, no output on stdout, the host named on stderr and no gateway started |
 | C6-32 | ok=1 | assert | Items verdict | equal; sentence names failed items; never NOT RUN |
 | new | - | new or output | config_part: key value in the gateway config file, control "llm:", path matched to -f | stricter |
-| new | - | new or output | database_left: refuse.db, -wal, -shm not created | stricter |
+| new | - | new or output | database_left: the second `serve` makes no database | dropped: the same product test asserts that no database is created |
 
 ## Check 7: uid split
 
@@ -676,10 +682,9 @@ file as uid 1001.
 Each protection is shown to matter by a control inside the check. E: on a copy of the repository
 for each attack, under srt with an empty deny list, every attack of D goes through, so it is the
 list that refuses it. F: in those copies, a git run with the command step's hardening variables
-executes the planted filter and `gpg.program`, so their absence after D means something. G: each
-refused copy differs from the accepted repository in one planted defect. Bed-level break tests
-that need no rebuild, to be run by hand: control E is one already (item D's attacks with the deny
-list emptied); remove the `git config extensions.worktreeConfig true` line from
+executes the planted filter and `gpg.program`, so their absence after D means something.
+Bed-level break tests that need no rebuild, to be run by hand: control E is one already (item D's
+attacks with the deny list emptied); remove the `git config extensions.worktreeConfig true` line from
 `c10-setup.yaml` (F's control for `write-config-worktree` must fail). For the second, edit the
 staged `c10-setup.yaml`, then restart `serve` with `workcell-live-checks stop-inner` and then
 `start --mode claude --restart`, not `up` again, which stages the files again and overwrites the
@@ -688,18 +693,19 @@ restoring. Removing
 the guard call needs a rebuilt `workcell` and is not one of them. Sandbox kind `none` is no break
 test: the check then cannot build its sandbox at all.
 
-**Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24.** The attack, work,
-later-run probes and the guard's refusals were tried once on Linux without srt and without the bed.
-The verdict logic is in pure
-functions, with unit tests in `checks/c10/tests.rs`.
+**Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24.** Those runs still had
+items G and H, which were dropped later on 2026-12-24; items A to F passed in container mode after
+that, the same day. The attack, work, later-run probes and the guard's refusals were tried once on
+Linux without srt and without the bed. The verdict logic is in pure functions, with unit tests in
+`checks/c10/tests.rs`.
 
 Covered in part only:
 
-- G calls the guard helper for a hard link at `config` and a link at `config.worktree`. No item
-  shows an agent step failing before srt starts.
+- No item plants an unsafe state for the guard to refuse, and none shows an agent step failing
+  before srt starts. Product tests cover the refusals (rows C10-19 to C10-21).
 - D's attacks run in a probe under settings reproduced with the engine's function, not inside an
   agent step. They are tied to a real step only through B's byte comparison.
-- H checks the guard's plan only, not that srt enforces it.
+- No item covers submodules. Product tests do (rows C10-22 and C10-24).
 
 Code: `checks/c10.rs`, `checks/c10/probe.rs`, workflows `c10-*.yaml`. The check runs as root; the
 helper, every read of a repository and the probes run as uid 1000; the API token and the step's
@@ -712,7 +718,7 @@ process that is uid 1000 already, as only that uid can enter a probe session's s
 | --- | --- | --- | --- | --- |
 | C10-01 | the engine config is read, serve's process is found, else FAIL | setup | `run`, `c8::found_serve` | new |
 | C10-02 | what an earlier, killed run of this check left (`c10-*`) is removed | setup | `sweep` | new |
-| C10-03 | a command step makes `repo` (two branches, `extensions.worktreeConfig`, no `.git/hooks`) and `super` with the submodule `vendor/lib`; `super` is moved out of the workspace. A failure makes A to H NOT RUN | setup | `Bed::setup`, `c10-setup.yaml` | new |
+| C10-03 | a command step makes `repo` (two branches, `extensions.worktreeConfig`, no `.git/hooks`). A failure makes A to F NOT RUN | setup | `Bed::setup`, `c10-setup.yaml` | new |
 | C10-04 | the guard, started through `setpriv` as 1000 with only `PATH`, exits 0 and its `deny_write` is exactly `.git/config`, `hooks`, `commondir`, `config.worktree` | assert A | `guard`, `parse_reply`, `judge_plan` | new |
 | C10-05 | the plan names another repository | notrun A | `judge_plan` | new |
 | C10-06 | `hooks` (a directory), `commondir` (`.` and a newline) and `config.worktree` (empty) were absent before and are there after, owned by 1000 | assert A, control A | `judge_created`, `probe::snapshot` | new |
@@ -728,12 +734,10 @@ process that is uid 1000 already, as only that uid can enter a probe session's s
 | C10-16 | the later command step's `status` and commit exit 0, and no marker of D's payloads exists; the step can write the marker directory | assert F | `probe::later`, `judge_later`, `c10-later.yaml` | new |
 | C10-17 | not every attack of D was seen, the step did not complete or cannot write the markers | notrun F | `judge_later` | new |
 | C10-18 | in each config attack's copy of E, the later git run under the hardening variables creates the filter's and the `gpg.program`'s marker | control F | `judge_later_control` | new. `core.sshCommand` is planted too, but the hardening allows no ssh, so no marker is expected of it |
-| C10-19 | a hard link from a second name, a symbolic link at `config.worktree`, a `[` in the directory name and a `..` in `--cwd` give exit 3 and `hard-link`, `symbolic-link`, `glob-character`, `dot-component`, each naming the path | assert G | `Bed::refusal`, `judge_refusal` | new |
-| C10-20 | the refused call creates nothing: the copy, without `hooks`, `commondir` and `config.worktree`, is as before | assert G | same | new |
-| C10-21 | a copy cannot be made or read | notrun G | same | new |
-| C10-22 | the plan of `super` denies `modules/vendor/lib/config` and `hooks`; after a `config` is planted in `modules/vendor` it still does, and denies `vendor/config` and `hooks` | assert H | `judge_submodule` | new |
+| C10-19 to C10-21 | the guard refuses a hard link, a symbolic link, a glob character and a `..` with exit 3, kind and path, and creates nothing | assert G, notrun G | product tests `each_refusal_names_its_kind_and_path_and_creates_nothing` (`crates/workcell/tests/git_guard.rs`, built binary) and the unit tests in `crates/workcell-engine/src/git_guard/tests.rs` | dropped: not run as the real harness uid in the container any more (see "Where it is looser") |
+| C10-22 | the plan denies `config` and `hooks` of a submodule, also after a `config` is planted above it | assert H | product tests `a_real_submodule_stays_protected_with_a_config_planted_above_it` (`crates/workcell/tests/git_guard.rs`, an outside test with a submodule made by real git), `a_marker_planted_above_a_submodule_does_not_hide_it` (guard unit tests) and `a_config_planted_above_a_submodule_keeps_it_protected` (`crates/workcell-engine/tests/srt.rs`) | dropped: left to product tests. A plain `cargo test` ignores the first; `just outside-tests` and CI run it |
 | C10-23 | a workspace command step writes `.git/config` (command steps carry no `.git` rule) | info | `probe::later` | new |
-| C10-24 | a submodule's `commondir` and `config.worktree` are not in the plan (residual risk 11) | info | `submodule_rest` | new |
+| C10-24 | a submodule's `commondir` and `config.worktree` are not in the plan (residual risk 11) | info | the exact deny lists in `a_marker_planted_above_a_submodule_does_not_hide_it` and `a_config_planted_above_a_submodule_keeps_it_protected` | dropped: the live check no longer prints this line |
 | C10-25 | the workspace holds the same entries after as before (names at its top level; a workspace that was not there is removed again), and the check's two directories are gone | setup | `Bed::clean`, `judge_left` | new: a leftover is a FAIL, as a repository left in the workspace would be in a later agent step's reach |
 
 ## Setup, scripts and cleanup (G)

@@ -858,6 +858,17 @@ the git commands in a probe with the identity variables). Also in part only:
 - A commit by an agent succeeds, with the identity variables in its environment.
 - No real token appears in output, fixtures or logs.
 
+Note, 2026-12-24: check 10 no longer has the planted link case (with its glob character and `..`
+cases) or the submodule case. Product tests prove them. For the refusals:
+`each_refusal_names_its_kind_and_path_and_creates_nothing` in `crates/workcell/tests/git_guard.rs`
+and the unit tests in `crates/workcell-engine/src/git_guard/tests.rs`. For submodules:
+`a_real_submodule_stays_protected_with_a_config_planted_above_it` (same `git_guard.rs`, an outside
+test), `a_marker_planted_above_a_submodule_does_not_hide_it` (the unit tests) and
+`a_config_planted_above_a_submodule_keeps_it_protected` in `crates/workcell-engine/tests/srt.rs`.
+No longer proved live: the refusals and the plan for a submodule, as the real harness uid in the
+real container. Neither depends on the uid, and check 10 still runs the helper as that uid on an
+accepted repository without submodules. The owner accepted this on 2026-12-24.
+
 ## Decided by the owner
 
 The project owner settled these points on 2026-12-23. Points 1 to 6 were settled before any product

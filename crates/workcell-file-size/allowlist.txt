@@ -10,9 +10,8 @@
 1161 crates/workcell-engine/tests/command.rs
 1165 crates/workcell-engine/tests/control_flow.rs
 1144 crates/workcell-engine/tests/try_catch.rs
-1112 crates/workcell-live-checks/src/checks/c10.rs
 1045 crates/workcell-live-checks/src/checks/c3.rs
-1493 crates/workcell-live-checks/src/checks/c6.rs
+1242 crates/workcell-live-checks/src/checks/c6.rs
 1417 crates/workcell-live-checks/src/checks/c7/fixed.rs
 1520 crates/workcell-live-checks/src/checks/c7/watch.rs
 1536 crates/workcell-live-checks/src/checks/c8.rs
@@ -24,4 +23,4 @@
 1885 crates/workcell-workflow/tests/edits.rs
 1131 crates/workcell/src/api/tests.rs
 1438 crates/workcell/src/serve/tests.rs
-1685 crates/workcell/tests/serve.rs
+1683 crates/workcell/tests/serve.rs

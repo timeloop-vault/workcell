@@ -1,6 +1,8 @@
 //! The hidden `git-guard` subcommand of the built `workcell` binary: what the engine reads from it
 //! when the harness has another uid (docs/adr/0037, D4).
 
+#[cfg(unix)]
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -79,6 +81,146 @@ fn a_refusal_is_one_json_object_and_exit_code_3() {
         reply(&output),
         json!({"error": {"kind": "symbolic-link", "path": config}})
     );
+}
+
+/// What one path of a tree holds.
+#[cfg(unix)]
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Dir,
+    File(Vec<u8>),
+    Link(PathBuf),
+}
+
+/// Everything below `dir`, without following links.
+#[cfg(unix)]
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Entry> {
+    let mut tree = BTreeMap::new();
+    for child in std::fs::read_dir(dir).unwrap() {
+        let path = child.unwrap().path();
+        let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+        let entry = if kind.is_symlink() {
+            Entry::Link(std::fs::read_link(&path).unwrap())
+        } else if kind.is_dir() {
+            tree.extend(snapshot(&path));
+            Entry::Dir
+        } else {
+            Entry::File(std::fs::read(&path).unwrap())
+        };
+        tree.insert(path, entry);
+    }
+    tree
+}
+
+#[cfg(unix)]
+#[test]
+fn each_refusal_names_its_kind_and_path_and_creates_nothing() {
+    let temp = TempDir::new("git-guard");
+    for kind in [
+        "hard-link",
+        "symbolic-link",
+        "glob-character",
+        "dot-component",
+    ] {
+        let case = temp.join(kind);
+        let name = if kind == "glob-character" {
+            "g-[glob]"
+        } else {
+            "repo"
+        };
+        let work = case.join(name);
+        let git = repo(&work);
+        let workspace = case.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let mut cwd = text(&work).to_owned();
+        let path = match kind {
+            "hard-link" => {
+                std::fs::hard_link(git.join("config"), work.join("second-name")).unwrap();
+                git.join("config")
+            }
+            "symbolic-link" => {
+                let link = git.join("config.worktree");
+                std::os::unix::fs::symlink(case.join("nowhere"), &link).unwrap();
+                link
+            }
+            "glob-character" => work.clone(),
+            _ => {
+                cwd = format!("{cwd}/../{name}");
+                PathBuf::from(&cwd)
+            }
+        };
+        let before = snapshot(&case);
+        let output = workcell(&["git-guard", "--cwd", &cwd, "--workspace", text(&workspace)]);
+        assert_eq!(output.status.code(), Some(3), "{kind}: {output:?}");
+        assert_eq!(
+            reply(&output),
+            json!({"error": {"kind": kind, "path": text(&path)}}),
+            "{kind}"
+        );
+        assert_eq!(snapshot(&case), before, "{kind}");
+    }
+}
+
+/// Run git in `dir` with no host or user configuration and a fixed identity.
+#[cfg(unix)]
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["-c", "user.name=cell", "-c", "user.email=cell@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run git");
+    assert!(output.status.success(), "{args:?}: {output:?}");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs git on PATH; run with `just outside-tests`"]
+fn a_real_submodule_stays_protected_with_a_config_planted_above_it() {
+    let temp = TempDir::new("git-guard");
+    let lib = temp.join("lib");
+    let work = temp.join("super");
+    git(temp.path(), &["init", "-q", "-b", "main", text(&lib)]);
+    std::fs::write(lib.join("lib.txt"), "lib\n").unwrap();
+    git(&lib, &["add", "-A"]);
+    git(&lib, &["commit", "-q", "-m", "lib"]);
+    git(temp.path(), &["init", "-q", "-b", "main", text(&work)]);
+    let add = ["submodule", "add", "-q", text(&lib), "vendor/lib"];
+    git(
+        &work,
+        &[&["-c", "protocol.file.allow=always"][..], &add].concat(),
+    );
+    git(&work, &["commit", "-q", "-m", "submodule"]);
+
+    let dot_git = work.join(".git");
+    let vendor = dot_git.join("modules/vendor");
+    let module = |dir: &Path| [dir.join("config"), dir.join("hooks")];
+    let args = [
+        "git-guard",
+        "--cwd",
+        text(&work),
+        "--workspace",
+        text(&work),
+    ];
+    let denied = || {
+        let output = workcell(&args);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        reply(&output)["plan"]["deny_write"].clone()
+    };
+
+    let mut expected = deny(&dot_git);
+    expected.extend(module(&vendor.join("lib")));
+    assert_eq!(denied(), json!(expected));
+
+    std::fs::write(vendor.join("config"), "[core]\n").unwrap();
+    let mut expected = deny(&dot_git);
+    expected.extend(module(&vendor));
+    expected.extend(module(&vendor.join("lib")));
+    assert_eq!(denied(), json!(expected));
 }
 
 fn assert_usage_error(args: &[&str]) {

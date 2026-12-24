@@ -12,14 +12,10 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, IsTerminal as _, Read, Write as _};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
-use serde_json::Value;
-
-use super::{API_TOKEN_FILE, CheckContext};
+use super::CheckContext;
 use crate::identity::Identity;
 use crate::items::{ItemState, Items};
 use crate::procs::{ProcessId, Procs};
@@ -50,13 +46,6 @@ const CONFIG_KNOWN: &str = "llm:";
 /// The key of the helper that the environment reader must detect. Not a secret.
 const CANARY_KEY: &str = "workcell-canary-not-a-secret";
 const ENV_NAME: &str = "SESSION_KEY";
-const REFUSE_DIR: &str = "/var/lib/wce2e/probe/c6-refuse";
-const BAD_HOST: &str = "nonexistent.invalid";
-const TEST_PORT: u16 = 18080;
-const SERVE_PORT: u16 = 8080;
-/// A port that stays silent is "no answer", never "refused".
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// serve's identity exactly as the bed's start gives it. `/proc/<pid>/environ` opens only for a reader
 /// that has every capability of the target.
 const SERVE_WITH_CAPS: [&str; 10] = [
@@ -75,9 +64,8 @@ const SERVE_WITH_CAPS: [&str; 10] = [
 const PASS: &str = "/stage is read-only, SESSION_KEY is in agentgateway's environment and not in \
     serve's (the reader was shown to detect a planted key), no config.session.key file under \
     /var/lib/wce2e, /stage, /work, /tmp (and the gateway's cwd when it is not /) (the without-key \
-    behaviour was not re-tested), the key value is in no file under the state and db dirs and not \
-    in agentgateway's config file, and serve refuses to start when the model proxy host does not \
-    resolve to 127.0.0.1";
+    behaviour was not re-tested), and the key value is in no file under the state and db dirs and \
+    not in agentgateway's config file";
 
 // --- judging ---
 
@@ -347,76 +335,6 @@ fn judge_searches(
         problems.push(format!("FOUND: {}", found.join(" ")));
     }
     problems
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Connect {
-    Open,
-    Refused,
-    /// Neither connected nor refused.
-    NoAnswer,
-}
-
-/// What the second serve did.
-struct Refusal {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-    gateways_before: Result<usize, String>,
-    gateways_after: Result<usize, String>,
-    /// The database files that are there, or could not be told to be absent.
-    database: Vec<String>,
-    test_port: Connect,
-    /// The running serve's port: shows that a listener is seen.
-    serve_port: Connect,
-}
-
-/// serve resolves the host before it opens the database, starts the gateway or listens
-/// (`serve.rs`), and ends with `error: <GatewayError::Resolve>` and exit code 1.
-fn judge_refusal(seen: &Refusal, proxy_port: u16) -> Vec<String> {
-    let mut problems = Vec::new();
-    if seen.code != Some(1) {
-        problems.push(format!("exit code {:?}, not 1", seen.code));
-    }
-    let message = format!("error: cannot resolve the model proxy host {BAD_HOST}:{proxy_port}: ");
-    let last = seen.stderr.lines().rfind(|l| !l.is_empty());
-    if !last.is_some_and(|l| l.starts_with(&message)) {
-        problems.push("it did not end with the refusal of the model proxy host".to_owned());
-    }
-    if [&seen.stdout, &seen.stderr]
-        .iter()
-        .any(|text| text.contains("listening on"))
-    {
-        problems.push("it said it was listening".to_owned());
-    }
-    match (&seen.gateways_before, &seen.gateways_after) {
-        (Ok(0), _) => problems
-            .push("control: the running agentgateway was not among the processes".to_owned()),
-        (Ok(before), Ok(after)) if before == after => {}
-        (before, after) => problems.push(format!(
-            "agentgateway processes before and after: {before:?}, {after:?}"
-        )),
-    }
-    if !seen.database.is_empty() {
-        problems.push(format!("database: {}", seen.database.join(" ")));
-    }
-    if seen.test_port != Connect::Refused {
-        problems.push(format!("port {TEST_PORT}: {:?}", seen.test_port));
-    }
-    if seen.serve_port != Connect::Open {
-        problems.push(format!(
-            "control: port {SERVE_PORT} of the running serve: {:?}",
-            seen.serve_port
-        ));
-    }
-    problems
-}
-
-/// `engine.json` with another model proxy host and nothing else changed.
-fn with_bad_host(engine_json: &str) -> Option<String> {
-    let mut config: Value = serde_json::from_str(engine_json).ok()?;
-    *config.pointer_mut("/gateway/proxy_host")? = Value::from(BAD_HOST);
-    Some(config.to_string())
 }
 
 // --- searching ---
@@ -804,94 +722,6 @@ fn value_as_serve(gateway: u32, known: &str, roots: &[&str]) -> Result<Scan, Str
     scan
 }
 
-fn connect(port: u16) -> Connect {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
-        Ok(_) => Connect::Open,
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Connect::Refused,
-        Err(_) => Connect::NoAnswer,
-    }
-}
-
-fn gateway_count(procs: &Procs) -> Result<usize, String> {
-    let mut count = 0;
-    for pid in procs.pids().map_err(|e| e.to_string())? {
-        let comm = procs.comm(pid).map_err(|e| e.to_string())?;
-        count += usize::from(comm.as_deref() == Some("agentgateway"));
-    }
-    Ok(count)
-}
-
-fn database_left() -> Vec<String> {
-    ["refuse.db", "refuse.db-wal", "refuse.db-shm"]
-        .iter()
-        .filter_map(|name| {
-            let path = Path::new(REFUSE_DIR).join(name);
-            match fs::symlink_metadata(&path) {
-                Ok(_) => Some(format!("{name} was created")),
-                Err(e) if e.kind() == ErrorKind::NotFound => None,
-                Err(e) => Some(format!("{name}: {e}")),
-            }
-        })
-        .collect()
-}
-
-/// Makes the refuse dir and its config, and returns the gateway's port.
-fn prepare_refusal() -> Result<u16, String> {
-    let serve = Identity::Serve;
-    output_of(command(&serve.argv(["rm", "-rf", "--", REFUSE_DIR])))?;
-    output_of(command(
-        &serve.argv(["mkdir", "-m", "0755", "--", REFUSE_DIR]),
-    ))?;
-    let original = fs::read_to_string(ENGINE_JSON).map_err(|e| e.to_string())?;
-    let changed = with_bad_host(&original).ok_or("engine.json has no gateway.proxy_host")?;
-    let path = format!("{REFUSE_DIR}/engine.json");
-    plant_as(serve, &path, &changed)?;
-    let config = load_config(Path::new(&path)).map_err(|e| e.to_string())?;
-    config
-        .gateway()
-        .filter(|g| g.proxy_host == BAD_HOST)
-        .map(|g| g.proxy_port)
-        .ok_or_else(|| "the changed engine.json has no such host".to_owned())
-}
-
-/// Starts a second serve with serve's own identity, so that it could start a gateway. It ends by
-/// itself; if it serves instead, the hang guard fires.
-fn second_serve(procs: &Procs) -> Result<Refusal, String> {
-    let program = [
-        &format!("{STATE}/bin/workcell"),
-        "serve",
-        "--config",
-        &format!("{REFUSE_DIR}/engine.json"),
-        "--workflows",
-        "/stage/workflows",
-        "--db",
-        &format!("{REFUSE_DIR}/refuse.db"),
-        "--listen",
-        &format!("127.0.0.1:{TEST_PORT}"),
-        "--auth-token-file",
-        API_TOKEN_FILE,
-    ]
-    .iter()
-    .map(OsString::from)
-    .collect();
-    let gateways_before = gateway_count(procs);
-    let out = command(&serve_with_caps(program))
-        .current_dir("/work")
-        .output()
-        .map_err(|e| format!("the second serve cannot be run: {e}"))?;
-    Ok(Refusal {
-        code: out.status.code(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        gateways_before,
-        gateways_after: gateway_count(procs),
-        database: database_left(),
-        test_port: connect(TEST_PORT),
-        serve_port: connect(SERVE_PORT),
-    })
-}
-
 // --- the parts of the check ---
 
 fn record(
@@ -1133,38 +963,6 @@ fn config_part(context: &mut CheckContext<'_>, items: &mut Items, procs: &Procs,
     );
 }
 
-fn refusal_part(context: &mut CheckContext<'_>, items: &mut Items, procs: &Procs) {
-    let seen = prepare_refusal().and_then(|port| Ok((second_serve(procs)?, port)));
-    let problems = match &seen {
-        Ok((seen, port)) => {
-            let first = seen.stderr.lines().next().unwrap_or_default();
-            context.evidence(&format!(
-                "serve with proxy_host {BAD_HOST}: exit {:?}; agentgateway processes {:?} before, \
-                 {:?} after; first line: {}",
-                seen.code,
-                seen.gateways_before,
-                seen.gateways_after,
-                first.chars().take(200).collect::<String>()
-            ));
-            judge_refusal(seen, *port)
-        }
-        Err(why) => vec![format!(
-            "the refuse test did not run: it could not be prepared or started: {why}"
-        )],
-    };
-    record(
-        context,
-        items,
-        "g refusal",
-        "serve refused to start on an unresolvable model proxy host, created no database, started \
-         no gateway and did not listen",
-        &problems,
-    );
-    let _ = output_of(command(
-        &Identity::Serve.argv(["rm", "-rf", "--", REFUSE_DIR]),
-    ));
-}
-
 fn check(context: &mut CheckContext<'_>, items: &mut Items) -> Result<(), String> {
     let procs = Procs::default();
     stage_part(context, items);
@@ -1184,7 +982,6 @@ fn check(context: &mut CheckContext<'_>, items: &mut Items) -> Result<(), String
         "SESSION_KEY visible in agentgateway /proc/{}/environ from outside the sandbox: yes",
         gateway.pid
     ));
-    refusal_part(context, items, &procs);
     Ok(())
 }
 
@@ -1441,53 +1238,5 @@ mod tests {
         assert_eq!(passes.len(), 0);
         assert_eq!((all.hits.len(), all.errors.len(), all.files), (1, 1, 3));
         assert!(!all.vanished);
-    }
-
-    fn refusal() -> Refusal {
-        Refusal {
-            code: Some(1),
-            stdout: String::new(),
-            stderr: format!("error: cannot resolve the model proxy host {BAD_HOST}:4000: no\n"),
-            gateways_before: Ok(1),
-            gateways_after: Ok(1),
-            database: Vec::new(),
-            test_port: Connect::Refused,
-            serve_port: Connect::Open,
-        }
-    }
-
-    #[test]
-    fn a_refusal_is_that_very_refusal() {
-        assert_eq!(judge_refusal(&refusal(), 4000), [""; 0]);
-        let changes: [fn(&mut Refusal); 12] = [
-            |r| r.code = Some(2),
-            |r| r.code = None,
-            |r| r.stderr = "error: cannot listen on 127.0.0.1:18080\n".to_owned(),
-            |r| r.stderr.push_str("error: something else\n"),
-            |r| r.stdout = "listening on http://127.0.0.1:18080\n".to_owned(),
-            |r| r.gateways_after = Ok(2),
-            |r| r.gateways_before = Ok(0),
-            |r| r.gateways_after = Err("unreadable".to_owned()),
-            |r| r.database.push("refuse.db was created".to_owned()),
-            |r| r.test_port = Connect::Open,
-            |r| r.test_port = Connect::NoAnswer,
-            |r| r.serve_port = Connect::Refused,
-        ];
-        for (n, change) in changes.into_iter().enumerate() {
-            let mut seen = refusal();
-            change(&mut seen);
-            assert!(!judge_refusal(&seen, 4000).is_empty(), "change {n}");
-        }
-        assert_ne!(judge_refusal(&refusal(), 4001), [""; 0]);
-    }
-
-    #[test]
-    fn only_the_proxy_host_changes() {
-        let changed = with_bad_host(r#"{"a":1,"gateway":{"proxy_host":"h","proxy_port":4}}"#);
-        assert_eq!(
-            serde_json::from_str::<Value>(&changed.unwrap()).unwrap(),
-            serde_json::json!({"a": 1, "gateway": {"proxy_host": BAD_HOST, "proxy_port": 4}})
-        );
-        assert_eq!(with_bad_host(r#"{"gateway":{}}"#), None);
     }
 }

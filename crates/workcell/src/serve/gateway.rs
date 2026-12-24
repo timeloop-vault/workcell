@@ -786,7 +786,8 @@ mod tests {
             ))
             .unwrap_err();
         assert!(matches!(error, GatewayError::Resolve { .. }), "{error}");
-        assert!(error.to_string().contains("timed out"), "{error}");
+        let want = "cannot resolve the model proxy host localhost:4000: timed out";
+        assert!(error.to_string().starts_with(want), "{error}");
     }
 
     #[test]

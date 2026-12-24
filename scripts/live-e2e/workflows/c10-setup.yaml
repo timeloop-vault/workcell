@@ -8,7 +8,7 @@ do:
       run:
         shell:
           # Setup of check 10. $1 is a fresh directory of the workspace: `repo` with a second
-          # branch and no .git/hooks, and `super` with the submodule vendor/lib (of `lib`).
+          # branch and no .git/hooks.
           command: |
             set -e
             base="$(pwd -P)/$1"
@@ -26,14 +26,5 @@ do:
             git checkout -q main
             git config extensions.worktreeConfig true
             rm -rf .git/hooks
-            git init -q -b main "$base/lib"
-            cd "$base/lib"
-            echo lib > lib.txt
-            git add -A
-            commit lib
-            git init -q -b main "$base/super"
-            cd "$base/super"
-            git -c protocol.file.allow=always submodule add -q "$base/lib" vendor/lib
-            commit submodule
             echo setup=ok
           arguments: ['${ $workflow.input.dir }']
