@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::log::{Event, EventKind};
 use crate::engine::EngineError;
-use crate::event_log::{Event, EventKind};
 
 /// A failure a `try` caught, as `error_caught` records it.
 #[derive(Clone)]

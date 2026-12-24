@@ -13,7 +13,6 @@ pub mod acp;
 pub mod command;
 pub mod config;
 pub mod engine;
-pub mod event_log;
 mod events;
 pub mod executor;
 pub mod git_guard;
@@ -28,7 +27,8 @@ pub use config::{
     is_bare_or_absolute_command, is_loopback_entry, paths_overlap,
 };
 pub use engine::{Engine, EngineError, LocalEngine, RunOutcome, SkipReason};
-pub use event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
+pub use events::log as event_log;
+pub use events::log::{Event, EventKind, EventLog, EventLogError, NewEvent};
 pub use executor::{
     EventRecorder, EventSink, StepError, StepErrorKind, StepEvents, StepEventsError, StepExecutor,
     StepOutput, StepRequest,

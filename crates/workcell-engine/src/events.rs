@@ -1,6 +1,7 @@
-//! What is derived from the event log. This module owns replay; the log itself is in
-//! [`crate::event_log`].
+//! The event log and what is derived from it: [`log`] owns the log, `replay` folds a run's events
+//! into its state. Outside this crate the log is [`crate::event_log`].
 
+pub mod log;
 mod replay;
 
 pub use replay::SkipReason;
