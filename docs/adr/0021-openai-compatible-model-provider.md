@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-20
+- Amended: 2026-12-23 (ADR-0037, Accepted: item 6, the engine config no longer lists the loopback
+  literal)
 
 <!-- Status: Proposed, Accepted, Superseded by ADR-NNNN, or Rejected. -->
 

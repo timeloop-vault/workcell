@@ -2,8 +2,15 @@
 
 - Status: Accepted
 - Date: 2026-12-21
+- Amended: 2026-12-21 (ADR-0028, Accepted: answers the open question on the loop cap; the run fails
+  for now)
+- Amended: 2026-12-23 (ADR-0034, Accepted: fills in the command step of sections 3 and 4)
+- Amended: 2026-12-23 (ADR-0037, Accepted: section 4, the `.git` protection covers agent steps only)
 
-Nothing in this ADR is built. It is a target design.
+Partly built, as of 2026-12-24: command steps, the per-step network profiles, the forge git route
+and the `.git` protection of agent steps (ADR-0034 and ADR-0037). Not built: the HTTP step, the API
+route, A2A, the event stream, the `Waiting` outcome and a one-run-per-cell limit. The text below is
+as accepted, when none of it was built.
 
 ## Context
 

@@ -2,6 +2,10 @@
 
 - Status: Accepted
 - Date: 2026-12-18
+- Amended: 2026-12-20 (ADR-0022, Accepted: rule 1, the container starts as root with two added
+  capabilities; the AppArmor profile gains `setuid setgid`)
+- Amended: 2026-12-23 (ADR-0035, Accepted: the AppArmor mount rules and the measured versions, for
+  bubblewrap 0.12.0)
 
 ## Context
 

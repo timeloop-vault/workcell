@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-21
+- Amended: 2026-12-21 (ADR-0027, Accepted: the task `if` is evaluated and `set` joins the subset)
+- Amended: 2026-12-21 (ADR-0028, Accepted: data flow on `do`, `for` and `try`)
 
 ## Context
 

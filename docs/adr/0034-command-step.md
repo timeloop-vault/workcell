@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-23
+- Amended: 2026-12-23 (ADR-0037, Accepted: the `profile` key, the forge-git network list and git
+  protocol, one settings file per run and profile)
 
 ## Context
 

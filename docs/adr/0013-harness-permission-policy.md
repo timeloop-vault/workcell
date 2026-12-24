@@ -31,7 +31,7 @@ Related: [ADR-0003](0003-no-secrets-in-the-sandbox.md) (secrets),
 [ADR-0004](0004-generic-config-and-generator.md) (generator),
 [ADR-0007](0007-own-minimal-workflow-engine.md) (engine primitives),
 [ADR-0008](0008-workflow-format-serverless-workflow-subset.md) (workflow format),
-[ADR-0009](0009-reuse-agentgateway-for-proxies-and-egress.md) (proxies, still Proposed),
+[ADR-0009](0009-reuse-agentgateway-for-proxies-and-egress.md) (proxies, Accepted),
 [ADR-0012](0012-sandbox-runtime-in-the-pod.md) (sandbox profiles).
 
 ## Decision
@@ -191,7 +191,7 @@ Bad:
 - A deny ends opencode's turn, so the same policy behaves differently on the two harnesses.
 - `other` is a coarse bucket (MCP, tool search and anything unclassified).
 - No fine-grained rules, by design.
-- Per-tool MCP rules depend on ADR-0009, which is still Proposed.
+- Per-tool MCP rules depend on ADR-0009, which is Accepted.
 - The spike ran on Windows only and not under srt. Holds longer than 30 s and a late answer after
   cancel are untested. Subagent tools were not exercised. Claude Code's user-config override was
   not tested live. Claude Code's ask-beats-allow rule is from its docs.

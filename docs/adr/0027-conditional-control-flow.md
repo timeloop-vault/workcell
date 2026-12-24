@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-21
+- Amended: 2026-12-21 (ADR-0028, Accepted: `for`, `try` and `wait` run; data flow on `do`, `for` and
+  `try`; `then: exit` in a `for` body ends the pass)
 
 ## Context
 

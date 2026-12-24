@@ -4,6 +4,8 @@
 - Date: 2026-12-19
 - Amended: 2026-12-20 (ADR-0020, Accepted, closes the stats and readiness gap and adds
   subscription token injection to the generated file)
+- Amended: 2026-12-23 (ADR-0037, Accepted: the loopback literal comes from `model_loopback_port`,
+  not from `allowed_domains`)
 
 ## Context
 

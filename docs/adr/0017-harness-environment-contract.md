@@ -4,6 +4,10 @@
 - Date: 2026-12-19
 - Amended: 2026-12-19 (ADR-0018, Accepted, answers the same-container model proxy blocker in
   item 5)
+- Amended: 2026-12-20 (ADR-0021, Accepted: opencode gets model settings with an OpenAI-compatible
+  provider)
+- Amended: 2026-12-23 (ADR-0037, Accepted: the launch directory and write denials of agent steps;
+  the engine may create protected `.git` paths in a repo)
 
 ## Context
 

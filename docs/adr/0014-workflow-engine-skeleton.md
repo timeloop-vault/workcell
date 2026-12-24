@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-19
+- Amended: 2026-12-21 (ADR-0027, Accepted: `if`, `switch`, `set` and forward `then` run; the run
+  walk replaces the planned step list)
 
 ## Context
 

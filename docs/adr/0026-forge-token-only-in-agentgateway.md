@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-21
+- Amended: 2026-12-23 (ADR-0037, Accepted: the git listener binds to loopback; one route set, with
+  receive-pack optional)
 
 ## Context
 
