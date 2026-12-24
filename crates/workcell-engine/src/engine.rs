@@ -1,13 +1,11 @@
 //! The engine: runs a workflow to an outcome and records it in the event log. See
 //! docs/adr/0007-own-minimal-workflow-engine.md.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 use workcell_workflow::path::{
@@ -20,6 +18,8 @@ use crate::acp::session::provision_workspace;
 use crate::command::{CommandRequest, CommandRunner, is_reserved_env_name};
 use crate::config::SandboxConfig;
 use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
+pub use crate::events::SkipReason;
+use crate::events::{CatchAction, CaughtFailure, RunState, fold};
 use crate::executor::{
     EmitFuture, EventSink, StepError, StepErrorKind, StepEvents, StepEventsError, StepExecutor,
     StepRequest,
@@ -514,33 +514,6 @@ struct Failure {
     path: String,
     kind: StepErrorKind,
     message: String,
-}
-
-/// A failure a `try` caught, as `error_caught` records it.
-#[derive(Clone)]
-pub(crate) struct CaughtFailure {
-    /// What the `try` did: run the body again, or run `catch.do`.
-    pub(crate) action: CatchAction,
-    /// The `$error` object.
-    pub(crate) error: Value,
-    /// The path of the `try` that caught it.
-    pub(crate) try_path: String,
-}
-
-/// What a `try` did with a caught failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CatchAction {
-    Retry,
-    Catch,
-}
-
-impl CatchAction {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Retry => "retry",
-            Self::Catch => "catch",
-        }
-    }
 }
 
 /// A `for` loop between its passes. The walk keeps it on the frame of the running pass; when the
@@ -2046,268 +2019,9 @@ fn step_event(run_id: &str, path: &str, attempt: u32, kind: EventKind, payload: 
     }
 }
 
-/// What is derived from a run's events. The engine resumes from it and the status view reports it.
-#[derive(Default)]
-pub(crate) struct RunState {
-    /// The stored workflow and input, once `run_started` is logged.
-    pub(crate) started: Option<(Value, Value)>,
-    /// The recorded output when the last run-level event is `run_completed`.
-    pub(crate) finished: Option<Value>,
-    /// Output of each completed step, by step path.
-    pub(crate) completed: BTreeMap<String, Value>,
-    /// Why each skipped step was passed over, by step path.
-    pub(crate) skipped: BTreeMap<String, SkipReason>,
-    /// Number of `step_started` events per step path.
-    pub(crate) attempts: BTreeMap<String, u32>,
-    /// The failures a `try` caught, by the path of the failed step. A rerun raises them again
-    /// instead of running the step.
-    pub(crate) caught: BTreeMap<String, CaughtFailure>,
-    /// The workflow name stored in `run_started`, when there is one.
-    pub(crate) workflow_name: Option<String>,
-    /// When `run_started` was logged.
-    pub(crate) started_at: Option<String>,
-    /// When the last run-level event was logged, if it is `run_completed` or `run_failed`.
-    pub(crate) ended_at: Option<String>,
-    /// The step path (if any) and message of the last run-level event when it is `run_failed`.
-    /// A later `step_started` (a re-run) clears it.
-    pub(crate) failure: Option<(Option<String>, String)>,
-    /// Every step seen, in order of first appearance.
-    pub(crate) steps: Vec<StepTrace>,
-}
-
-/// What the events say about one step.
-pub(crate) struct StepTrace {
-    pub(crate) path: String,
-    /// State after the latest step event.
-    pub(crate) phase: StepOutcome,
-    pub(crate) attempts: u32,
-    /// The message of the latest `step_failed`, kept while the step is failed.
-    pub(crate) error: Option<String>,
-    /// Why the step was passed over, while the step is skipped.
-    pub(crate) skip_reason: Option<SkipReason>,
-}
-
-/// The latest step event for a step.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StepOutcome {
-    Started,
-    Completed,
-    Failed,
-    Skipped,
-}
-
-/// Why a step was passed over without running. Stored as `snake_case` text in the `reason` field
-/// of `step_skipped`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SkipReason {
-    /// The task's `if` condition was false.
-    Condition,
-    /// A `then` jump went past the step.
-    Jumped,
-    /// A `then: exit` left the task list.
-    Exited,
-    /// A `then: end` ended the workflow.
-    Ended,
-}
-
-impl SkipReason {
-    /// The text stored in the `reason` payload field.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Condition => "condition",
-            Self::Jumped => "jumped",
-            Self::Exited => "exited",
-            Self::Ended => "ended",
-        }
-    }
-
-    /// Parse the stored text.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        Some(match text {
-            "condition" => Self::Condition,
-            "jumped" => Self::Jumped,
-            "exited" => Self::Exited,
-            "ended" => Self::Ended,
-            _ => return None,
-        })
-    }
-}
-
-fn message_of(event: &Event) -> String {
-    event
-        .payload
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
-fn field(event: &Event, name: &'static str) -> Result<Value, EngineError> {
-    event
-        .payload
-        .get(name)
-        .cloned()
-        .ok_or(EngineError::CorruptLog {
-            seq: event.seq,
-            kind: event.kind,
-            field: name,
-        })
-}
-
-/// The `reason` of a `step_skipped` event; a missing or unknown one is a corrupt log.
-fn skip_reason_of(event: &Event) -> Result<SkipReason, EngineError> {
-    field(event, "reason")?
-        .as_str()
-        .and_then(SkipReason::parse)
-        .ok_or(EngineError::CorruptLog {
-            seq: event.seq,
-            kind: event.kind,
-            field: "reason",
-        })
-}
-
-/// The failed step path and the record of an `error_caught` event.
-fn caught_failure(event: &Event) -> Result<(String, CaughtFailure), EngineError> {
-    let corrupt = |field| EngineError::CorruptLog {
-        seq: event.seq,
-        kind: event.kind,
-        field,
-    };
-    let failed = field(event, "step_path")?
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| corrupt("step_path"))?;
-    let action = match field(event, "action")?.as_str() {
-        Some("retry") => CatchAction::Retry,
-        Some("catch") => CatchAction::Catch,
-        _ => return Err(corrupt("action")),
-    };
-    let error = field(event, "error")?;
-    let try_path = event
-        .step_path
-        .clone()
-        .ok_or_else(|| corrupt("step_path"))?;
-    Ok((
-        failed,
-        CaughtFailure {
-            action,
-            error,
-            try_path,
-        },
-    ))
-}
-
-pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
-    let mut state = RunState::default();
-    for event in events {
-        match event.kind {
-            EventKind::RunStarted => {
-                let workflow = field(event, "workflow")?;
-                state.workflow_name = workflow
-                    .pointer("/document/name")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                state.started = Some((workflow, field(event, "input")?));
-                state.started_at = Some(event.at.clone());
-                state.finished = None;
-                state.failure = None;
-                state.ended_at = None;
-            }
-            EventKind::RunCompleted => {
-                state.finished = Some(field(event, "output")?);
-                state.failure = None;
-                state.ended_at = Some(event.at.clone());
-            }
-            EventKind::RunFailed => {
-                state.finished = None;
-                let step_path = event
-                    .payload
-                    .get("step_path")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                state.failure = Some((step_path, message_of(event)));
-                state.ended_at = Some(event.at.clone());
-            }
-            EventKind::StepStarted
-            | EventKind::StepCompleted
-            | EventKind::StepFailed
-            | EventKind::StepSkipped => {
-                // The log refuses step events without a path, so a missing one means a foreign
-                // writer; treat it as corrupt rather than guess.
-                let path = event.step_path.clone().ok_or(EngineError::CorruptLog {
-                    seq: event.seq,
-                    kind: event.kind,
-                    field: "step_path",
-                })?;
-                let index = if let Some(index) = state.steps.iter().position(|s| s.path == path) {
-                    index
-                } else {
-                    state.steps.push(StepTrace {
-                        path: path.clone(),
-                        phase: StepOutcome::Started,
-                        attempts: 0,
-                        error: None,
-                        skip_reason: None,
-                    });
-                    state.steps.len() - 1
-                };
-                let trace = &mut state.steps[index];
-                match event.kind {
-                    EventKind::StepStarted => {
-                        trace.phase = StepOutcome::Started;
-                        trace.attempts += 1;
-                        trace.error = None;
-                        trace.skip_reason = None;
-                        // A re-run after a failure has begun.
-                        state.failure = None;
-                        state.ended_at = None;
-                        *state.attempts.entry(path).or_insert(0) += 1;
-                    }
-                    EventKind::StepCompleted => {
-                        trace.phase = StepOutcome::Completed;
-                        trace.error = None;
-                        trace.skip_reason = None;
-                        state.completed.insert(path, field(event, "output")?);
-                    }
-                    EventKind::StepSkipped => {
-                        let reason = skip_reason_of(event)?;
-                        trace.phase = StepOutcome::Skipped;
-                        trace.error = None;
-                        trace.skip_reason = Some(reason);
-                        state.skipped.insert(path, reason);
-                        // A skip is progress, like a start: a re-run has moved on.
-                        state.failure = None;
-                        state.ended_at = None;
-                    }
-                    _ => {
-                        trace.phase = StepOutcome::Failed;
-                        trace.error = Some(message_of(event));
-                        trace.skip_reason = None;
-                    }
-                }
-            }
-            EventKind::ErrorCaught => {
-                // Keyed on the `try` path, which has no step of its own, so it adds no step.
-                let (failed, caught) = caught_failure(event)?;
-                state.caught.insert(failed, caught);
-            }
-            // ACP activity is audit data; it does not change run or step state.
-            EventKind::SessionStarted
-            | EventKind::PromptSent
-            | EventKind::PermissionDecided
-            | EventKind::ToolCallUnasked
-            | EventKind::TurnEnded => {}
-        }
-    }
-    Ok(state)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Mutex;
 
     use super::*;
@@ -2367,23 +2081,6 @@ mod tests {
 
     fn two_steps() -> Workflow {
         parse_workflow(&format!("{HEAD}{}{}", agent("one"), agent("two"))).unwrap()
-    }
-
-    fn logged(seq: u64, path: Option<&str>, kind: EventKind, payload: Value) -> Event {
-        Event {
-            seq,
-            run_id: "r".to_owned(),
-            step_path: path.map(str::to_owned),
-            attempt: path.map(|_| 0),
-            kind,
-            payload,
-            at: format!("t{seq}"),
-        }
-    }
-
-    fn run_started(seq: u64) -> Event {
-        let payload = json!({ "workflow": { "document": { "name": "n" } }, "input": {} });
-        logged(seq, None, EventKind::RunStarted, payload)
     }
 
     #[test]
@@ -2733,87 +2430,6 @@ mod tests {
         assert_eq!(after[before.len()].kind, EventKind::RunFailed);
         assert!(fake.calls.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn fold_records_a_skipped_step_without_an_attempt() {
-        let events = [
-            run_started(1),
-            logged(
-                2,
-                Some("/do/0/a"),
-                EventKind::StepSkipped,
-                json!({"reason": "jumped"}),
-            ),
-        ];
-        let state = fold(&events).unwrap();
-        assert_eq!(state.steps.len(), 1);
-        let trace = &state.steps[0];
-        assert!(trace.phase == StepOutcome::Skipped);
-        assert_eq!(trace.attempts, 0);
-        assert_eq!(trace.skip_reason, Some(SkipReason::Jumped));
-        assert_eq!(trace.error, None);
-        assert_eq!(state.skipped["/do/0/a"], SkipReason::Jumped);
-        assert!(state.attempts.is_empty());
-        assert!(state.completed.is_empty());
-    }
-
-    #[test]
-    fn fold_rejects_a_missing_or_unknown_skip_reason() {
-        for payload in [json!({}), json!({"reason": "bored"}), json!({"reason": 3})] {
-            let events = [
-                run_started(1),
-                logged(2, Some("/do/0/a"), EventKind::StepSkipped, payload),
-            ];
-            assert!(matches!(
-                fold(&events),
-                Err(EngineError::CorruptLog {
-                    seq: 2,
-                    kind: EventKind::StepSkipped,
-                    field: "reason"
-                })
-            ));
-        }
-    }
-
-    #[test]
-    fn fold_finishes_a_run_with_a_skipped_step() {
-        let events = [
-            run_started(1),
-            logged(
-                2,
-                Some("/do/0/a"),
-                EventKind::StepSkipped,
-                json!({"reason": "condition"}),
-            ),
-            logged(3, None, EventKind::RunCompleted, json!({"output": "done"})),
-        ];
-        let state = fold(&events).unwrap();
-        assert_eq!(state.finished, Some(json!("done")));
-        assert_eq!(state.ended_at.as_deref(), Some("t3"));
-        assert!(state.failure.is_none());
-    }
-
-    #[test]
-    fn fold_treats_a_skip_after_a_failure_as_progress() {
-        let events = [
-            run_started(1),
-            logged(
-                2,
-                None,
-                EventKind::RunFailed,
-                json!({"message": "x", "step_path": "/do/0/a"}),
-            ),
-            logged(
-                3,
-                Some("/do/1/b"),
-                EventKind::StepSkipped,
-                json!({"reason": "condition"}),
-            ),
-        ];
-        let state = fold(&events).unwrap();
-        assert!(state.failure.is_none());
-        assert!(state.ended_at.is_none());
     }
 
     fn kinds(log: &EventLog) -> Vec<EventKind> {

@@ -4,8 +4,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::engine::{EngineError, RunState, SkipReason, StepOutcome, fold};
+use crate::engine::EngineError;
 use crate::event_log::Event;
+use crate::events::{RunState, SkipReason, StepOutcome, fold};
 
 /// Where a run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

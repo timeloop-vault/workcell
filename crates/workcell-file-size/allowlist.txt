@@ -4,7 +4,7 @@
 # Never raise a count or add an entry.
 1746 crates/workcell-config/src/gateway.rs
 2677 crates/workcell-engine/src/acp/session.rs
-3246 crates/workcell-engine/src/engine.rs
+2862 crates/workcell-engine/src/engine.rs
 1210 crates/workcell-engine/src/git_guard/tests.rs
 1440 crates/workcell-engine/tests/acp.rs
 1161 crates/workcell-engine/tests/command.rs

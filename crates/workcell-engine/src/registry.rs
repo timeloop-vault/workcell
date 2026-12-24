@@ -8,8 +8,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::engine::{Engine, EngineError, fold};
+use crate::engine::{Engine, EngineError};
 use crate::event_log::{EventKind, EventLog, EventLogError, NewEvent};
+use crate::events::fold;
 use crate::model::Workflow;
 use crate::status::{RunPhase, RunStatus};
 

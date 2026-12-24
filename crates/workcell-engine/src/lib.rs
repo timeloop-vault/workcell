@@ -14,6 +14,7 @@ pub mod command;
 pub mod config;
 pub mod engine;
 pub mod event_log;
+mod events;
 pub mod executor;
 pub mod git_guard;
 pub mod policy;
