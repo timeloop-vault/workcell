@@ -1,7 +1,8 @@
 # Roadmap
 
 The order of work, not a schedule. There are no dates. Decisions live in [`adr/`](adr/README.md);
-the design is in [`architecture.md`](architecture.md).
+the design is in [`architecture.md`](architecture.md). The code base review of 2026-12-23, with
+findings and a suggested order of work, is in [`codebase-review.md`](codebase-review.md).
 
 ## Done
 
