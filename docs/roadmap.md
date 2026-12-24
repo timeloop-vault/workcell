@@ -40,8 +40,8 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
   is in the [live-e2e README](../scripts/live-e2e/README.md).
 - Per-step sandbox profiles, the forge git route and the `.git` protection of agent steps (parts of
   N5 and N10; [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted).
-  Shown live in container mode only, on 2026-12-23, with live checks 9 and 10. The pod run is under
-  N5 in "Next".
+  Shown live with live checks 9 and 10, in container mode on 2026-12-23 and in pod mode on
+  2026-12-24. The proofs without a permanent check that a pod still needs are under N5 in "Next".
 - Visual editor, stages 0 to 2: the `workcell-workflow` crate
   ([ADR-0030](adr/0030-workcell-workflow-crate.md), Accepted), source positions and text edits
   ([ADR-0036](adr/0036-workflow-positions-and-text-edits.md), Accepted), and a GPUI canvas
@@ -122,8 +122,8 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
   k3s, and the control host of check 8 is configurable. The weak spots listed for the old checks
   are closed. [CHECKS.md](../scripts/live-e2e/CHECKS.md) maps every old assertion and lists where
   the port is looser. Covered by unit tests. The ported checks and drivers are proven live in
-  container mode with Claude Code (2026-12-23). No version of these drivers has run on k3s (see
-  "Next"). The weak spots that remain are in the
+  container mode with Claude Code (2026-12-23) and in pod mode on k3s with Claude Code and with
+  opencode (2026-12-24, no fixes needed). The weak spots that remain are in the
   [live-e2e README](../scripts/live-e2e/README.md).
 
 ## Now
@@ -167,8 +167,13 @@ are the main properties that it alone proves:
 - `.git` protection: under real srt, normal git works and the attacks on protected paths are
   refused (check 10 C to F). The attacks run in a probe, not inside an agent step.
 
-The last recorded runs of the current checks were on 2026-12-23, in container mode with Claude
-Code:
+The last live run was on 2026-12-24, in pod mode on k3s, on commit `1ca2f74`
+([result](../scripts/live-e2e/README.md#result-of-the-rust-checks-in-pod-mode-on-2026-12-24)):
+
+- Claude mode: checks 1 to 4 and 6 to 10 passed. Check 5 runs in opencode mode only.
+- Opencode mode: checks 1 to 10 passed.
+
+The last recorded runs in container mode were on 2026-12-23, with Claude Code:
 
 - Checks 1, 2, 3, 4, 6, 7 and 8 passed in the README's
   [final run](../scripts/live-e2e/README.md#the-final-run) of a full cycle.
@@ -177,10 +182,6 @@ Code:
   [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md).
 - Neither record names the commit that was run: it is not recorded. The ADR-0037 results were
   first written down in commit `1341b20`, which is not a statement of what code was run.
-- The current drivers and the Rust checks have never run in pod mode, so check 5 (opencode mode
-  only) has not run with them. Pod mode, with check 5, last passed on 2026-12-23 with the
-  [earlier scripts](../scripts/live-e2e/README.md#on-the-rebased-tree); that commit is not recorded
-  either. See the pod run in [Next](#next).
 
 Rule: the next live run records its commit here.
 
@@ -196,19 +197,14 @@ Rule: the next live run records its commit here.
   - Check what the model listener forwards for paths that are not model API paths, and whether the
     credential is attached (seen during a live measurement on 2026-12-23, not caused by the change
     of [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md)).
-- On a Linux Docker host with k3s: run the live checks in pod mode with the current shell drivers,
-  before the port below and with small fixes only, in claude mode and in opencode mode, with
-  check 5 (opencode mode) and check 8. Until then the proof that no check got weaker is open in pod
-  mode, and no version of these drivers has run on k3s. Record the results in the
-  [live-e2e README](../scripts/live-e2e/README.md). After the port, run pod mode and container mode
-  again.
 - Port the logic of the live bed's drivers (`lib.sh`, `run.sh`, `container.sh`) to a Rust
   host program: ownership checks before a delete, the completed-`up` marker, the shared AppArmor
   profile, recovery of an interrupted import. It is shell today, against the shell rule of
   [AGENTS.md](../AGENTS.md). The shell then only builds the image, copies the program out and
-  starts it. The stub tests in `scripts/live-e2e/test-drivers.sh` become unit tests. Also: `purge`
-  leaves a copy of the AppArmor profile text in `/run/workcell-e2e/apparmor/<name>/profile` until
-  the next reboot, and does not print that.
+  starts it. The pod run of 2026-12-24 is the known-good behaviour to match. After the port, run
+  pod mode and container mode again. The stub tests in `scripts/live-e2e/test-drivers.sh` become
+  unit tests. Also: `purge` leaves a copy of the AppArmor profile text in
+  `/run/workcell-e2e/apparmor/<name>/profile` until the next reboot, and does not print that.
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - REST authentication follow-ups
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher
@@ -246,8 +242,6 @@ Rule: the next live run records its commit here.
   - Measure the remaining `options in` mount rules of the profile for the same over-match that the
     bind rules had. First the three propagation rules without `fstype` (onto `/` and `/oldroot/`),
     which may allow new mounts; tighten them if so. Then the rules with an `fstype`.
-  - Run check 8 in pod mode with bubblewrap 0.12.0. Where `example.com` does not answer, set
-    `WORKCELL_E2E_CONTROL_URL`.
 - Open items from the engine slices:
   - Cancel API and `session/cancel`
     ([ADR-0014](adr/0014-workflow-engine-skeleton.md),
@@ -321,25 +315,14 @@ Rule: the next live run records its commit here.
     subset. Until the `Waiting` state and the approval API exist, a loop that hits its cap fails the
     run. Then it becomes a pause for a human.
   - **Forge routes and per-step network profiles, what is left** (N5). The three profiles and the
-    git route are built and shown live in container mode only
+    git route are built and shown live in container mode and in pod mode
     ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). Open:
-    - first, on a Linux Docker host with k3s: run the sandbox profile and `.git` protection checks
-      in pod mode. Repeat these proofs in a pod:
-      - clone and push through the git route;
-      - the route's limits;
-      - the per-profile refusals, with their controls;
-      - no listener reachable from outside the pod;
-      - no secret in logs or session files;
-      - the guard through `setpriv` with the pod's uids;
-      - the attacks and the later git run;
-      - hard link, symbolic link, planted submodule marker, glob character, dot component;
+    - proofs that the pod run of 2026-12-24 did not repeat, because no permanent check makes them:
+      - no listener reachable from outside the pod (check 9 reads the listen addresses only);
+      - no secret in logs or in every session file (check 2 searches what a step can read);
       - a repository created during a step;
-      - behaviour after a kill.
-
-      A pod adds: `hostAliases` for `git-route.workcell.internal`; the AppArmor and seccomp
-      profiles of [ADR-0012](adr/0012-sandbox-runtime-in-the-pod.md) and
-      [ADR-0035](adr/0035-bubblewrap-0-12-sandbox-boundary-and-version-policy.md) with the start
-      directory layout; a volume-mounted workspace with a `lost+found` directory;
+      - behaviour after a kill (check 7 stops `serve` in order, it does not kill it);
+      - a volume-mounted workspace with a `lost+found` directory;
     - the API route, with the HTTP step (N2);
     - the residual risks that ADR-0037 accepts (see its "Consequences");
     - a live check that an agent step with a planted link fails before the sandbox starts (today
@@ -355,8 +338,9 @@ Rule: the next live run records its commit here.
   - **One run per cell** (N9). Decide whether the engine enforces it, and what a cell does at the
     end of its life.
   - **Git hardening, what is left** (N10). The engine creates the workspace, and agent steps cannot
-    write the protected `.git` paths (ADR-0037, container mode only). Open: the pod run (see N5),
-    and the residual risks that ADR-0037 accepts (command steps have no `.git` rule).
+    write the protected `.git` paths (ADR-0037, shown live in container mode and in pod mode).
+    Open: the proofs left for a pod (see N5), and the residual risks that ADR-0037 accepts
+    (command steps have no `.git` rule).
   - **Durable waits** (N11). A `wait` or a `Waiting` run must survive a restart of `serve`. Open.
     Until then, a `wait` and a retry delay start again in full after a restart, unless the next
     attempt already has events ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).

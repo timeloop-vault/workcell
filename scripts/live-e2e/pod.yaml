@@ -1,6 +1,3 @@
-# The git route and forge entries of hostAliases, and the Secret's key `forge-basic`, have not been
-# run in a pod.
-#
 # Live end-to-end pod: the strict ADR-0012 settings, plus a read-only stage directory, the model
 # token Secret and writable scratch volumes. The Secret `wce2e-model-token` (keys `token` and
 # `forge-basic`) is created by run.sh; this file carries no value. run.sh writes its own image

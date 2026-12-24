@@ -805,6 +805,13 @@ restoring. The tables above are from throwaway scripts on an earlier build.
 Nothing above was run in a pod. The pod run is on the [roadmap](../roadmap.md), with the list of
 proofs to repeat.
 
+Note, 2026-12-24: the permanent checks have since run in pod mode on k3s, in claude mode and in
+opencode mode, on commit `1ca2f74`. Checks 9 and 10 and the new rows of checks 2 and 3 passed in
+both. The [live-e2e README](../../scripts/live-e2e/README.md) has the result. The throwaway scripts
+behind the tables above were not repeated in a pod. So the cases that no permanent check covers
+(see the next section) are still shown in container mode only or not at all, and no break test was
+made in a pod.
+
 ## Live checks this change needs
 
 Check 9 (the route and the command step profiles), check 10 (`.git` in agent steps) and the extra
@@ -813,6 +820,8 @@ rows of checks 2 and 3 in `scripts/live-e2e` implement these;
 on 2026-12-23 and passed, not yet in pod mode. The list is what they must show. Each check runs in
 container mode and in pod mode, and each
 must fail when the protection it checks is removed.
+
+Note, 2026-12-24: they have since passed in pod mode too (see the note under "Not tested: pod mode").
 
 These have no row of their own, or only in part: the refusal from outside the container (check 9
 reads the listen addresses), a symbolic link at `.git` or a dangling one at another deny path than

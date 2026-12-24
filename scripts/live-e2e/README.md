@@ -12,8 +12,8 @@ and does the whole path work with a real upstream. It is a test bed, not a produ
 
 The bed also runs a throwaway git forge and configures a git route to it (see "The git forge").
 Check 9 judges the route, check 3 has rows for it, and check 10 judges the `.git` protection. **The
-permanent checks, the forge and the route as the bed sets them up ran in container mode on
-2026-12-23 and passed. Pod mode has not been run.**
+permanent checks, the forge and the route as the bed sets them up passed in container mode on
+2026-12-23 and in pod mode, claude and opencode, on 2026-12-24.**
 
 The judging is in Rust, in `crates/workcell-live-checks`. The shell drivers judge no check result.
 They build the image, start and remove the unit, and pipe secrets to the program. They also hold
@@ -25,13 +25,14 @@ Rust host program next (see the [roadmap](../../docs/roadmap.md)). Until then
 
 [CHECKS.md](CHECKS.md) maps every assertion of the earlier shell and JavaScript checks to its
 place in the Rust port, and lists where the port is looser. The dated result sections at the end
-of this file were made with the earlier scripts, except the last one, which is the Rust port.
+of this file were made with the earlier scripts, except the last two, which are the Rust port.
 
-**What is proven live for the Rust port: container mode with Claude Code.** The ported checks and
-drivers ran there. They have not run in pod mode, neither in claude mode nor in opencode mode. The
-proof that no check got weaker is still open there. That includes check 5 (opencode mode only) and
-the pod pass of check 8. No version of these drivers has run on k3s. See
-[the result of 2026-12-23](#result-of-the-rust-checks-in-container-mode-on-2026-12-23).
+**What is proven live for the Rust port: container mode with Claude Code, and pod mode on k3s with
+Claude Code and with opencode.** The ported checks and drivers ran there and every check that
+applies passed. The deliberate breaks, which show that a check can fail, were made in container
+mode only. See
+[the result of 2026-12-23](#result-of-the-rust-checks-in-container-mode-on-2026-12-23) and
+[the result of 2026-12-24](#result-of-the-rust-checks-in-pod-mode-on-2026-12-24).
 
 The bed has two modes. They share the image, the config, the workflows and the program.
 
@@ -335,8 +336,7 @@ Container mode: `up` streams the file into a copy under `secret/` in the work di
 1001 can read it. `down` removes the copy, and so does a failed `up`.
 
 The same directory holds `forge-basic`, the fake credential of the git forge, with the same owner
-and mode. In pod mode it is a second key of the same Secret. The pod changes for the git forge
-(`hostAliases`, the second key) have not been run.
+and mode. In pod mode it is a second key of the same Secret.
 
 With no token file, `up` uses the fake value `workcell-placeholder-not-a-secret` and records the
 token state `placeholder` (a real token: `real`). Checks 1 and 4 then report NOT RUN in claude
@@ -605,8 +605,8 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
    - I: 3,000,000 bytes of output succeed, cut to the tail.
 9. The forge git route and the command step profiles
    ([ADR-0037](../../docs/adr/0037-per-step-sandbox-profiles-and-git-protection.md)). The `c9-*`
-   workflows hold command steps only. Ran in container mode on 2026-12-23 and passed; not in pod
-   mode.
+   workflows hold command steps only. Passed in container mode on 2026-12-23 and in pod mode on
+   2026-12-24.
    - A: the model listener (4000) and the git route (4101) listen on 127.0.0.1 only.
    - B: a `forge-git` step clones `acme/allowed` through the route, and the forge saw the injected
      credential on every request.
@@ -625,8 +625,8 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 
 10. `.git` protection in agent steps
    ([ADR-0037](../../docs/adr/0037-per-step-sandbox-profiles-and-git-protection.md), D4). It
-   makes its own repositories in the workspace and removes them. Ran in container mode on
-   2026-12-23 and passed; not in pod mode.
+   makes its own repositories in the workspace and removes them. Passed in container mode on
+   2026-12-23 and in pod mode on 2026-12-24.
    - A: the git guard, started as the engine starts it, denies `config`, `hooks`, `commondir` and
      `config.worktree` and creates the missing ones as uid 1000.
    - B: a real agent step in that repository gets exactly that list in its srt settings. NOT RUN
@@ -655,10 +655,9 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 
 ## Limits
 
-- The Rust checks and drivers are proven live in container mode with Claude Code only. They have
-  not run in pod mode (claude or opencode), so check 5 and the pod pass of check 8 are open. Checks
-  9 and 10 ran in container mode on 2026-12-23 and passed, and have not run in pod mode. No
-  version of these drivers has run on k3s.
+- The Rust checks and drivers are proven live in container mode with Claude Code, and in pod mode
+  with Claude Code and opencode (one run each, 2026-12-24). No deliberate break was made in pod
+  mode.
 - A killed or cut-off `docker exec` client does not end the run inside the unit. The driver does
   not report a pass, but the processes go on until they end or are ended by hand.
 - One machine. arm64 and SELinux hosts were not tried.
@@ -1548,8 +1547,8 @@ After the killed client, the run went on inside the container and was ended by h
 
 ### Not verified
 
-- Pod mode, in claude mode and in opencode mode. So check 5 and check 8 in pod mode are open, and
-  no version of these drivers has run on k3s.
+- Pod mode, in claude mode and in opencode mode. (Run since, see
+  [the result of 2026-12-24](#result-of-the-rust-checks-in-pod-mode-on-2026-12-24).)
 - The deliberate breaks on the final code.
 - The failure paths of the changes listed under "The final run", live.
 - arm64, SELinux, another host.
@@ -1559,3 +1558,51 @@ check` stops with an error (no pod, a pod that is not the bed's, or no stage dir
 placeholder token, checks 1 and 4 are NOT RUN, checks 2 and 3 cannot pass without check 4's
 captured settings, and the run does not exit 0. `check` refuses a `WORKCELL_E2E_MODE` other than
 the one of the completed `up`.
+
+## Result of the Rust checks in pod mode on 2026-12-24
+
+The first runs of the current drivers and the Rust checks on k3s, and the first time the pod
+settings for the git forge ran (`hostAliases` for the route and the forge, the Secret's second
+key). Both modes ran on commit `1ca2f74`, one cycle each. No fix was needed.
+
+Test bed: a Debian 13 VM, kernel 6.12, k3s v1.35.0+k3s1 (one node, containerd 2.1.5-k3s1), Docker
+29.10.2 for the image build. Claude mode used a real subscription token. Opencode mode used a real
+OpenAI-compatible model server and its real API key. The control host of check 8 was the default.
+
+| Step | claude mode | opencode mode |
+| --- | --- | --- |
+| `up` | exit 0 | exit 0 |
+| Check 1 | PASS | PASS |
+| Check 2 | PASS | PASS |
+| Check 3 | PASS | PASS |
+| Check 4 | PASS | PASS |
+| Check 5 | NOT RUN (opencode mode only) | PASS |
+| Check 6 | PASS | PASS |
+| Check 7, items A to H | PASS | PASS |
+| Check 8, items A to I | PASS | PASS |
+| Check 9, items A to I | PASS | PASS |
+| Check 10, items A to H | PASS | PASS |
+| `check` | exit 0 | exit 0 |
+| `down` | exit 0 | exit 0 |
+
+One `purge` after both modes exited 0.
+
+Versions: bubblewrap 0.12.0 (printed by the run), Claude Code 2.1.353, claude-agent-acp 0.118.1,
+srt 0.0.83 and agentgateway 1.8.1 (read in the claude mode pod), opencode v2.6.6 (printed by check
+4 in opencode mode).
+
+In check 7 item G, 10 processes in the sandbox were frozen in claude mode and 8 in opencode mode.
+All 15 and 13 watched processes were gone after the stop. `serve` started again, and the resumed
+run completed.
+
+After `down` and `purge`, the pod, the Secret, the image in k3s and in Docker, the builder, the
+AppArmor profile, the seccomp file, the stage dir and the work dir were gone. What stayed is what
+"What `purge` leaves" lists, and the empty directory `/var/lib/kubelet/seccomp/profiles`, which
+`up` had made and `purge` does not remove.
+
+### Not verified in pod mode
+
+- Deliberate breaks. That a check can fail was shown in container mode only.
+- The failure paths of the drivers: an interrupted import, a foreign pod or Secret, a failing
+  `down`.
+- A second run in either mode, more than one node, arm64.

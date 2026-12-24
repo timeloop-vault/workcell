@@ -190,7 +190,7 @@ directories inside the session directory
 three profiles. The step kind decides. The one choice in a workflow is
 `metadata: { profile: forge-git }` on a `run` step. It is built and covered by tests. It was shown
 live in container mode on 2026-12-23, and the permanent live checks passed there on the final code
-(ADR-0037, "Live results"). Pod mode is not tested with this change.
+(ADR-0037, "Live results"). The permanent checks passed in pod mode on 2026-12-24.
 
 | Profile | Step | Network (srt `allowedDomains`) |
 |---|---|---|
@@ -1331,7 +1331,7 @@ Target, partly built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Accept
 covered by tests: the command step, the workspace (Figure 14), the three sandbox profiles, the git
 route and the `.git` protection against agent steps
 ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). Clone and push
-ran live through the built parts in container mode, not in pod mode. Not built: the API route and
+ran live through the built parts in container mode and in pod mode. Not built: the API route and
 the HTTP step.
 
 ```mermaid
@@ -1425,7 +1425,7 @@ the confused deputy for sandboxed steps only. Two residual risks remain.
   outside srt can reach them. The design relies on every agent step and every command step running
   under srt. That other loopback ports are refused was measured with throwaway setups (ADR-0018;
   ADR-0037, M2), and with the engine and the generated files together in container mode (ADR-0037,
-  "Live results"). Pod mode is not tested.
+  "Live results") and in pod mode (live checks 3 and 9, 2026-12-24).
 
 **Lifecycle.** The launcher starts the container with the cell's config and secret references. It
 starts the run. The run works through its steps and may pause as `Waiting` (the engine's planned
@@ -1621,7 +1621,7 @@ authoritative.
   paths or hosts, to protect secrets, or to limit what an allowed shell command does.
 - [ADR-0024](adr/0024-a-workcell-runs-one-task.md) (Accepted; Figure 11) and
   [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md) (Accepted). Built and
-  covered by tests, shown live in container mode and not in pod mode: the three sandbox profiles,
+  covered by tests, shown live in container mode and in pod mode: the three sandbox profiles,
   the git route with the forge credential in agentgateway only, and the `.git` deny list for agent
   steps. No sandbox profile
   lists a forge API route, which is not built. That closes the confused deputy for sandboxed steps
@@ -1796,7 +1796,7 @@ An agent step is kept from writing `.git/config`, `.git/hooks` and the other pro
 set `user.name` in the config, so it needs `GIT_AUTHOR_*` and `GIT_COMMITTER_*` in its environment
 ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), D5). The generator writes
 them from `agents.<name>.git_identity`. The HTTP step (N2) is not built. Clone and
-push through the git route were shown live in container mode, not in pod mode (N5).
+push through the git route were shown live in container mode and in pod mode (N5).
 
 Renders: `crates/workcell-engine/src/command.rs`, `profile.rs`, `engine.rs` and `config.rs`, and
 the "Workflow engine" and "Sandbox profiles" parts above
@@ -1944,8 +1944,8 @@ policy (ADR-0013).
   was measured against a plain git server
   ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), M2). The generated files
   ran under srt in container mode on 2026-12-23 (ADR-0037, "Live results"). The live bed's checks 9
-  (git route) and 10 (`.git` protection) are permanent and passed there. Still open: pod mode,
-  which is not tested with this change, a real forge, and the API route with the HTTP step.
+  (git route) and 10 (`.git` protection) are permanent and passed there, and in pod mode on
+  2026-12-24. Still open: a real forge, and the API route with the HTTP step.
 - **Forge route exposure.** The forge routes are unauthenticated loopback listeners, so any
   process in the container outside srt can use them
   ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).

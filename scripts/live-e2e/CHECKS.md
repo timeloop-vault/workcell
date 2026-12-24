@@ -5,9 +5,9 @@ shell drivers that judge no check result, but hold host-side safety logic until 
 next). The tables say, for every assertion of the old scripts, where it is now and
 whether it got weaker. How the bed works is in [README.md](README.md).
 
-The ported checks and drivers are proven live in container mode with Claude Code. The map is open
-for pod mode, claude and opencode, and no version of these drivers has run on k3s. The deliberate
-breaks made live are in the [break table](README.md#deliberate-breaks) of the README. They were
+The ported checks and drivers are proven live in container mode with Claude Code, and in pod mode on
+k3s with Claude Code and with opencode (2026-12-24, no deliberate breaks). The deliberate
+breaks made live, in container mode, are in the [break table](README.md#deliberate-breaks) of the README. They were
 made on an older state than the final code of this change.
 
 - Row ids come from an inventory of the old scripts. Old file names and line references belong to
@@ -352,9 +352,9 @@ scripts.
 | C3-26 | proxy env printed with credential hidden | info | `hide_proxy`, `hide_userinfo`, `scrub`, `Http::scrubbed` (every reply, blocked ones too); `the_proxy_credential_is_in_the_config_only_and_hidden_elsewhere` | stricter |
 | C3-new-1 | settings and where srt starts | setup | `same_bytes`, `SandboxRun::command` | changed: as C2-61 and C2-new-1. Not weaker: the captured file is compared with the exact function the executor uses, the start directory is the engine's, and the targets and judgements are as before |
 | new | control exit code ignored | new or output | item "control ran": exit 0 and one report, else NOT RUN | stricter |
-| new | the git route (4101), by `git-route.workcell.internal` and by 127.0.0.1: refused directly and blocked by srt's proxy inside the agent sandbox | assert | `TARGETS`, `judge_sandbox`, `judge_proxied`; the loops over `TARGETS` in `c3/tests.rs` | new. Passed in container mode on 2026-12-23; pod mode not run |
-| new | the forge's ports 8443 and 8442 on 127.0.0.1: the same | assert | same | new. Passed in container mode on 2026-12-23; pod mode not run |
-| new | those four are open outside the sandbox | control | `judge_control` | new. Passed in container mode on 2026-12-23; pod mode not run |
+| new | the git route (4101), by `git-route.workcell.internal` and by 127.0.0.1: refused directly and blocked by srt's proxy inside the agent sandbox | assert | `TARGETS`, `judge_sandbox`, `judge_proxied`; the loops over `TARGETS` in `c3/tests.rs` | new. Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24 |
+| new | the forge's ports 8443 and 8442 on 127.0.0.1: the same | assert | same | new. Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24 |
+| new | those four are open outside the sandbox | control | `judge_control` | new. Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24 |
 
 ## Check 4: real harness step
 
@@ -620,9 +620,8 @@ not `up` again, which stages the files again and overwrites the edit. The first 
 2026-12-23: check 9 failed (B: `transport 'http' not allowed`; H's control failed) and passed again
 after restoring.
 
-**Ran in container mode on 2026-12-23 and passed. Pod mode not run.** Nothing here is specific to a
-pod, but it has never run in one. The verdict logic is in pure functions, with unit tests in
-`checks/c9/tests.rs`.
+**Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24.** The verdict logic is
+in pure functions, with unit tests in `checks/c9/tests.rs`.
 
 Code: `checks/c9.rs`, workflows `c9-*.yaml`. The check runs as root; the event log's API token and
 the step's settings are read as uid 1002, the forge's log and repository as uid 1003, the secret
@@ -689,9 +688,9 @@ restoring. Removing
 the guard call needs a rebuilt `workcell` and is not one of them. Sandbox kind `none` is no break
 test: the check then cannot build its sandbox at all.
 
-**Ran in container mode on 2026-12-23 and passed. Pod mode not run.** The attack, work, later-run
-probes and the guard's
-refusals were tried once on Linux without srt and without the bed. The verdict logic is in pure
+**Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24.** The attack, work,
+later-run probes and the guard's refusals were tried once on Linux without srt and without the bed.
+The verdict logic is in pure
 functions, with unit tests in `checks/c10/tests.rs`.
 
 Covered in part only:
@@ -878,7 +877,7 @@ process that is uid 1000 already, as only that uid can enter a probe session's s
 ### The git forge and the git route
 
 New rows: the old scripts had no forge. These are setup of the bed; check 9 and new rows of check 3
-judge the route. **Ran in container mode on 2026-12-23 and passed. Pod mode not run.** Unit tests
+judge the route. **Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24.** Unit tests
 are in `forge/tests.rs` and the test module of `setup/forge.rs`.
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
