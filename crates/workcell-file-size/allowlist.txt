@@ -5,7 +5,6 @@
 1746 crates/workcell-config/src/gateway.rs
 1405 crates/workcell-config/src/generate.rs
 1066 crates/workcell-config/src/validate.rs
-1168 crates/workcell-engine/src/acp/executor.rs
 1214 crates/workcell-engine/src/acp/process.rs
 2677 crates/workcell-engine/src/acp/session.rs
 1011 crates/workcell-engine/src/command.rs
