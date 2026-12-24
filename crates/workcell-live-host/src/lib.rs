@@ -5,7 +5,11 @@
 #![cfg(unix)]
 
 pub mod paths;
+pub mod runner;
 pub mod settings;
+pub mod signal;
+pub mod system;
+pub mod teardown;
 pub mod work;
 
 /// A claim on a thing on the host has four answers. Only `Ours` allows deleting, replacing or

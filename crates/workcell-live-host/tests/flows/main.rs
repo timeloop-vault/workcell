@@ -2,3 +2,6 @@
 #![cfg(unix)]
 
 mod cli;
+mod fake;
+mod signals;
+mod teardown;

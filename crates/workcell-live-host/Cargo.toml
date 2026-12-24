@@ -12,6 +12,13 @@ workspace = true
 # The typed errors of the library; already a workspace dependency.
 thiserror.workspace = true
 
+# Unix only, as the library is.
+[target.'cfg(unix)'.dependencies]
+# Ends a child's process group and waits for it without reaping, without `unsafe`.
+rustix.workspace = true
+# Handles SIGHUP, SIGINT and SIGTERM without `unsafe` (ADR-0039 point 7).
+tokio = { workspace = true, features = ["rt", "signal", "macros"] }
+
 [dev-dependencies]
 # Temporary directories for the tests.
 workcell-testkit.workspace = true

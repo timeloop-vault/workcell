@@ -43,7 +43,8 @@ crates/workcell-file-size/ bin: the file size check and its allowlist; behind `j
 crates/workcell-live-checks/ lib+bin: the live end-to-end checks, and the bed's start, stop,
                           egress wait, config rendering and isolation probe
 crates/workcell-live-host/ bin+lib: the live bed's host side (ADR-0039); so far settings, path
-                          guards and the work dir; nothing calls it yet
+                          guards, the work dir, the command runner, stop signals and the
+                          teardown steps; nothing calls it yet
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
 crates/workcell-testkit/  lib: temporary directories, port claims and the spawn lock for tests;
                           only ever a dev-dependency, depends on no workspace crate
