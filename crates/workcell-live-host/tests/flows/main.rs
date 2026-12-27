@@ -7,6 +7,7 @@ mod check_run;
 mod cli;
 mod container;
 mod container_bed;
+mod container_rest;
 mod docker;
 mod fake;
 mod image_run;

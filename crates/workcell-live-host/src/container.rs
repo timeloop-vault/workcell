@@ -1,4 +1,4 @@
-//! Container mode's unit: the one container of the bed (O5, R10), and the steps that the
+//! Container mode's unit: the one container of the bed (O5, R10, E6), and the steps that the
 //! unit's program takes in it (S3).
 
 use std::ffi::OsString;
@@ -17,6 +17,9 @@ pub const NAME: &str = "wce2e-container";
 
 /// The unit's program, as the stage dir holds it.
 const PROGRAM: &str = "/stage/bin/workcell-live-checks";
+
+/// The program as the image holds it, for the probe.
+const IMAGE_PROGRAM: &str = "/opt/workcell/bin/workcell-live-checks";
 
 /// The writable directories of the container. Their roots belong to root: the unit's `start` opens
 /// and tightens them. `exec`, as the binaries are copied into the state dir.
@@ -93,7 +96,7 @@ pub fn claim(runner: &mut dyn Runner) -> Claim<Container> {
 ///
 /// Recorded, accepted risk of this mode: there is no user namespace, so uid 0 with `SETUID` and
 /// `SETGID` is real host root until the unit's program drops to its uids (ADR-0022).
-fn strict(settings: &Settings, seccomp: &Path) -> Vec<OsString> {
+fn strict(settings: &Settings, variant: SystemPaths, seccomp: &Path) -> Vec<OsString> {
     let mut seccomp_opt = OsString::from("seccomp=");
     seccomp_opt.push(seccomp);
     let mut flags: Vec<OsString> = ["--user", "0:0", "--cap-drop", "ALL"]
@@ -110,7 +113,7 @@ fn strict(settings: &Settings, seccomp: &Path) -> Vec<OsString> {
     }
     flags.push("--label".into());
     flags.push(format!("{LABEL_KEY}={}", label_value(settings.bed)).into());
-    if settings.systempaths == SystemPaths::Unconfined {
+    if variant == SystemPaths::Unconfined {
         flags.extend(["--security-opt", "systempaths=unconfined"].map(OsString::from));
     }
     flags
@@ -159,7 +162,7 @@ pub fn run(
     // docker's own, as the logs are read below.
     let mut cmd = Cmd::new("docker")
         .args(["run", "-d", "--name", NAME, "--init"])
-        .args(strict(settings, seccomp))
+        .args(strict(settings, settings.systempaths, seccomp))
         .args(mount(&settings.stage, "/stage"))
         .args(mount(token, "/run/secrets/wce2e"));
     for dir in TMPFS {
@@ -226,5 +229,32 @@ pub fn wait_egress(
         .args(["egress", "--mode", settings.mode.as_str()])
         .args(["--limit".to_owned(), seconds.to_string()]);
     runner.check(&cmd.stdin(stdin))?;
+    Ok(())
+}
+
+/// Runs the isolation probe in a container of its own, under the strict flags with `variant`.
+///
+/// # Errors
+///
+/// The probe cannot be run or fails.
+pub fn probe(
+    settings: &Settings,
+    image: &Image,
+    variant: SystemPaths,
+    seccomp: &Path,
+    runner: &mut dyn Runner,
+) -> Result<(), RunError> {
+    let word = match variant {
+        SystemPaths::Unconfined => "unconfined",
+        SystemPaths::Masked => "masked",
+    };
+    // The probe asks what the harness uid can do, so the later `--user` wins.
+    let cmd = Cmd::new("docker")
+        .args(["run", "--rm", "--init", "--log-driver", "none"])
+        .args(strict(settings, variant, seccomp))
+        .args(["--user", "1000:1000", "--entrypoint", IMAGE_PROGRAM])
+        .args([&image.id])
+        .args(["isolation-probe", "--systempaths", word]);
+    runner.check(&cmd)?;
     Ok(())
 }

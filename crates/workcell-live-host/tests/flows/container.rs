@@ -10,8 +10,8 @@ use workcell_live_host::commands::{check, down, up};
 use workcell_live_host::signal::Stop::{Hangup, Interrupt, Terminate};
 
 use crate::container_bed::{
-    EGRESS, INFO, KEY, PS, RM, START, STOP, Unit, absent, image, our_image, ours, preflight, says,
-    there,
+    EGRESS, INFO, KEY, Line, PS, RM, START, STOP, Unit, absent, image, our_image, ours, preflight,
+    says, there,
 };
 use crate::fake::{Answer, FAIL, OK};
 
@@ -139,6 +139,49 @@ fn up_refuses_what_is_not_its_own_before_it_changes_it() {
     assert_eq!(ran.code, 1);
     assert!(ran.out.contains("set WORKCELL_E2E_IMAGE"), "{}", ran.out);
     assert_eq!(u.left(), [""; 0]);
+}
+
+#[test]
+fn up_refuses_a_host_or_repo_that_lacks_what_it_needs() {
+    // The file of the repo that is missing, or none for the profiles list of the kernel.
+    for missing in [
+        None,
+        Some("spikes/sandbox-in-pod/apparmor/workcell-srt"),
+        Some("spikes/sandbox-in-pod/seccomp/spike-bwrap.json"),
+        Some("scripts/live-e2e/Dockerfile"),
+        Some("scripts/live-e2e/measured-versions"),
+    ] {
+        let mut u = Unit::new();
+        u.up();
+        let (file, said) = match missing {
+            None => (
+                u.world.host.aa_profiles.clone(),
+                "AppArmor is not enabled on this host".to_owned(),
+            ),
+            Some(name) => {
+                let file = u.repo.join(name);
+                let said = format!("missing {}", file.display());
+                (file, said)
+            }
+        };
+        fs::remove_file(file).unwrap();
+        refused_in_preflight(&mut u, &preflight(vec![]), &said);
+    }
+    let mut u = Unit::new();
+    u.up();
+    let script = [(INFO, OK), ("docker buildx version", FAIL)];
+    refused_in_preflight(&mut u, &script, "docker buildx version");
+}
+
+/// `up` after a completed one fails with `said`. No command follows the script, no token copy is
+/// made and the record of the earlier `up` is gone.
+#[track_caller]
+fn refused_in_preflight(u: &mut Unit, script: &[Line], said: &str) {
+    fs::remove_dir_all(u.work.join("secret")).unwrap();
+    let ran = u.run(up, script);
+    assert_eq!(ran.code, 1, "{said}: {}", ran.out);
+    assert!(ran.out.contains(said), "{said}: {}", ran.out);
+    assert_eq!(u.left(), ["token-state", "stage"], "{said}");
 }
 
 #[test]

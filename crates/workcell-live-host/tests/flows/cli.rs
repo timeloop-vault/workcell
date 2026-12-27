@@ -59,7 +59,7 @@ fn a_refused_setting_exits_1() {
         ("container", &[("WORKCELL_E2E_IMAGE", "a b")], "image name"),
         ("container", &[("WORKCELL_E2E_AA_NAME", "other")], "AA_NAME"),
         (
-            "container",
+            "pod",
             &[("WORKCELL_E2E_EGRESS_WAIT", "x")],
             "number of seconds",
         ),
@@ -83,11 +83,10 @@ fn a_refused_setting_exits_1() {
 fn accepted_settings_reach_the_not_yet_message() {
     // The old stage names are plain names now (R6). `down` needs no opencode setting and no wait,
     // and `check` needs no wait.
-    let cases: [(&str, &str, Env); 4] = [
+    let cases: [(&str, &str, Env); 3] = [
         ("pod", "up", &[("WORKCELL_E2E_STAGE", "/var/tmp/wclive1")]),
         ("pod", "down", &[("WORKCELL_E2E_MODE", "opencode")]),
         ("pod", "check", &[("WORKCELL_E2E_EGRESS_WAIT", "x")]),
-        ("container", "probe", &[]),
     ];
     for (bed, command, env) in cases {
         let (code, err) = host(&[bed, command], env);

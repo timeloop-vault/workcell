@@ -1,12 +1,12 @@
-//! Container mode's `up`, `check` and `down`, each a [`Part`](crate::teardown::Part) over
-//! [`Ctx`]. All that is external goes through the [`Runner`].
+//! The commands of container mode, each a [`Part`](crate::teardown::Part) over [`Ctx`]. All that
+//! is external goes through the [`Runner`].
 
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustix::process::geteuid;
 
@@ -17,11 +17,11 @@ use crate::container::{self, Container, NAME};
 use crate::docker::{self, Image, claim_image};
 use crate::image_run::{bwrap_gate, generate};
 use crate::paths::Host;
-use crate::runner::{Cmd, Runner};
+use crate::runner::{Cmd, RunError, Runner};
 use crate::secrets::{Owners, Token, TokenState};
-use crate::settings::{Bed, Settings};
+use crate::settings::{Bed, Settings, SystemPaths};
 use crate::stage::{self, Chown, Stage};
-use crate::teardown::{Outcome, Step, or_clean_up, run_part, say, tear_down};
+use crate::teardown::{All, Outcome, Step, or_clean_up, run_part, say, tear_down};
 use crate::token_copy;
 use crate::work::{WorkDir, WorkError};
 
@@ -50,6 +50,8 @@ pub struct Ctx {
     built: Option<Image>,
     /// What the running `down` found, once.
     container: Claim<Container>,
+    /// The last `down` could not tell whether the container is there, so `purge` stops (D4).
+    unsure: bool,
 }
 
 impl Ctx {
@@ -66,6 +68,7 @@ impl Ctx {
             nonce: docker::nonce,
             built: None,
             container: Claim::Absent,
+            unsure: false,
         }
     }
 
@@ -307,6 +310,90 @@ fn try_check(ctx: &Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> Result<
     Ok(check_run(inputs, (ctx.now)(), runner, out))
 }
 
+/// `probe`: needs a completed `up` and makes nothing (E6). A probe that fails is only reported.
+pub fn probe(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 {
+    let result = try_probe(ctx, runner, out);
+    ended(result, out)
+}
+
+fn try_probe(ctx: &Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> Result<(), String> {
+    require_root(ctx)?;
+    let (_, image) = completed(ctx, runner)?;
+    let settings = &ctx.settings;
+    // A load that the bed does not own will do: `AA_REPLACE` loads without owning.
+    match ctx.apparmor().claim() {
+        Claim::Ours(_) | Claim::Foreign(_) => {}
+        Claim::Absent => return Err(format!("{} is not loaded; run up", settings.aa_name)),
+        Claim::Unknown(why) => return Err(why),
+    }
+    let seccomp = ctx.repo.join(SECCOMP_FILE);
+    for (variant, word) in [
+        (SystemPaths::Masked, "masked"),
+        (SystemPaths::Unconfined, "unconfined"),
+    ] {
+        heading(out, &format!("probe: strict flags, systempaths {word}"));
+        let since = (ctx.now)()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        match container::probe(settings, &image, variant, &seccomp, runner) {
+            Ok(()) => {}
+            Err(e @ RunError::Interrupted(_)) => return Err(text(e)),
+            Err(e) => say(
+                out,
+                format_args!("the probe of the {word} variant failed: {e}"),
+            ),
+        }
+        audit_since(since, runner, out).map_err(text)?;
+    }
+    Ok(())
+}
+
+/// Prints the last kernel audit lines since `since`. Only an interrupt is an error.
+fn audit_since(since: u64, runner: &mut dyn Runner, out: &mut dyn Write) -> Result<(), RunError> {
+    say(out, "kernel audit lines since that run (read-only):");
+    let journal = Cmd::new("journalctl")
+        .args(["-k", "--no-pager", "--since"])
+        .args([format!("@{since}")])
+        .capture();
+    let mut log = runner.check(&journal);
+    if !matches!(log, Ok(_) | Err(RunError::Interrupted(_))) {
+        say(
+            out,
+            "journalctl failed: the dmesg lines are from the whole boot, not only since that run",
+        );
+        log = runner.check(&Cmd::new("dmesg").capture());
+    }
+    let log = match log {
+        Ok(log) => log,
+        Err(e @ RunError::Interrupted(_)) => return Err(e),
+        Err(e) => {
+            say(out, format_args!("    cannot read them: {e}"));
+            return Ok(());
+        }
+    };
+    let log = String::from_utf8_lossy(&log);
+    let wanted: Vec<_> = log.lines().filter(|line| is_audit_line(line)).collect();
+    for line in &wanted[wanted.len().saturating_sub(4)..] {
+        let shown: String = line
+            .chars()
+            .take(400)
+            .map(|c| if c.is_control() { '?' } else { c })
+            .collect();
+        say(out, format_args!("    {shown}"));
+    }
+    Ok(())
+}
+
+/// An `AppArmor` denial or a seccomp event.
+fn is_audit_line(line: &str) -> bool {
+    line.contains("apparmor=\"DENIED\"")
+        || line.contains("type=1326")
+        || line
+            .split_once("audit")
+            .is_some_and(|(_, rest)| rest.contains("seccomp"))
+}
+
 const RECORD: &str = "completed record";
 const CONTAINER: &str = "container";
 
@@ -326,7 +413,8 @@ pub fn down(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 {
     heading(out, "down");
     // A teardown of its own, so that a stop signal cannot cut the lookup short.
     tear_down(&[step("container lookup", look_up)], ctx, runner, out);
-    if matches!(ctx.container, Claim::Unknown(_)) {
+    ctx.unsure = matches!(ctx.container, Claim::Unknown(_));
+    if ctx.unsure {
         say(
             out,
             format_args!("WARNING: cannot tell whether container {NAME} is there"),
@@ -408,4 +496,79 @@ fn remove_token(ctx: &mut Ctx, _: &mut dyn Runner) -> Outcome {
 
 fn remove_stage(ctx: &mut Ctx, _: &mut dyn Runner) -> Outcome {
     stage::remove(&ctx.host, &ctx.settings, &ctx.work())
+}
+
+/// `purge` (D6-D9): `down`, then what the bed made to last.
+pub fn purge(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 {
+    if let Err(why) = require_root(ctx) {
+        return ended(Err(why), out);
+    }
+    let down_code = down(ctx, runner, out);
+    if ctx.unsure {
+        say(out, "WARNING: purge stops here; nothing more was removed");
+        return 1;
+    }
+    if down_code != 0 {
+        say(
+            out,
+            "WARNING: down failed; purge goes on and exits non-zero",
+        );
+    }
+    heading(out, "purge");
+    let steps = [
+        step("image", |ctx, runner| {
+            docker::remove_image(Bed::Container, &ctx.settings.image, runner)
+        }),
+        step("builder", |ctx, runner| {
+            docker::remove_builder(Bed::Container, &ctx.work(), runner)
+        }),
+        step("other AppArmor names", |ctx, _| {
+            ctx.apparmor().other_names()
+        }),
+        step("AppArmor records", |ctx, _| ctx.apparmor().remove_records()),
+        Step {
+            name: "work dir",
+            needs: &["image", "builder", "other AppArmor names"],
+            act: |ctx: &mut Ctx, _| remove_work(ctx.work()),
+        },
+    ];
+    let report = tear_down(&steps, ctx, runner, out);
+    if matches!(report.outcomes.last(), Some((_, Outcome::Skipped(_)))) {
+        let work = ctx.settings.work.display();
+        say(
+            out,
+            format_args!("work dir {work} kept: it holds the records, so purge can be run again"),
+        );
+    }
+    say(
+        out,
+        "May remain in Docker: the BuildKit image the builder ran from (moby/buildkit), which \
+         others may use. No base image of the host was removed and no machine-wide prune was run.",
+    );
+    u8::from(down_code != 0 || report.code() != 0)
+}
+
+fn remove_work(work: Claim<WorkDir>) -> Outcome {
+    let work = match work {
+        Claim::Ours(work) => work,
+        Claim::Absent => return Outcome::Nothing("no work dir".to_owned()),
+        Claim::Foreign(why) => return Outcome::LeftAlone(why),
+        Claim::Unknown(why) => return Outcome::Failed(why),
+    };
+    let shown = work.path().display().to_string();
+    match work.remove() {
+        Ok(()) => Outcome::Done(format!("removed {shown}")),
+        Err(e) => Outcome::Failed(e.to_string()),
+    }
+}
+
+/// `all`: `up`, the probe, `check`, and `down` in any case (E3).
+pub fn all(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 {
+    let parts = All {
+        up,
+        probe: Some(probe),
+        check,
+        down,
+    };
+    parts.run(ctx, runner, out)
 }
