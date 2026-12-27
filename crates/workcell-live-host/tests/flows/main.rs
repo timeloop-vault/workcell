@@ -7,6 +7,8 @@ mod cli;
 mod docker;
 mod fake;
 mod image_run;
+mod kube;
+mod manifest;
 mod secrets;
 mod signals;
 mod stage;

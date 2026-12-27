@@ -45,8 +45,9 @@ crates/workcell-live-checks/ lib+bin: the live end-to-end checks, and the bed's 
 crates/workcell-live-host/ bin+lib: the live bed's host side (ADR-0039); so far settings, path
                           guards, the work dir, the command runner, stop signals, the
                           teardown steps, the secret checks, the AppArmor profile, the builder
-                          and image, the throwaway containers with their archive reader, and
-                          the stage dir; nothing calls it yet
+                          and image, the throwaway containers with their archive reader,
+                          the stage dir, cluster access and the pod manifest; nothing calls it
+                          yet
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
 crates/workcell-testkit/  lib: temporary directories, port claims and the spawn lock for tests;
                           only ever a dev-dependency, depends on no workspace crate

@@ -9,6 +9,8 @@ pub mod archive;
 pub mod docker;
 mod files;
 pub mod image_run;
+pub mod kube;
+pub mod manifest;
 pub mod paths;
 pub mod runner;
 pub mod secrets;

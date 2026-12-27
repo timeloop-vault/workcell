@@ -14,6 +14,8 @@ thiserror.workspace = true
 
 # Unix only, as the library is.
 [target.'cfg(unix)'.dependencies]
+# Encodes the values of the Kubernetes Secret, which need not be UTF-8; already in the lock file.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # Ends a child's process group and waits for it without reaping, opens the secret file without
 # following a link, and reads the process's uid, all without `unsafe`.
 rustix.workspace = true
@@ -21,5 +23,7 @@ rustix.workspace = true
 tokio = { workspace = true, features = ["rt", "signal", "macros"] }
 
 [dev-dependencies]
+# Parses the Secret manifest that the tests read off stdin.
+serde_json.workspace = true
 # Temporary directories for the tests.
 workcell-testkit.workspace = true
