@@ -48,8 +48,8 @@ crates/workcell-live-host/ bin+lib: the live bed's host side (ADR-0039); so far 
                           and image, the throwaway containers with their archive reader, the
                           stage dir, the check run, the token copy, cluster access, the pod
                           manifest, the node's seccomp file, the image import into k3s,
-                          container mode's commands, which `scripts/live-e2e/container.sh` runs,
-                          and pod mode's commands, which nothing calls yet
+                          and the commands of container mode and pod mode, which
+                          `scripts/live-e2e/container.sh` and `run.sh` run
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
 crates/workcell-testkit/  lib: temporary directories, port claims and the spawn lock for tests;
                           only ever a dev-dependency, depends on no workspace crate
@@ -61,10 +61,9 @@ docs/adr/README.md        index + how to add an ADR
 docs/adr/template.md
 docs/adr/NNNN-title.md
 spikes/<name>/            throwaway; each ends with a proposed ADR (eight done, see Spikes)
-scripts/live-e2e/         live end-to-end bed: a shell driver for a k3s pod (run.sh), a wrapper
-                          for a plain Docker container (container.sh), stub tests, one image,
-                          README, CHECKS.md. The drivers judge no check result; run.sh holds
-                          host-side safety logic (moves to Rust next)
+scripts/live-e2e/         live end-to-end bed: two thin wrappers, for a k3s pod (run.sh) and a
+                          plain Docker container (container.sh), one image, README, CHECKS.md.
+                          The wrappers judge no check result
 ```
 
 ## Build, test, lint
@@ -105,10 +104,6 @@ scripts in `scripts/` and `.githooks/`. Spikes are left out. It is not part of `
 shellcheck must be installed separately. Run it when you change one of those scripts. A
 `# shellcheck disable=` needs its reason on the same line.
 
-`just driver-test` runs the stub tests of the live bed's pod mode shell driver. It needs Linux,
-but no root, docker or k3s. It is not part of `just check`. Run it when you change `run.sh` or
-`lib.sh`.
-
 `just leaks` runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git history. It is
 not part of `just check`, and gitleaks must be installed separately. Run `just leaks` before you
 land on `main` or push anything. Run `just hooks` once per clone to enable the git hooks.
@@ -132,8 +127,6 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 - Rust for everything: the product, tests, tools, stub and fake servers, and spike code.
 - Shell only as thin glue that calls CLIs (such as kubectl, docker or git), with no logic of its
   own. `justfile` recipes count as glue.
-- Temporary exception: `run.sh`, `lib.sh` and their stub tests in `scripts/live-e2e/` hold
-  host-side safety logic in shell until pod mode moves to the Rust host program.
 - Any other language only when a library the work needs exists only in that language. State the
   reason in the README or the commit message.
 - Existing code in other languages in completed spikes stays as history. The rule applies to new
@@ -257,9 +250,9 @@ with the tag in a comment. A separate job, `editor`, builds, tests, format-check
 such flag. It opens no window. The `check` job also installs a pinned, checksum-verified
 agentgateway and runs the tests of `just outside-tests`, requiring each one by name to pass. The job
 `shellcheck` runs the command of `just shellcheck` with the shellcheck that comes with the
-`ubuntu-latest` runner image, prints its version and fails if it is missing. The same job then runs
-the command of `just driver-test`. The `check`, `editor` and `shellcheck` jobs have a 60 minute job
-timeout. It is the only thing that stops a hung test, since tests carry no time limits.
+`ubuntu-latest` runner image, prints its version and fails if it is missing. The `check`, `editor`
+and `shellcheck` jobs have a 60 minute job timeout. It is the only thing that stops a hung test,
+since tests carry no time limits.
 
 ## Decisions and ADRs
 

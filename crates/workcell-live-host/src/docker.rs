@@ -32,7 +32,7 @@ const CONTEXT: [&str; 6] = [
     "crates",
 ];
 
-/// The value of [`LABEL_KEY`], one per mode: the name of the shell driver.
+/// The value of [`LABEL_KEY`], one per mode: the name of its script in `scripts/live-e2e/`.
 #[must_use]
 pub fn label_value(bed: Bed) -> &'static str {
     match bed {

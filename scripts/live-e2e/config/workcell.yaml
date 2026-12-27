@@ -23,7 +23,7 @@ workspace: /work/command
 secrets:
   wce2e-model-token:
     file: /run/secrets/wce2e/token
-  # The git route's credential (ADR-0026): the fake value the drivers write, not a secret.
+  # The git route's credential (ADR-0026): the fake value the host program writes, not a secret.
   forge-basic:
     file: /run/secrets/wce2e/forge-basic
 # The bed's own throwaway forge. `workcell-live-checks start` runs it in the unit.

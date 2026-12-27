@@ -1,5 +1,5 @@
 //! The builder and image module: the claims, the build and the removals. The builder and image
-//! scenarios of `test-drivers.sh` are among them.
+//! scenarios of the shell driver's former stub tests are among them.
 
 use std::ffi::OsString;
 use std::fs::{self, Permissions};

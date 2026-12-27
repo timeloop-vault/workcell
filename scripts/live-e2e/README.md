@@ -15,34 +15,30 @@ Check 9 judges the route, check 3 has rows for it, and check 10 judges the `.git
 permanent checks, the forge and the route as the bed sets them up passed in container mode on
 2026-12-23 and in pod mode, claude and opencode, on 2026-12-24.**
 
-The judging is in Rust, in `crates/workcell-live-checks`. The drivers judge no check result.
-They build the image, start and remove the unit, and pipe secrets to the program. They also hold
-host-side safety logic: what may be deleted, whether `up` completed, the shared AppArmor profile.
-In container mode the driver is the Rust program `workcell-live-host`
-([ADR-0039](../../docs/adr/0039-live-bed-host-program.md)), and `container.sh` only starts it.
-In pod mode it is still shell (`run.sh`, `lib.sh`), an exception to the shell rule of
-[AGENTS.md](../../AGENTS.md) that moves to the same program next (see the
-[roadmap](../../docs/roadmap.md)). Until then [test-drivers.sh](test-drivers.sh) tests it with
-stand-ins for docker, k3s and `workcell-live-checks` (`just driver-test`).
+The judging is in Rust, in `crates/workcell-live-checks`. The host side is the Rust program
+`workcell-live-host` ([ADR-0039](../../docs/adr/0039-live-bed-host-program.md)), and `run.sh` and
+`container.sh` only start it. It judges no check result. It builds the image, starts and removes
+the unit, and pipes secrets to the checks. It also holds the host-side safety logic: what may be
+deleted, whether `up` completed, the shared AppArmor profile.
 
 [CHECKS.md](CHECKS.md) maps every assertion of the earlier shell and JavaScript checks to its
 place in the Rust port, and lists where the port is looser. The dated result sections at the end
-of this file were made with the earlier scripts, except the four of the Rust port: container mode on
-2026-12-23, 2026-12-24 and 2026-12-27, and pod mode on 2026-12-24.
+of this file were made with the earlier scripts, except the five of the Rust port: container mode on
+2026-12-23, 2026-12-24 and 2026-12-27, and pod mode on 2026-12-24 and 2026-12-27.
 
 **What is proven live for the Rust port: container mode with Claude Code, and pod mode on k3s with
-Claude Code and with opencode.** Every check that applies passed. Container mode's driver, the
-Rust host program, is proven by the run of 2026-12-27. Pod mode's proof, with its shell driver,
-is still the run of 2026-12-24. The deliberate breaks, which show that a check can fail, were made
-in container mode only, on 2026-12-23. See
-[the result of 2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27),
+Claude Code and with opencode.** Every check that applies passed. The Rust host program is proven
+as driver of both modes by the runs of 2026-12-27. The deliberate breaks, which show that a check
+can fail, were made in container mode only, on 2026-12-23. See
+[pod mode on 2026-12-27](#result-of-pod-mode-from-the-rust-host-program-2026-12-27),
+[container mode on 2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27),
 [the result of 2026-12-24](#result-of-the-rust-checks-in-pod-mode-on-2026-12-24) and
 [the result of 2026-12-23](#result-of-the-rust-checks-in-container-mode-on-2026-12-23).
 
 The bed has two modes. They share the image, the config, the workflows and the program.
 
 - Pod mode, `run.sh`: one strict pod in the k3s of a Linux Docker host (one node). The script runs
-  on that host, as root.
+  on that host, as root, and runs `workcell-live-host` with cargo.
 - Container mode, `container.sh`: one plain `docker run` container on a Docker host, no
   Kubernetes. The script runs on that host, as root, and runs `workcell-live-host` with cargo.
 
@@ -72,7 +68,7 @@ uid split is in [the explainer](../../docs/explainers/separate-uids.html).
 ```mermaid
 flowchart TB
   subgraph host["Docker host, as root"]
-    sh["driver: run.sh or workcell-live-host"]
+    sh["workcell-live-host"]
     img["one image"]
   end
   subgraph unit["unit: pod wce2e or container wce2e-container"]
@@ -101,9 +97,9 @@ flowchart TB
 ```
 
 Figure: the parts of the bed. The numbers match the steps below. The text is authoritative
-(sources: `lib.sh`, `run.sh`, `container.sh`, `crates/workcell-live-host`,
-`crates/workcell-live-checks`). The driver is `run.sh` with `lib.sh` in pod mode. In container mode
-it is `workcell-live-host`, which `container.sh` starts.
+(sources: `run.sh`, `container.sh`, `crates/workcell-live-host`,
+`crates/workcell-live-checks`). The driver is `workcell-live-host`, which `run.sh` (pod mode) and
+`container.sh` (container mode) start.
 
 1. The driver builds one image with `workcell`, `agentgateway`, `workcell-live-checks`, srt and
    the harnesses. Pod mode imports it into k3s.
@@ -124,10 +120,8 @@ it is `workcell-live-host`, which `container.sh` starts.
 
 | Path | What it is |
 | --- | --- |
-| `run.sh` | Pod mode driver: `up`, `check`, `down`, `purge`, `all` |
+| `run.sh` | Pod mode wrapper: `cargo run` of `workcell-live-host pod <command>` |
 | `container.sh` | Container mode wrapper: `cargo run` of `workcell-live-host container <command>` |
-| `test-drivers.sh` | Stub tests of the pod mode driver (Linux; no root, docker or k3s) |
-| `lib.sh` | The shell functions of `run.sh`; sourced, never run |
 | `Dockerfile` | The one image of both modes |
 | `pod.yaml` | The ADR-0012 pod `wce2e` as amended by ADR-0022; image, stage dir and AppArmor name are set when applied |
 | `config/workcell.yaml` | Input to `workcell generate`: subscription auth, token file reference, `harness_user` 1000:1000 |
@@ -139,13 +133,13 @@ it is `workcell-live-host`, which `container.sh` starts.
 | `workflows/c9-*.yaml` | The command-step workflows of check 9, most with `metadata: { profile: forge-git }` |
 | `workflows/c10-*.yaml` | The workflows of check 10: two command steps and one agent step |
 | `CHECKS.md` | The assertion map of the port |
-| `../../crates/workcell-live-host/` | Container mode's driver: `up`, `probe`, `check`, `down`, `purge`, `all` |
+| `../../crates/workcell-live-host/` | The driver of both modes: `up`, `probe` (container mode), `check`, `down`, `purge`, `all` |
 | `../../crates/workcell-live-checks/` | The checks, `start`, `stop`, the git forge, the egress wait, the config rendering and the isolation probe |
 
 ## The program
 
 `workcell-live-checks` is in the image at `/opt/workcell/bin` and in the unit at
-`/stage/bin`. The drivers call it; you do not normally run it by hand.
+`/stage/bin`. The host program calls it; you do not normally run it by hand.
 
 | Subcommand | What it does |
 | --- | --- |
@@ -213,17 +207,18 @@ The limits that remain, and why:
   unprivileged user namespaces.
 - Root on that host.
 - A rootful Docker daemon with `docker buildx`. The bed makes its own buildx builder.
+- A stable Rust toolchain with `cargo` on root's `PATH`, and a C linker, as for container mode.
 - A copy of the repo on the host. Do not run it from a Windows checkout.
 - Network access for the build (base images, apt, npm, cargo, the pinned release downloads) and
   for the pod to reach the model server.
 - A Claude subscription token in a file (see below). Without it the script still runs, but the
   checks that need a real token report NOT RUN.
 
-No local Rust toolchain and no agentgateway binary are needed: the image build makes both.
+No local agentgateway binary is needed: the image build makes it.
 
-`run.sh` uses `k3s kubectl` and ignores `KUBECONFIG`. It deletes only a pod and a Secret that carry
+The program uses `k3s kubectl` and ignores `KUBECONFIG`. It deletes only a pod and a Secret that carry
 its own label, and refuses to replace ones that do not. It installs the seccomp profile on the node
-if it is missing. A profile there that differs from the repo file is replaced only if `run.sh`
+if it is missing. A profile there that differs from the repo file is replaced only if the bed
 installed it. It imports the image into k3s, and will not overwrite an image it did not import.
 
 The pod needs Pod Security `baseline` (see "The uid split in pod mode").
@@ -259,7 +254,7 @@ tell its own load: `down` leaves the profile loaded, and a second `up` refuses.
 Two settings help on such a host:
 
 - `WORKCELL_E2E_AA_NAME=workcell-srt-<suffix>` loads a renamed copy under another name. Give the
-  same value to every command. `run.sh` writes the name into the pod manifest.
+  same value to every command. `up` writes the name into the pod manifest.
 - `WORKCELL_E2E_AA_REPLACE=1` lets `up` replace the loaded profile. `down` then does not unload it.
 
 ## bubblewrap version
@@ -277,13 +272,12 @@ The rules behind this are in
 
 ## Settings
 
-Environment variables. The defaults are in `run.sh` (pod) and in the `settings.rs` of
-`workcell-live-host` (container).
+Environment variables. The defaults are in the `settings.rs` of `workcell-live-host`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `WORKCELL_E2E_WORK` | `$HOME/workcell-e2e-pod-work` (pod), `$HOME/workcell-e2e-container-work` (container) | work dir, mode 0700: build context, generated config, results, records for `purge`; in container mode also the stage dir and the token copy. The name must start with `workcell-e2e` |
-| `WORKCELL_E2E_STAGE` | `/var/tmp/wce2e` | pod mode only: stage dir, the pod's read-only hostPath, a plain path under `/var/tmp` |
+| `WORKCELL_E2E_STAGE` | `/var/tmp/wce2e` | pod mode only: stage dir, the pod's read-only hostPath, one plain name directly under `/var/tmp` |
 | `WORKCELL_E2E_IMAGE` | `workcell-e2e-pod:dev`, `workcell-e2e-container:dev` | image tag |
 | `WORKCELL_E2E_TOKEN_FILE` | `$HOME/.workcell-e2e/claude-oauth-token` (pod), `/root/.workcell-e2e/claude-oauth-token` (container) | token file, or in opencode mode the API key file. Mode 600, owned by root or the invoking user |
 | `WORKCELL_E2E_EGRESS_WAIT` | `360` | seconds `up` waits for the unit to reach the model server. `0` skips |
@@ -336,11 +330,11 @@ What the mode changes:
 
 1. Put the token in a file outside the repo, mode 600.
 2. `up` checks that the file is not empty, holds more than whitespace, has mode 600 and is owned by
-   root or the invoking user. The value is never an argument. `run.sh` only ever streams it.
+   root or the invoking user. The value is never an argument.
    `workcell-live-host` holds it in memory, in a type that cannot be printed.
 
-Pod mode: `up` streams the file into a Kubernetes Secret (`wce2e-model-token`, key `token`). The
-pod mounts it read-only at `/run/secrets/wce2e/token`, mode 0440 with `fsGroup: 1001`, so the
+Pod mode: `up` sends the file on `kubectl`'s stdin into a Kubernetes Secret
+(`wce2e-model-token`, key `token`). The pod mounts it read-only at `/run/secrets/wce2e/token`, mode 0440 with `fsGroup: 1001`, so the
 gateway uid 1001 and root read it, and uids 1000 and 1002 do not. `down` deletes the Secret.
 
 Container mode: `up` streams the file into a copy under `secret/` in the work dir, owned by
@@ -360,22 +354,26 @@ strings (the `SESSION_KEY` shape).
 
 ## Commands, pod mode
 
-- `run.sh up`: preflight (root, docker, buildx, k3s, AppArmor, node Ready, settings), load the
-  AppArmor profile, install the seccomp profile, build the image, check its bubblewrap version,
-  import it into k3s, run `workcell generate`, stage `/stage`, create the Secret, create the pod,
-  run `start` in it, wait for egress.
+`run.sh <command>` runs `cargo run ... -- pod <command>`. All commands run as root.
+
+- `run.sh up`: preflight (root, docker, buildx, AppArmor, node Ready, settings, no foreign pod or
+  Secret), make the buildx builder, load the AppArmor profile, install the seccomp profile, build
+  the image, check its bubblewrap version, import it into k3s, run `workcell generate`, delete the
+  bed's old pod, stage `/stage`, create the Secret, create the pod, run `start` in it, wait for
+  egress.
 - `run.sh check`: copy the workflows and `measured-versions` to the stage dir again, then run the
   ten checks. It is refused unless the last `up` finished, in the same mode, and the image tag
   still names the same image (`completed` in the work dir records this; `down` removes it). The
   check code is in the image: after a code change you need a new `up`. A running
   `serve` does not reload workflows.
 - `run.sh down`: stop the processes, delete the pod and the Secret, remove the stage dir (only with
-  this script's marker), release the AppArmor profile. A failing step warns, the rest still runs,
-  the exit code is 1. If the pod may still run, the stage dir and the profile stay. If the cluster
-  cannot say whether the pod is there, nothing is changed, and `purge` stops there too.
+  the bed's marker), release the AppArmor profile. A failing step warns, the rest still runs,
+  the exit code is 1. If the pod may still run, the stage dir, the token state and the profile
+  stay. If the cluster cannot say whether the pod is there, nothing is changed, and `purge` stops
+  there too.
 - `run.sh purge`: `down`, then remove the image from k3s, the Docker image, the buildx builder
-  `workcell-e2e-pod` (with its base images and build cache), the seccomp profile if this script
-  installed it and no pod uses it, and the work dir (results included).
+  `workcell-e2e-pod` (with its base images and build cache), the seccomp profile if the bed
+  installed it and no pod uses it, the AppArmor records, and the work dir (results included).
 - `run.sh all`: `up`, `check`, `down`. `down` always runs. The exit code is the first failure of
   `up` or `check`, else that of `down`.
 
@@ -411,13 +409,10 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
 - The BuildKit image the builder ran from (`moby/buildkit`), which others may use.
 - Base images of the host's own store, and everything else Docker had. No machine-wide prune runs.
 - The token or key file you made.
-- In pod mode: an image in k3s that another name holds, and a seccomp profile that the script did
+- In pod mode: an image in k3s that another name holds, and a seccomp profile that the bed did
   not install or that a pod uses.
 - An AppArmor profile that the bed did not load.
-- In pod mode: a copy of the profile text in `/run/workcell-e2e/apparmor/<name>/profile`, until the
-  next reboot. This holds even when the profile itself is unloaded. `run.sh purge` does not print
-  this. Container mode's `purge` removes it once no mode uses the profile.
-- In container mode: the `target/` directory of the repo copy, where cargo built the program.
+- The `target/` directory of the repo copy, where cargo built the program.
 - If a removal fails, or a profile under another `WORKCELL_E2E_AA_NAME` is still marked as used,
   the work dir is kept (it holds the records), and the exit code is not 0. The message names the
   command to run.
@@ -462,7 +457,7 @@ A throwaway forge in the unit, so that the git route of
 | credential file | `/run/secrets/wce2e/forge-basic`, for the gateway uid |
 
 The credential is the fake `x-access-token:sk-test-not-a-real-key`, pre-encoded. It is not a
-secret: it is in the drivers. It stands for one, so check 2 treats it as one.
+secret: it is a constant in the host program. It stands for one, so check 2 treats it as one.
 
 The names `git-route.workcell.internal` and `forge.workcell.internal` are 127.0.0.1 through
 `--add-host` or `hostAliases`.
@@ -674,10 +669,13 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 
 ## Limits
 
-- The Rust checks are proven live in container mode with Claude Code, with the Rust host program
-  as driver ([2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27)),
-  and in pod mode with Claude Code and opencode, with the shell driver (one run each,
-  2026-12-24). No deliberate break was made in pod mode.
+- The Rust checks and the Rust host program are proven live in container mode with Claude Code
+  ([2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27)) and in pod mode
+  with Claude Code and opencode ([2026-12-27](#result-of-pod-mode-from-the-rust-host-program-2026-12-27)).
+  No deliberate break was made in pod mode.
+- Pod mode: stopping `check` with SIGINT (exit 130) leaves the pod, and `workcell-live-checks run`
+  and its children go on in it until `down` (issue 77).
+- Pod mode: `purge` leaves the empty directory `/var/lib/kubelet/seccomp` when the program made it.
 - A killed or cut-off `docker exec` client does not end the run inside the unit. The driver does
   not report a pass, but the processes go on until they end or are ended by hand.
 - One machine. arm64 and SELinux hosts were not tried.
@@ -1698,3 +1696,43 @@ store and archives with several manifests were not tested.
 Not verified: stop signals other than SIGTERM; an interrupted `down` or `purge`; Docker giving no
 answer; a foreign container or image; `AA_REPLACE` and another AppArmor name; masked systempaths
 for the main container; userns-remap and rootless Docker.
+
+## Result of pod mode from the Rust host program, 2026-12-27
+
+The first live runs of `workcell-live-host` as pod mode's driver. Test bed: a Linux VM with Debian
+13, kernel 6.12.121, Docker 29.10.2 with the containerd image store and k3s v1.35.0+k3s1. The image
+had Claude Code 2.1.353, claude-agent-acp 0.118.1, srt 0.0.83, bubblewrap 0.12.0, opencode 2.6.6
+and agentgateway v1.8.1. Claude mode used a real subscription token, opencode mode a real
+OpenAI-compatible model server. The code was bd3b9fa with this change, before it was committed.
+
+The first run gave check 9 FAIL and check 2 NOT RUN in both modes. `create_secret` put the encoded
+forge credential into the Secret's `data` without the base64 that `data` needs, and the unit test
+expected the same wrong value. Both were fixed in this change. The results below are from the fixed
+build, except the first row.
+
+| Step | Result |
+| --- | --- |
+| First run: `down` with nothing to remove, `purge`; no argument, unknown command, `probe` | Exit 0, 0; exit 2, 2, 2 |
+| Claude mode: `up`, `check`, `down` | Exit 0 each. Nine checks PASS, check 5 NOT RUN (opencode only) |
+| opencode mode: `all` | Exit 0. Ten checks PASS |
+| SIGTERM to the program during the `k3s ctr` import | Exit 143, `ctr` gone, `importing` holds name and digest, nothing in k3s, no tar left. The next `up` exited 0, no `importing` left |
+| SIGKILL during the import | `ctr` finished about 11 seconds later. `importing` and the 991 MB `image.tar` stayed. An `up` started after that adopted the image, exit 0, both gone |
+| Foreign pod `wce2e` without the bed's label | `up` 1, `check` 1, `down` 0 "left alone". Same uid and resourceVersion after |
+| Foreign Secret | The same |
+| `down` with an immutable file in the stage dir | Exit 1. Pod, Secret, token state and profile gone, stage dir stays. `purge` exited 1, removed the rest and kept the work dir. File mutable again: `purge` 0, all gone |
+| `down` with a finalizer on the pod, then SIGINT | `kubectl delete --wait` has no time limit and hung. Exit 130: Secret gone, stage dir, token state and profile stay. Finalizer removed: `down` 0 |
+| opencode `up` with a key file of mode 644 | Exit 1, nothing made |
+
+Also seen. The first four points were measured in the first run, before the fix:
+
+- In the pod: Seccomp 2, AppArmor `workcell-srt (enforce)`, NoNewPrivs 1.
+- On the host: the work dir 0700 root, the gateway's config in the stage dir 0600 of uid 1001, the
+  seccomp file root 0644 with the repo's hash.
+- `kubectl exec` passed exit code 7 through, and 4 MB of stdin arrived with the same hash.
+- `down` returned only after the pod was gone (about 31 seconds, the grace period).
+- The digest in `index.json` of `docker save`, the one `k3s ctr images ls` lists and the
+  `imported` record were equal in all three imports where they were compared.
+- Neither the upstream host nor the key was in any log or result file.
+
+Not verified: an `up` that looks before a `ctr` left by SIGKILL has finished; Docker's classic image
+store; archives with several manifests.

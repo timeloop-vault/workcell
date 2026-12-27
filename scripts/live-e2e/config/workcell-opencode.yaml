@@ -1,4 +1,4 @@
-# Template for opencode mode (WORKCELL_E2E_MODE=opencode). run.sh renders it into the work dir,
+# Template for opencode mode (WORKCELL_E2E_MODE=opencode). `up` renders it into the work dir,
 # never into the repo: it replaces the two placeholders below with the values of WORKCELL_E2E_UPSTREAM
 # and WORKCELL_E2E_MODEL, which it first checks for odd characters. The API key is not here:
 # `secrets` names it and says which file holds it. The pod manifest mounts a Kubernetes Secret
@@ -32,7 +32,7 @@ workspace: /work/command
 secrets:
   wce2e-model-token:
     file: /run/secrets/wce2e/token
-  # The git route's credential (ADR-0026): the fake value the drivers write, not a secret.
+  # The git route's credential (ADR-0026): the fake value the host program writes, not a secret.
   forge-basic:
     file: /run/secrets/wce2e/forge-basic
 # The bed's own throwaway forge. `workcell-live-checks start` runs it in the unit.

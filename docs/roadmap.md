@@ -116,14 +116,20 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
   2, 3, 4, 6, 7 and 8; pod mode on a local k3s VM passed checks 1, 2, 3, 4, 6 and 7 in claude mode
   and checks 1 to 7 in opencode mode. Check 8 was not run in pod mode: one of its outside controls
   could not reach its host from that network.
+- The live bed's drivers moved to the Rust host program `workcell-live-host`
+  ([ADR-0039](adr/0039-live-bed-host-program.md), issue 34,
+  [live-bed-host-program.md](live-bed-host-program.md)). `run.sh` and `container.sh` only start it
+  with cargo, so the host needs a Rust toolchain. `purge` also removes the copy of the AppArmor
+  profile text once no mode uses the profile, and the kubelet seccomp profiles directory when the
+  program made it and it is empty.
 - The live bed's check logic moved from shell and JavaScript to Rust
-  (`crates/workcell-live-checks`). The scripts judge no check result, but pod mode's still hold
-  host-side safety logic, which breaks the shell rule (see "Next"). Pod mode runs on a Docker host
+  (`crates/workcell-live-checks`). Pod mode runs on a Docker host
   with k3s, and the control host of check 8 is configurable. The weak spots listed for the old
   checks are closed. [CHECKS.md](../scripts/live-e2e/CHECKS.md) maps every old assertion and lists
   where the port is looser. Covered by unit tests. The ported checks and drivers are proven live in
   container mode with Claude Code (2026-12-23) and in pod mode on k3s with Claude Code and with
-  opencode (2026-12-24, no fixes needed). The weak spots that remain are in the [live-e2e
+  opencode (2026-12-24, no fixes needed). The Rust host program is proven live in both modes
+  (2026-12-27). The weak spots that remain are in the [live-e2e
   README](../scripts/live-e2e/README.md).
 
 ## Now
@@ -167,8 +173,9 @@ are the main properties that it alone proves:
 - `.git` protection: under real srt, normal git works and the attacks on protected paths are
   refused (check 10 C to F). The attacks run in a probe, not inside an agent step.
 
-The last live run in pod mode was on 2026-12-24, on k3s, on commit `1ca2f74`
-([result](../scripts/live-e2e/README.md#result-of-the-rust-checks-in-pod-mode-on-2026-12-24)):
+The last live runs in pod mode were on 2026-12-27, on k3s, with the Rust host program
+([result](../scripts/live-e2e/README.md#result-of-pod-mode-from-the-rust-host-program-2026-12-27)).
+They ran on bd3b9fa with the change of slice 6b, before it was committed:
 
 - Claude mode: checks 1 to 4 and 6 to 10 passed. Check 5 runs in opencode mode only.
 - Opencode mode: checks 1 to 10 passed.
@@ -209,17 +216,6 @@ Rule: the next live run records its commit here.
   - Check what the model listener forwards for paths that are not model API paths, and whether the
     credential is attached (seen during a live measurement on 2026-12-23, not caused by the change
     of [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md)).
-- Port the logic of the live bed's drivers (`lib.sh`, `run.sh`, `container.sh`) to a Rust host
-  program, `workcell-live-host` ([ADR-0039](adr/0039-live-bed-host-program.md), issue 34). Pod mode
-  is still shell, against the shell rule of [AGENTS.md](../AGENTS.md). The agreed requirements and
-  the slices are in [live-bed-host-program.md](live-bed-host-program.md). Container mode runs from
-  the program since slice 4c, and `container.sh` is a wrapper that starts it with cargo, so the host
-  needs a Rust toolchain. `run.sh` becomes a wrapper too when pod mode switches in slice 6b. Each
-  switch gets one live run; the pod run of 2026-12-24 is the known-good behaviour to match. The stub
-  tests in `scripts/live-e2e/test-drivers.sh` become unit and scenario tests. `purge` also removes
-  (in pod mode from slice 6b) the copy of the AppArmor profile text under `/run/workcell-e2e` once no
-  mode uses the profile, and the kubelet seccomp profiles directory when the program made it and it
-  is empty.
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - REST authentication follow-ups
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher

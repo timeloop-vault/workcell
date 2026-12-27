@@ -1,8 +1,7 @@
 //! The seccomp file on the node and its directory (O8, O11, D6, D9, E5).
 //!
-//! The record beside the file has the name and format of the shell drivers. A kill between the
-//! rename of the file and that of its record is recovered only by this program: the shell then
-//! takes the file as not its own.
+//! The record beside the file has the name and format that the former shell drivers used, so that
+//! a file they installed is still known as the bed's.
 
 use std::fs::{self, DirBuilder};
 use std::io::{self, Write};

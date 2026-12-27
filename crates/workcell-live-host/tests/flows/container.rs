@@ -1,5 +1,5 @@
-//! Container mode's `up`, `check` and `down`. The container scenarios of `test-drivers.sh` are
-//! among them.
+//! Container mode's `up`, `check` and `down`. The container scenarios of the shell driver's former stub
+//! tests are among them.
 
 use std::fs::{self, Permissions};
 use std::io;

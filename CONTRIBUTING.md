@@ -29,8 +29,6 @@ and rebased on `main`. One logical change per commit.
   [gitleaks](https://github.com/gitleaks/gitleaks#installing). Install gitleaks first.
 - `just shellcheck` checks the shell scripts in `scripts/` and `.githooks/`. Run it when you change
   one. Install [shellcheck](https://github.com/koalaman/shellcheck#installing) first.
-- `just driver-test` runs the stub tests of the live bed's shell drivers. Run it when you change
-  one of them. It needs Linux, but no root, docker or k3s.
 - `just hooks` enables the git hooks. Pre-commit runs a staged gitleaks scan, a fmt check, the file
   size check and clippy. Pre-push runs a full-history gitleaks scan.
 - `just editor-check` builds, tests, format-checks and lints `workcell-editor`. A change to

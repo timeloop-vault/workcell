@@ -1,5 +1,5 @@
 //! The teardown module: `all`, the step list and the cleanup of a failed `up`. The `all` exit
-//! codes of `test-drivers.sh` are among them.
+//! codes of the shell driver's former stub tests are among them.
 
 use std::io::{self, Write};
 

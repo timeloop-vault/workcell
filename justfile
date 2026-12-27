@@ -27,10 +27,6 @@ leaks:
 shellcheck:
     shellcheck -x -P SCRIPTDIR $(git ls-files 'scripts/*.sh' '.githooks')
 
-# Stub tests of the live bed's shell drivers (needs Linux; not part of check).
-driver-test:
-    bash scripts/live-e2e/test-drivers.sh
-
 # Run the ignored tests that need git, setsid and AGENTGATEWAY_BIN (not part of check).
 outside-tests:
     cargo test --workspace --no-fail-fast --test gateway_headers --test command --test command_step --test git_guard -- --ignored

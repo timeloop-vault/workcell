@@ -1,5 +1,5 @@
 //! The image in k3s: the claim, the import, the adoption of an interrupted one and the removal.
-//! The image scenarios of `test-drivers.sh` are among them.
+//! The image scenarios of the shell driver's former stub tests are among them.
 
 use std::fmt::Write as _;
 use std::fs::{self, Permissions};

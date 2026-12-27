@@ -57,7 +57,8 @@ through one command runner.* Renders this document and ADR-0039; the text is aut
 ## Requirements
 
 "Today" points at the shell (`lib` is `scripts/live-e2e/lib.sh`, `run` is `run.sh`, `ctr` is
-`container.sh`, at commit 9f8c5d6). Decision: keep, simplify, drop, fix or new.
+`container.sh`, at commit 9f8c5d6; `lib.sh` is deleted and the wrappers
+hold no logic now). Decision: keep, simplify, drop, fix or new.
 
 ### R. What it refuses
 
@@ -171,9 +172,9 @@ Only a live run proves: the real output and exit codes of docker, buildx, k3s an
 unit. The tests of the real runner prove, with processes of their own, that a signal ends a running
 child and its process group.
 
-Every scenario of `test-drivers.sh` (numbered by its line) moves to a named test. A slice deletes
-a scenario from the shell file only when its Rust test exists. The container scenarios leave the
-shell file in slice 4c, also those whose Rust test came with 4b.
+Every scenario of `test-drivers.sh` (numbered by its line) moved to a named test. A slice deleted
+a scenario from the shell file only when its Rust test existed. The file is deleted; the line
+numbers can be read with `git show 9f8c5d6:scripts/live-e2e/test-drivers.sh`.
 
 | `test-drivers.sh` lines | Scenarios | New tests | Slice |
 |---|---|---|---|
@@ -217,7 +218,7 @@ measured.
 | 5b | Pod parts, not wired: seccomp (O8, O11, and D9's removal of the profiles directory), with the query whether a pod still uses the file in `kube` | `kube`, `seccomp` | 304 / 345 / 9 (measured) | `just check` | no |
 | 5c | Pod parts, not wired: import (O7) and its part of D6 and D7 | `import`, `archive` | 563 / 750 / 9 (measured) | `just check` | no |
 | 6a | Pod mode, not wired: `up`, `check`, `down`, `purge` and `all` with R8, R10, R11, D1-D4, D6, D7, D9, E2-E5 and E7. What both modes do alike moves to `shared` | `pod`, `pod_commands`, `shared`, `commands`, `container`, `kube`, `lib` | 738 / 1220 / 27 (measured, about 210 of the code lines moved within the crate) | `just check` | no |
-| 6b | The pod commands wired into `main`. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `main`, `run.sh`, `justfile`, `ci.yml` | 60 / 60 / 120 | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
+| 6b | The pod commands wired into `main`. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `main`, `pod_commands`, `kube`, `run.sh`, `justfile`, `ci.yml` | 98 / 432 / 220 (measured) | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
 
 - **Order.** 1a, then 1b. Then 2a, 2b and 3a need only 1b and are independent of each other. 3b
   needs 2a (it renders the opencode config with 2a's stdin lines) and 3a (the image). Slice 4a needs
@@ -246,10 +247,14 @@ measured.
   `workcell-live-checks`. Its live run is recorded in the
   [bed's README](../scripts/live-e2e/README.md#result-of-container-mode-from-the-rust-host-program-2026-12-27).
 - **Done in slice 6a:** pod mode's `up`, `check`, `down`, `purge` and `all`, built and tested with
-  the fake runner; `main` does not call them, and the shell still drives pod mode. `up` reads the
+  the fake runner; `main` did not call them until 6b. `up` reads the
   key file and `pod.yaml` before it makes anything. A failed `up` clears its record and leaves the
   Secret and the pod for `down`. `purge` also keeps the work dir when `down` could not remove the
   pod or the stage dir: the token state (D3) and the record of the stage dir (O2) are in it.
+- **Done in slice 6b:** `main` calls the pod commands, and `run.sh` is a wrapper. `lib.sh`,
+  `test-drivers.sh`, `just driver-test`, its CI step and the shell exception are gone.
+  The live run is in the
+  [bed's README](../scripts/live-e2e/README.md#result-of-pod-mode-from-the-rust-host-program-2026-12-27).
 - **Decided in slice 4a** (owner, 2026-12-27): captured output over the limit ends the command and is
   an error, never a shortened result: 16 MiB, and 512 MiB for a binary read out of the image. The
   image build is shown and saved in `<work>/build.log`. Throwaway containers run with `--init`, so
@@ -258,19 +263,17 @@ measured.
   Accepted: output that is shown and saved has no size limit, so an endless check run or build
   fills the disk until it is stopped; and while the terminal is paused, a stop signal ends the
   command, but the program waits until the terminal takes output again.
-- **For slice 6b:** k3s lists the digest that the `index.json` of `docker save` names. Shown by
-  hand with `k3s ctr` on 2026-12-27, with the containerd image store and one manifest, not with the
-  program's import code. Docker's classic image store and archives with several manifests were not
-  tested. If the digests ever differ, `up` fails at the import, and the image must be removed from
-  k3s by hand.
+- **Digest:** k3s lists the digest that the `index.json` of `docker save` names. Proven with the
+  program's import code in the pod mode runs of 2026-12-27, with the containerd image store and one
+  manifest. Docker's classic image store and archives with several manifests were not tested. If the
+  digests ever differ, `up` fails at the import, and the image must be removed from k3s by hand.
 - **The bed stays usable after every slice.** Before slice 4c the shell drove both modes and the
-  crate was built and tested but not called. Since slice 4c container mode is Rust and pod mode is
-  shell; `lib.sh` stays for `run.sh`, and the stub tests cover pod mode only. After slice 6b no
-  driver logic is shell.
-- **From slice 4c the host needs a Rust toolchain** for container mode, from slice 6b for both.
-  Slice 4c changed the prerequisites in `scripts/live-e2e/README.md`.
+  crate was built and tested but not called. From slice 4c to 6a container mode was Rust and pod
+  mode shell. Since slice 6b no driver logic is shell.
+- **From slice 4c the host needs a Rust toolchain** for container mode, since slice 6b for both.
+  Slices 4c and 6b changed the prerequisites in `scripts/live-e2e/README.md`.
 - **Shared state.** Labels, marker names and the files under the work dir and
-  `/run/workcell-e2e` keep their names and formats until slice 6b has landed, so one mode in
-  shell and one in Rust share the AppArmor profile correctly.
+  `/run/workcell-e2e` kept their names and formats until slice 6b had landed, so one mode in
+  shell and one in Rust shared the AppArmor profile correctly.
 - **Docs.** Each slice updates this document, slice 1a adds the crate to the layout in
   `AGENTS.md`, and slices 4c and 6b record their live run in the bed's README.

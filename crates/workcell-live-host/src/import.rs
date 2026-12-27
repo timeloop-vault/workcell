@@ -3,7 +3,7 @@
 //! An image there is ours by its name and digest, which the work dir records. `imported` has a
 //! line for every import. `importing` is written before an import, so that what an interrupted one
 //! left is adopted, and only with the digest that the archive gave the name. Both files have the
-//! names and the format of the shell driver.
+//! names and the format that the former shell driver used.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};

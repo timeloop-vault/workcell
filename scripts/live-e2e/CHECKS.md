@@ -1,12 +1,12 @@
 # Live checks: assertion map
 
-This file is for reviewers. The live checks were ported from shell and JavaScript to Rust (with
-shell drivers that judge no check result, but hold host-side safety logic until it moves to Rust
-next). The tables say, for every assertion of the old scripts, where it is now and
+This file is for reviewers. The live checks were ported from shell and JavaScript to Rust. The host
+side that starts them is the Rust program `workcell-live-host`, which judges no check result. The
+tables say, for every assertion of the old scripts, where it is now and
 whether it got weaker. How the bed works is in [README.md](README.md).
 
 The ported checks and drivers are proven live in container mode with Claude Code, and in pod mode on
-k3s with Claude Code and with opencode (2026-12-24, no deliberate breaks). The deliberate
+k3s with Claude Code and with opencode (2026-12-27, no deliberate breaks). The deliberate
 breaks made live, in container mode, are in the [break table](README.md#deliberate-breaks) of the README. They were
 made on an older state than the final code of this change.
 
@@ -15,11 +15,9 @@ made on an older state than the final code of this change.
 - **equal**: the same judgement. **stricter**: fails or withholds a PASS in more cases.
   **changed**: different in a way the row explains. **dropped**: no counterpart.
   **new**: an assertion the old scripts did not make.
-- Function and test names are in `crates/workcell-live-checks/src`, or are shell functions in this
-  directory. Shell functions have no unit tests; [test-drivers.sh](test-drivers.sh) tests the
-  drivers with stand-ins.
-- Rows that name functions of `container.sh` describe the former shell driver. Its behaviour is now
-  in `crates/workcell-live-host`.
+- Function and test names are in `crates/workcell-live-checks/src`. Those of the host side are in
+  `crates/workcell-live-host/src`, with tests in its `tests/flows/`.
+- Rows that describe what the old shell drivers did stay as history.
 - In the check 2 tables, a letter says which test module holds a test: J `c2/judge/tests.rs`,
   S `c2/search.rs`, P `c2/probe.rs`, SB `sandbox.rs`.
 - "core" means the shared code of the crate (`run.rs`, `api.rs`, `summary.rs`, `items.rs` and so
@@ -101,8 +99,8 @@ Taken from the tables below. The looser ones are explained above.
 - G-55: there is no host build; the image is built every `up`
 - G-57: no host target dir
 - G-61: the bed has its own buildx builder, removed whole
-- cmd_probe audit lines (journalctl/dmesg on the host): not visible inside the container; shell may
-  print them
+- cmd_probe audit lines (journalctl/dmesg on the host): not visible inside the container; the host
+  program prints them
 
 ### Changed
 
@@ -164,8 +162,8 @@ Taken from the tables below. The looser ones are explained above.
 - C8-19: URL from `control-url=` on stdin, connect timeout; message names the setting
 - C8-33: **looser**: no fixed sleep; a leaked sleep ends in the hang guard (FAIL)
 - C8-34: only this run's sleep counts
-- G-15: the shell checks one line, the program the characters
-- G-28: the program never sees the file
+- G-15: the host program checks one line, the checks program the characters
+- G-28: the checks program never sees the file
 - G-35, G-36: pod mode runs on a Docker host with k3s; colima and the stand-in are gone
 - G-38: kubectl's own wait, same length
 - G-42: `up` builds the image and imports it, and will not overwrite another's
@@ -198,17 +196,17 @@ Taken from the tables below. The looser ones are explained above.
 
 ## Shared driver rules (C0, CX)
 
-31 inventory rows. Code: `run.rs`, `summary.rs`, `verdict.rs`, `redact.rs`, `gate.rs` and the bed
-scripts.
+31 inventory rows. Code: `run.rs`, `summary.rs`, `verdict.rs`, `redact.rs`, `gate.rs` and
+`crates/workcell-live-host`.
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
 | --- | --- | --- | --- | --- |
-| C0-01 | mode is `claude` or `opencode`, else no verdicts | setup | `run.sh` (`case "$MODE"`); `container.sh` sets claude; `cli::mode_of` | equal; the program also requires `--mode` |
-| C0-02 | opencode mode: upstream, model and a mode-600 key file are well formed | setup | `mode_setup`, `check_secret_file`; `secrets::upstream_host` (`upstream_rules`), `render::plain_model` (`every_refusal`) | stricter: the key file's owner is checked too; no redaction script file is written. The shell only checks presence and one line, the program checks the form |
-| C0-03 | pod mode `check` needs the pod | setup | `run.sh` `cmd_check`, `kube_owner` | stricter: the pod must carry this script's label |
-| C0-04 | container exists, is labelled, runs; paths are safe | setup | `container.sh` `cmd_check`, `guard_paths` | equal |
+| C0-01 | mode is `claude` or `opencode`, else no verdicts | setup | `Settings::read` (`refused_before_anything_changes`); container mode is always claude; `cli::mode_of` | equal; the program also requires `--mode` |
+| C0-02 | opencode mode: upstream, model and a mode-600 key file are well formed | setup | `Settings::check_run_settings`, `secrets::Token::read` (`refused_files_in_both_modes`); `secrets::upstream_host` (`upstream_rules`), `render::plain_model` (`every_refusal`) | stricter: the key file's owner is checked too; no redaction script file is written. The host program checks presence and one line, the checks program the form |
+| C0-03 | pod mode `check` needs the pod | setup | `pod_commands::check`, `kube::claim` (`check_is_refused_without_its_pod_record_image_and_stage`) | stricter: the pod must carry the bed's label |
+| C0-04 | container exists, is labelled, runs; paths are safe | setup | `commands::check`, `container::claim`, `Settings::read` (`check_is_refused_without_its_unit_record_image_and_stage`) | equal |
 | C0-05 | bubblewrap version is in `measured-versions` before any check | setup | `cli::run` calls `gate::check_bwrap` (`refuses_everything_else`) | changed: the gate is inside `run`, so a refused run leaves a results file that holds the refusal. Same rule, exit 1 |
-| C0-06 | `check` re-stages scripts and workflows | setup | `restage`, `copy_repo_files` | changed: only workflows and `measured-versions` are re-staged. The check code is in the image, so a change to it needs a new `up` |
+| C0-06 | `check` re-stages scripts and workflows | setup | `Stage::restage` (`restage_renews_the_repo_files_only`) | changed: only workflows and `measured-versions` are re-staged. The check code is in the image, so a change to it needs a new `up` |
 | C0-07 | only token state `real` lets checks 1 and 4 run in claude mode | setup | `summary::skip` (`not_run_rules`) | equal |
 | C0-08 | the verdict is the last `RESULT` line | assert | `verdict::parse_child` (`everything_else_fails`) | stricter: exactly one `RESULT` line, and it must be the last line |
 | C0-09 | no `RESULT` line is FAIL | assert | `verdict::parse_child` (`everything_else_fails`) | equal |
@@ -217,15 +215,15 @@ scripts.
 | C0-12 | a check with no status counts as FAIL | assert | `summary::Tally::of` (`exit_codes_in_both_modes`) | equal |
 | C0-13 | NOT RUN counts toward exit 3, check 5 only in opencode mode | assert | `summary::Tally::of` (`exit_codes_in_both_modes`) | equal |
 | C0-14 | exit 1 on a FAIL, else 3 on NOT RUN, else 0 | assert | `summary::Tally::exit_code` (same test) | equal |
-| C0-15 | `all`: first failure of up and check, else down's | assert | `lib.sh` `run_all` (no test) | equal |
+| C0-15 | `all`: first failure of up and check, else down's | assert | `teardown::All` (`all_runs_down_and_keeps_the_first_failure`) | equal |
 | C0-16 | run order 1, 4, 2, 3, 5, 6, 8, 9, 10, 7 | setup | `summary::RUN_ORDER`, `run::run` (`opencode_runs_all_in_order_and_redacts`) | stricter: after a process group that cannot be confirmed dead, no further check starts (`nothing_starts_beside_a_group_that_may_still_run`) |
 | C0-17 | every saved or printed line is redacted | setup | `redact::Redactor::line` (`shapes`, `opencode_key_and_host`, `a_key_holding_a_shape_is_hidden_whole`) | stricter: the key goes first; a line that is not whole is never handed over |
 | C0-18 | a fresh API token and header file, 0600, uid 1002 | setup | `setup::start`: `token`, `token_files` (`token_and_header`) | equal |
 | C0-19 | serve answers, has a gateway child, both ready URLs answer | setup | `setup::start::wait_ready`, `readiness` (`ready_only_when_both_answer`) | changed (looser): no 70 tries; waits until both answer 200 or a process is gone |
 | C0-20 | egress wait: any HTTP answer counts, else only a warning | setup | `setup::egress::wait` (`ready_on_any_status_and_a_warning_at_the_limit`) | equal |
 | CX-01 | opencode settings and key file are valid | setup | as C0-02 | stricter: as C0-02 |
-| CX-02 | the pod exists | setup | `cmd_check`, `kube_owner` | stricter: as C0-03 |
-| CX-03 | the container exists, is labelled, runs | setup | `container.sh` `cmd_check` | equal |
+| CX-02 | the pod exists | setup | `pod_commands::check`, `kube::claim` | stricter: as C0-03 |
+| CX-03 | the container exists, is labelled, runs | setup | `commands::check`, `container::claim` | equal |
 | CX-04 | bubblewrap gate | setup | as C0-05 | changed: as C0-05 |
 | CX-05 | re-staging | setup | as C0-06 | changed: as C0-06 |
 | CX-06 | last `RESULT` line, exit code ignored | assert | `verdict::parse_child` | stricter: as C0-08 and C0-11 |
@@ -744,68 +742,68 @@ process that is uid 1000 already, as only that uid can enter a probe session's s
 
 ## Setup, scripts and cleanup (G)
 
-148 inventory rows. Code: `lib.sh`, `run.sh`, `container.sh`, `Dockerfile` and `setup/` (`start.rs`,
+148 inventory rows. Code: `crates/workcell-live-host/src`, `Dockerfile` and `setup/` (`start.rs`,
 `stop.rs`, `egress.rs`, `isolation.rs`, `render.rs`).
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
 | --- | --- | --- | --- | --- |
 | G-01 | `set -euo pipefail`, never trace | setup | `run.sh`, `container.sh` | equal |
-| G-02 | `die` prints and exits 1 | verdict | `lib.sh` `die` | equal |
-| G-03 | mode value is checked for every subcommand | setup | `run.sh` (`case "$MODE"`) | equal |
-| G-04 | unknown subcommand: usage, exit 2 | verdict | `run.sh`, `container.sh` (last `case`) | equal |
-| G-05, G-06 | `all`: up, (probe), check, down; the probe never decides | verdict | `run_all` | equal |
-| G-10, G-11 | pod stage dir is a plain path under `/var/tmp`, not one of older runs | setup | `run.sh` `guard_stage` | equal |
-| G-12, G-18 | image names have plain characters | setup | `guard_common` | stricter: all three image names, in both modes |
-| G-13, G-14 | `pod.yaml` has exactly one image line and one hostPath line | setup | `run.sh` `render_pod` | stricter: the AppArmor profile line too |
-| G-15 | a plain value has only safe characters | setup | `one_line`, `render::plain_model`, `secrets::upstream_host` | changed: the shell checks one line, the program the characters |
-| G-16, G-17 | work dir is a plain path, not a system dir, named `workcell-e2e*` | setup | `guard_common` | stricter: pod mode has the same rule now |
-| G-19 | `WORKCELL_E2E_SYSTEMPATHS` is `unconfined` or `masked` | setup | `container.sh` `guard_paths` | equal |
-| G-20 | AppArmor name is `workcell-srt` or `workcell-srt-<suffix>` | setup | `guard_common` | stricter: both modes |
+| G-02 | `die` prints and exits 1 | verdict | `shared::ended` | equal |
+| G-03 | mode value is checked for every subcommand | setup | `Settings::read` (`refused_before_anything_changes`) | equal |
+| G-04 | unknown subcommand: usage, exit 2 | verdict | `main` (`a_wrong_command_line_exits_2`) | equal |
+| G-05, G-06 | `all`: up, (probe), check, down; the probe never decides | verdict | `teardown::All` (`all_is_up_probe_check_down_and_keeps_the_code_of_check`) | equal |
+| G-10, G-11 | pod stage dir is a plain path under `/var/tmp`, not one of older runs | setup | `settings::check_stage` | changed: one name directly under `/var/tmp`; the names of older runs are not refused, the marker rule covers them |
+| G-12, G-18 | image names have plain characters | setup | `Settings::read` | stricter: all three image names, in both modes |
+| G-13, G-14 | `pod.yaml` has exactly one image line and one hostPath line | setup | `manifest::render` (`each_line_must_be_there_exactly_once`) | stricter: the AppArmor profile line too |
+| G-15 | a plain value has only safe characters | setup | `settings::one_line`, `render::plain_model`, `secrets::upstream_host` | changed: the host program checks one line, the checks program the characters |
+| G-16, G-17 | work dir is a plain path, not a system dir, named `workcell-e2e*` | setup | `settings::check_work` (`plain_paths`) | stricter: pod mode has the same rule now |
+| G-19 | `WORKCELL_E2E_SYSTEMPATHS` is `unconfined` or `masked` | setup | `Settings::read` | equal |
+| G-20 | AppArmor name is `workcell-srt` or `workcell-srt-<suffix>` | setup | `settings::check_aa_name` | stricter: both modes |
 | G-21 | limit all digits | setup | cli::egress_arguments | equal (usage, exit 2) |
-| G-21 | egress wait is all digits | setup | `check_egress_wait`; `cli::egress_arguments` | stricter: checked at preflight, not only at the end of `up` |
+| G-21 | egress wait is all digits | setup | `Settings::egress_wait`; `cli::egress_arguments` | stricter: checked at preflight, not only at the end of `up` |
 | G-25 | opencode: UPSTREAM, MODEL non-empty, plain, no @ | setup | render::render, plain_model (every_refusal); cli::run_settings | equal |
 | G-26 | http(s)://, ends /v1 | setup | secrets::upstream_host (every_refusal, upstream_rules) | equal |
 | G-27 | host:port rules, default port | setup | upstream_host; egress::target (targets) | equal |
-| G-28 | key file exists, non-empty, not blank, mode 600 | setup | blank/empty: secrets::bracketed (every_refusal_of_the_key). Exists and mode 600: shell | changed (split): the program never sees the file |
+| G-28 | key file exists, non-empty, not blank, mode 600 | setup | blank/empty: `secrets::bracketed` (`every_refusal_of_the_key`); exists and mode 600: `secrets::Token::read` | changed (split): the checks program never sees the file |
 | G-29 | redaction sed script file | setup | redact::Redactor from stdin; no file | stricter |
 | G-30 | key_pattern in shell, to check 2 on stdin | setup | secrets::from_caller + bracketed (the_raw_key_becomes_the_pattern; run.rs asserts no check gets the raw key) | stricter: non-ASCII, repeated key refused |
-| G-35, G-36 | colima, the kubectl stand-in and the VM profile exist | setup | `run.sh` `preflight`: root, docker, buildx, k3s | changed: pod mode runs on a Docker host with k3s; colima and the stand-in are gone |
+| G-35, G-36 | colima, the kubectl stand-in and the VM profile exist | setup | `pod_commands::preflight`, `shared::preflight_host` | changed: pod mode runs on a Docker host with k3s; colima and the stand-in are gone |
 | G-37 | a stopped VM is started | setup | none | dropped: there is no VM to start |
-| G-38 | node is `Ready` within 60 tries of 3 s | bound | `preflight` (`kube wait --timeout=180s`) | changed: kubectl's own wait, same length |
-| G-39 | AppArmor file exists, loads, and is loaded | setup | `aa_acquire` | stricter: a profile the bed did not load is not replaced unless asked |
-| G-40 | seccomp profile is on the node, installed if missing | setup | `install_seccomp` | stricter: the profile must equal the repo file |
-| G-41 | `measured-versions` exists | setup | `preflight` | equal |
-| G-42 | the pod image is already in the node's containerd | setup | `build`, `import_image` | changed: `up` builds the image and imports it, and will not overwrite another's |
+| G-38 | node is `Ready` within 60 tries of 3 s | bound | `kube::wait_node_ready` (`kube wait --timeout=180s`; `waiting_for_the_node`) | changed: kubectl's own wait, same length |
+| G-39 | AppArmor file exists, loads, and is loaded | setup | `AppArmor::acquire` (`a_foreign_load_is_refused_and_left`) | stricter: a profile the bed did not load is not replaced unless asked |
+| G-40 | seccomp profile is on the node, installed if missing | setup | `seccomp::install` (`a_file_that_is_not_ours_is_neither_owned_nor_changed`) | stricter: the profile must equal the repo file |
+| G-41 | `measured-versions` exists | setup | `shared::preflight_host` | equal |
+| G-42 | the pod image is already in the node's containerd | setup | `docker::build_image`, `import::import_image` (`an_image_that_is_not_ours_is_not_overwritten_or_removed`) | changed: `up` builds the image and imports it, and will not overwrite another's |
 | G-43 | agentgateway binary matches its `.sha256` file | setup | `Dockerfile` (pinned sha256) | changed: the pin is in the Dockerfile, for both modes |
-| G-44 to G-46 | root, docker, buildx, AppArmor, repo files | setup | `preflight` (both scripts) | equal |
-| G-47 | an existing container of another is left alone | setup | `container.sh` `preflight` | equal |
-| G-48 | work dir is taken over only with a marker or when empty | setup | `ensure_work` | equal |
-| G-49 | a renamed profile has no rule left for the old name and loads | setup | `aa_acquire` | equal |
-| G-50 | the bed remembers that it loaded the profile | setup | `aa_acquire`, `aa_identity` | stricter: it records which load it was, and which modes use it |
+| G-44 to G-46 | root, docker, buildx, AppArmor, repo files | setup | `shared::require_root`, `shared::preflight_host` | equal |
+| G-47 | an existing container of another is left alone | setup | `commands::preflight` (`up_refuses_what_is_not_its_own_before_it_changes_it`) | equal |
+| G-48 | work dir is taken over only with a marker or when empty | setup | `WorkDir::prepare` (`empty_dir_is_taken_and_parents_are_made`) | equal |
+| G-49 | a renamed profile has no rule left for the old name and loads | setup | `AppArmor::acquire` (`a_rename_that_did_not_take_is_refused`) | equal |
+| G-50 | the bed remembers that it loaded the profile | setup | `AppArmor::acquire` (`first_load_is_recorded_and_released`) | stricter: it records which load it was, and which modes use it |
 | G-55 | the host cargo build may be skipped | setup | none | dropped: there is no host build; the image is built every `up` |
 | G-56 | host `cargo build` of `workcell` | setup | `Dockerfile` (`cargo build --locked`) | stricter: `--locked`, in the image build |
 | G-57 | the cargo target is seeded | setup | none (BuildKit cache mounts) | dropped: no host target dir |
 | G-58 | template markers each on one line | setup | `setup::render::render` (`every_refusal`, `both_markers_are_replaced`) | equal |
-| G-59 | `workcell generate` succeeds | setup | `generate` | changed: runs in a throwaway container of the image, in both modes |
-| G-60 | `docker build` succeeds | setup | `build` | equal |
+| G-59 | `workcell generate` succeeds | setup | `image_run::generate` | changed: runs in a throwaway container of the image, in both modes |
+| G-60 | `docker build` succeeds | setup | `docker::build_image` | equal |
 | G-61 | build-cache records are listed for `purge` | setup | none | dropped: the bed has its own buildx builder, removed whole |
-| G-62 | generate output comes back | setup | `generate` | equal |
-| G-63 | token file is non-empty, not blank, mode 600 | setup | `check_secret_file`, `make_secret` | stricter: the owner is checked in pod mode too |
-| G-64 | opencode mode needs the key file | setup | `make_secret`, `mode_setup` | equal |
-| G-65 | no token file: placeholder, checks 1 and 4 NOT RUN | setup | `make_secret`, `make_token`; `summary::skip` | equal |
-| G-66 | the token state is recorded on the Secret and in a file | setup | `make_secret` | stricter: a Secret that cannot be labelled is removed |
-| G-67 | container token copy: owner 1001, 0400 | setup | `make_token` | equal |
-| G-68 | a failed `up` removes the token copy | setup | `up_failed_cleanup` | equal |
-| G-69, G-72 | an existing stage dir without the marker is refused | setup | `stage_files`, `stage_is_ours` | stricter: not a symlink, and owned by the caller |
-| G-70, G-73 | stage files; `gen/agentgateway` 1001, 0700 and 0600 | setup | `stage_files` | equal; pod mode now stages on the same host |
-| G-71 | listing of the stage dir (information) | info | `stage_files` | equal |
-| G-74 | old pod deleted, manifest applied | setup | `delete_owned`, `pod_up` | stricter: only this script's pod is deleted |
-| G-75 | pod phase `Running` within 60 tries of 3 s | bound | `pod_up` (`kube wait --for=condition=Ready --timeout=300s`) | changed: waits for Ready, with a longer limit |
-| G-76 | the container runs one second after `docker run` | setup | `run_container`, `ctr_running` | changed: no sleep; a container that dies later fails `start` |
-| G-77 | the strict flag set | setup | `container.sh` `strict_flags`; `pod.yaml` | equal |
+| G-62 | generate output comes back | setup | `image_run::generate` | equal |
+| G-63 | token file is non-empty, not blank, mode 600 | setup | `secrets::Token::read` (`refused_files_in_both_modes`) | stricter: the owner is checked in pod mode too |
+| G-64 | opencode mode needs the key file | setup | `secrets::Token::read`, `Settings::check_run_settings` | equal |
+| G-65 | no token file: placeholder, checks 1 and 4 NOT RUN | setup | `secrets::Token::read`; `summary::skip` | equal |
+| G-66 | the token state is recorded on the Secret and in a file | setup | `kube::create_secret` (`no_secret_is_created_without_its_record`) | stricter: the Secret is created with its labels in one request |
+| G-67 | container token copy: owner 1001, 0400 | setup | `token_copy::make` (`make_leaves_the_layout_and_gives_only_the_two_files_to_the_gateway`) | equal |
+| G-68 | a failed `up` removes the token copy | setup | `commands::undo_up` (`a_failed_or_stopped_up_leaves_no_token_copy_and_no_record`) | equal |
+| G-69, G-72 | an existing stage dir without the marker is refused | setup | `Stage::claim` (`claim_tells_the_answers_apart_and_make_changes_nothing_of_others`) | stricter: not a symlink, and owned by the caller |
+| G-70, G-73 | stage files; `gen/agentgateway` 1001, 0700 and 0600 | setup | `Stage::make` (`make_leaves_exactly_these_paths_and_stays_closed_until_the_end`) | equal; pod mode now stages on the same host |
+| G-71 | listing of the stage dir (information) | info | none | dropped: the host program prints no listing |
+| G-74 | old pod deleted, manifest applied | setup | `pod_commands::remove_old_pod`, `pod::create` (`an_old_pod_goes_before_its_stage_dir_changes`) | stricter: only the bed's pod is deleted |
+| G-75 | pod phase `Running` within 60 tries of 3 s | bound | `pod::create` (`kube wait --for=condition=Ready --timeout=300s`) | changed: waits for Ready, with a longer limit |
+| G-76 | the container runs one second after `docker run` | setup | `container::run` (`a_container_that_does_not_run_shows_its_logs_and_fails`) | changed: no sleep; a container that dies later fails `start` |
+| G-77 | the strict flag set | setup | `container::strict`; `pod.yaml` | equal |
 | G-80 to G-82 | version is one readable line and listed | setup | `gate::check_bwrap` (`accepts_a_measured_version`, `refuses_everything_else`, `the_repository_list_passes_the_gate`) | equal |
-| G-83 | pod `up` reads the version from the running pod | setup | `lib.sh` `bwrap_gate` | changed: read from the image before import; `run` reads it again in the pod |
-| G-84 | container `up` reads the version from the image | setup | `bwrap_gate` | equal |
+| G-83 | pod `up` reads the version from the running pod | setup | `image_run::bwrap_gate` | changed: read from the image before import; `run` reads it again in the pod |
+| G-84 | container `up` reads the version from the image | setup | `image_run::bwrap_gate` | equal |
 | G-85 | `check` reads the version again from the unit | setup | `cli::run`, `cli::gate` | changed: inside `run` |
 | G-90 | start.sh output redacted, exit kept | setup | start::run (supervise + redact) | equal |
 | G-91 | one curl of healthz/ready | assert | start::wait_ready/readiness (ready_only_when_both_answer) | changed: waited for, 200 required |
@@ -839,11 +837,11 @@ process that is uid 1000 already, as only that uid can enter a probe session's s
 | G-EG-02 | limit 0 skips | setup | egress::wait | equal |
 | G-EG-03 | curl -m 5, sleep 3 | bound | egress::curl, wait (`ready_on_any_status_and_a_warning_at_the_limit`) | equal; PX_TIMEOUT 15 gone (no exec); URL on curl's stdin; curl not runnable is exit 1 (was "not connected") |
 | G-EG-04 | warning at limit, rc 0 | verdict | egress::wait | equal |
-| G-CK-01 | `check` needs the settings and the pod | setup | `cmd_check` | stricter: the pod must be the script's |
-| G-CK-02 | container mode `check`: labelled, running | setup | `cmd_check` | equal |
-| G-CK-03 | results file; every line redacted | setup | `lib.sh` `run_checks`; `run::Output` | stricter: a failed secrets or file stream, or output without the last `saved:` line, is never exit 0 |
-| G-CK-04 | scripts and workflows re-staged | setup | `restage` | changed: as C0-06 |
-| G-CK-05 | token state read; missing is `unknown` | setup | `cmd_check`, `token_state`; `summary::shown_token_state` | equal |
+| G-CK-01 | `check` needs the settings and the pod | setup | `pod_commands::check` | stricter: the pod must be the bed's |
+| G-CK-02 | container mode `check`: labelled, running | setup | `commands::check` | equal |
+| G-CK-03 | results file; every line redacted | setup | `check_run::check_run`; `run::Output` (`a_failed_save_is_said_and_is_never_a_pass`) | stricter: a failed secrets or file stream, or output without the last `saved:` line, is never exit 0 |
+| G-CK-04 | scripts and workflows re-staged | setup | `Stage::restage` | changed: as C0-06 |
+| G-CK-05 | token state read; missing is `unknown` | setup | `token_copy::read_state`; `summary::shown_token_state` (`the_token_state_of_the_record_goes_along`) | equal |
 | G-CK-06, G-CK-08 | placeholder token: checks 1 and 4 NOT RUN | notrun | `summary::skip` (`not_run_rules`) | equal |
 | G-CK-07 | old `hello.txt` removed before check 4 | setup | `run::Children::remove_old_hello`; `c4` `before_run` | stricter: as C4-02 |
 | G-CK-09 | checks 2 and 3 get the run id, also empty | setup | `run::check_args` | equal |
@@ -853,21 +851,21 @@ process that is uid 1000 already, as only that uid can enter a probe session's s
 | G-CK-30 to G-CK-33 | summary lines, counts, exit code | verdict, info | `summary::lines`, `summary::Tally` (`exit_codes_in_both_modes`) | equal |
 | G-RD-01, G-RD-02 | redact shapes, key, host | setup | redact::Redactor (existing) | equal |
 | G-RD-03 | which outputs are redacted | setup | start, stop, egress, run all redact; stop has no secrets on stdin, so shapes only | stricter |
-| G-RD-04 | token only streamed | setup | shell | equal |
-| G-DN-01 | `down` stops the processes if the pod exists | setup | `cmd_down`, `stop_procs` | stricter: only in this script's pod |
-| G-DN-02 | pod and Secret deleted | setup | `delete_owned` | stricter: only this script's; a failure warns, the rest runs, exit 1. A pod that may remain keeps the stage dir and profile |
-| G-DN-03 | stage removed with marker; token state removed; VM stopped on request | setup | `cmd_down`, `remove_stage`, `aa_release` | changed: no VM to stop; the AppArmor profile is now released in pod mode too |
-| G-DN-04 | only a labelled container is removed | setup | `container.sh` `cmd_down` | equal |
-| G-DN-05 | token copy removed, else loud warning and exit 1 | assert | `remove_token_copy` | equal |
-| G-DN-06 | stage removed only with marker | setup | `remove_stage` | stricter: not a symlink, and owned by the caller |
-| G-DN-07 | unload the profile only if the bed loaded it | setup | `aa_release` | stricter: only the same load, and only when no mode uses it |
-| G-PG-01 | a failed `down` does not stop `purge` | verdict | `cmd_purge` | equal; pod mode has `purge` too |
-| G-PG-02 | only a labelled image is removed | setup | `purge_docker` | equal |
-| G-PG-03 to G-PG-05 | base images and cache records pulled by the bed are removed and verified | setup, bound, assert | `purge_docker` (`docker buildx rm`) | changed: base images and cache live in the bed's own builder, which is removed whole. A failure keeps the work dir |
-| G-PG-06 | a profile marked under another name keeps the work dir | assert | `aa_no_other_names` | equal |
-| G-PG-07 | work dir removed only with marker | setup | `remove_work` | equal |
-| G-PR-01 | `probe` needs the profile and the image | setup | `container.sh` `cmd_probe` | equal |
-| G-PR-02 | a probe container that fails to run answers `no` | verdict | `cmd_probe`; `setup::isolation::judge` | changed: the script prints that the probe failed; a question that cannot be asked is `unknown`, not `no` |
+| G-RD-04 | token only streamed | setup | `kube::create_secret`, `token_copy::make` (`the_secret_is_made_anew_with_its_values_on_stdin_only`) | equal |
+| G-DN-01 | `down` stops the processes if the pod exists | setup | `pod_commands::remove_pod` | stricter: only in the bed's pod |
+| G-DN-02 | pod and Secret deleted | setup | `kube::remove` (`a_pod_that_may_still_run_keeps_what_it_uses`) | stricter: only the bed's; a failure warns, the rest runs, exit 1. A pod that may remain keeps the stage dir, the token state and the profile |
+| G-DN-03 | stage removed with marker; token state removed; VM stopped on request | setup | `pod_commands::down`, `stage::remove`, `AppArmor::release` | changed: no VM to stop; the AppArmor profile is now released in pod mode too |
+| G-DN-04 | only a labelled container is removed | setup | `commands::remove_container` (`down_leaves_a_foreign_container_alone`) | equal |
+| G-DN-05 | token copy removed, else loud warning and exit 1 | assert | `token_copy::remove` | equal |
+| G-DN-06 | stage removed only with marker | setup | `stage::remove` (`remove_has_four_outcomes_and_follows_no_link`) | stricter: not a symlink, and owned by the caller |
+| G-DN-07 | unload the profile only if the bed loaded it | setup | `AppArmor::release` | stricter: only the same load, and only when no mode uses it |
+| G-PG-01 | a failed `down` does not stop `purge` | verdict | `pod_commands::purge`, `commands::purge` | equal; pod mode has `purge` too |
+| G-PG-02 | only a labelled image is removed | setup | `docker::remove_image` | equal |
+| G-PG-03 to G-PG-05 | base images and cache records pulled by the bed are removed and verified | setup, bound, assert | `docker::remove_builder` (`docker buildx rm`) | changed: base images and cache live in the bed's own builder, which is removed whole. A failure keeps the work dir |
+| G-PG-06 | a profile marked under another name keeps the work dir | assert | `AppArmor::other_names` | equal |
+| G-PG-07 | work dir removed only with marker | setup | `shared::remove_work` | equal |
+| G-PR-01 | `probe` needs the profile and the image | setup | `commands::probe` | equal |
+| G-PR-02 | a probe container that fails to run answers `no` | verdict | `commands::probe`; `setup::isolation::judge` | changed: the host program prints that the probe failed; a question that cannot be asked is `unknown`, not `no` |
 | G-PR-03 | the answers a, b and s | verdict | `setup::isolation::judge` (`all_yes`, `each_question_can_be_no_or_unknown`) | stricter: `unknown` when not askable |
 | G-PR-04 | kernel audit lines since the run | info | `audit_since` in `crates/workcell-live-host/src/commands.rs` | equal; its `dmesg` fallback says that the lines are from the whole boot |
 | G-PR-05 | one `systempaths` answer and the user-namespace answer | verdict | `setup::isolation::judge` | changed: one variant per run, so no combined answer line |
@@ -893,8 +891,8 @@ are in `forge/tests.rs` and the test module of `setup/forge.rs`.
 | G-FG-03 | the forge takes one fake Basic credential, else 401; the log never holds a header value | setup | `forge::handle`, `Forge::record` | new |
 | G-FG-04 | a private CA and a leaf for `forge.workcell.internal`; the CA is in the system trust store before `serve` starts agentgateway | setup | `forge::make_certificates`, `setup::forge::start`, order in `setup::start` | new. Made with `openssl` as uid 1003, not root: root has no `CAP_CHOWN` to hand the key to `socat` |
 | G-FG-05 | `start` goes on only when both ports accept and both processes live | setup | `setup::forge::start`, `wait_until` | new: no deadline; the hang guard ends a hang |
-| G-FG-06 | `git-route.workcell.internal` and `forge.workcell.internal` are 127.0.0.1 | setup | `container.sh` `strict_flags`; `pod.yaml` `hostAliases` | new. `serve` refuses to start without the first |
-| G-FG-07 | the credential file `forge-basic`, readable by the gateway uid alone | setup | `container.sh` `make_token`; `run.sh` `make_secret`; `setup::start::refusal` | new: `start` refuses when uid 1001 cannot read it |
+| G-FG-06 | `git-route.workcell.internal` and `forge.workcell.internal` are 127.0.0.1 | setup | `container::strict`; `pod.yaml` `hostAliases` | new. `serve` refuses to start without the first |
+| G-FG-07 | the credential file `forge-basic`, readable by the gateway uid alone | setup | `token_copy::make`; `kube::create_secret`; `setup::start::refusal` | new: `start` refuses when uid 1001 cannot read it |
 | G-FG-08 | the generated config has the git route | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new |
 | G-FG-09 | `stop` kills both process groups, empties the directory and takes the CA out of the trust store; check 7's stop of `serve` leaves the forge | setup | `setup::stop::run`, `setup::forge::stop_inner` | new. A failed stop of `serve` does not skip it |
 | G-FG-10 | a `start` that hangs in `git` or `openssl` can be killed: the hang guard also signals as uid 1003 | bound | `exec::Processes::kill` | new: stricter, one more uid |

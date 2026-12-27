@@ -1,6 +1,6 @@
-//! The settings of the bed, with the names and defaults of the shell drivers.
+//! The settings of the bed, with the names and defaults of the former shell drivers.
 //!
-//! Refusals come in stages, as in the shell. [`Settings::read`] refuses all that every command
+//! Refusals come in stages. [`Settings::read`] refuses all that every command
 //! must refuse before anything changes. [`Settings::check_run_settings`] is for `check` and `up`,
 //! and [`Settings::egress_wait`] for `up` alone. `down` needs neither, and `up` reaches both only
 //! after it has cleared its completed-`up` record (R1, E2).
@@ -51,7 +51,7 @@ pub enum SystemPaths {
     Masked,
 }
 
-/// A refused setting: a message that names it, as the shell's does. No message holds the upstream
+/// A refused setting: a message that names it. No message holds the upstream
 /// or the control URL: they name private hosts.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]

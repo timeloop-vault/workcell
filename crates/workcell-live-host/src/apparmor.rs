@@ -1,7 +1,7 @@
 //! The bed's one `AppArmor` profile, shared by both modes (O9, R13, D5, D7, D9, E5).
 //!
-//! The records under [`Host::aa_records`] have the names and formats of the shell drivers, so that
-//! each can work on what the other left.
+//! The records under [`Host::aa_records`] have the names and formats that the former shell drivers
+//! used, so that what they left on a host is still understood.
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, DirEntry};
