@@ -1,6 +1,7 @@
 //! Starts harnesses and command steps in their sandbox.
 
 pub(crate) mod access;
+pub(crate) mod command;
 pub(crate) mod env;
 pub(crate) mod error;
 pub(crate) mod process;

@@ -40,7 +40,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::HarnessUser;
 #[cfg(unix)]
-use crate::launch::session::harness_user_command;
+use crate::launch::command::harness_user_command;
 
 /// How long a child gets to exit by itself once its stdin is closed.
 pub const EXIT_GRACE: Duration = Duration::from_secs(1);

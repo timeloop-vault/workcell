@@ -8,7 +8,27 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::config::SandboxConfig;
+use crate::config::{HarnessUser, SandboxConfig};
+
+pub(super) const USER: HarnessUser = HarnessUser {
+    uid: 4242,
+    gid: 4343,
+};
+
+pub(super) fn drop_flags() -> Vec<String> {
+    [
+        "--reuid",
+        "4242",
+        "--regid",
+        "4343",
+        "--clear-groups",
+        "--inh-caps=-all",
+        "--ambient-caps=-all",
+        "--",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
 
 pub(super) fn srt(domains: &[&str], deny: &[&str]) -> SandboxConfig {
     SandboxConfig::Srt {

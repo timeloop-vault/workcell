@@ -12,11 +12,10 @@ mod harness;
 mod turn;
 
 pub use crate::config::HarnessEnvironment;
+pub use crate::launch::command::{AGENT_CWD_WRAPPER, agent_launch, wrap_command};
 pub use crate::launch::env::{SESSION_BASE_ENV, owned_env, session_env};
 pub use crate::launch::error::{NameKind, SessionError};
-pub use crate::launch::session::{
-    AGENT_CWD_WRAPPER, SRT_SETTINGS_FILE, SessionDir, agent_launch, remove_run, wrap_command,
-};
+pub use crate::launch::session::{SRT_SETTINGS_FILE, SessionDir, remove_run};
 pub use crate::launch::spec::{LaunchSpec, SessionFile};
 pub use crate::launch::srt::{agent_srt_settings_json, srt_settings_json};
 pub use agents::{AgentDefinition, AgentTable};

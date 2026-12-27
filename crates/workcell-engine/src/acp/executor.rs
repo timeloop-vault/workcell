@@ -48,9 +48,10 @@ use crate::events::{
 use crate::executor::{
     StepError, StepEvents, StepEventsError, StepExecutor, StepOutput, StepRequest,
 };
+use crate::launch::command::agent_launch;
 use crate::launch::env::{owned_env, session_env};
 use crate::launch::process::{ChildEnv, Spawned, spawn};
-use crate::launch::session::{SessionDir, agent_launch, remove_run_as};
+use crate::launch::session::{SessionDir, remove_run_as};
 use crate::launch::spec::LaunchSpec;
 use crate::model::{
     AgentSession, PermissionAction, PermissionKind, ResultFormat, Task, TaskKind, Workflow,
