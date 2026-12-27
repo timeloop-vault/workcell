@@ -28,7 +28,7 @@ pub use crate::events::SkipReason;
 use crate::events::{EventPayload, RunCompleted, RunStarted, fold};
 use crate::executor::StepExecutor;
 use crate::expr::Site;
-use crate::launch::session::provision_workspace;
+use crate::launch::workspace::provision_workspace;
 use crate::model::Workflow;
 
 /// How a run ended. A `Waiting` variant for human approval comes in a later slice.

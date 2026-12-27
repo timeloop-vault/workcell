@@ -7,3 +7,4 @@ pub(crate) mod session;
 pub(crate) mod spec;
 #[cfg(test)]
 mod testing;
+pub(crate) mod workspace;
