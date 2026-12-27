@@ -5,7 +5,7 @@ use workcell_workflow::ValidateError;
 
 use crate::event_log::{EventKind, EventLogError};
 use crate::executor::StepError;
-use crate::launch::session::SessionError;
+use crate::launch::error::SessionError;
 use crate::model::DurationError;
 
 /// Why the engine could not drive a run. A failed step is a [`RunOutcome::Failed`], not an error.

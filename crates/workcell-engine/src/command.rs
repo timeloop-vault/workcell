@@ -25,10 +25,10 @@ use tokio::task::JoinHandle;
 use crate::acp::is_engine_owned_name;
 use crate::config::{GitRouteConfig, HarnessEnvironment, SandboxConfig};
 use crate::executor::StepError;
+use crate::launch::error::SessionError;
 use crate::launch::process::{Ended, spawn_group};
 use crate::launch::session::{
-    SessionDir, SessionError, harness_user_command, owned_path_env, safe_directory_env,
-    session_env, wrap_command,
+    SessionDir, harness_user_command, owned_path_env, safe_directory_env, session_env, wrap_command,
 };
 use crate::launch::spec::LaunchSpec;
 use crate::model::{NonZeroExit, SandboxProfile};
