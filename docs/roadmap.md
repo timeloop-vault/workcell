@@ -210,7 +210,7 @@ Rule: the next live run records its commit here.
   and the slices are in [live-bed-host-program.md](live-bed-host-program.md). Slice 1 (crate,
   settings, work dir, command runner, teardown, signals) is built; nothing calls it yet. The host
   gets a Rust toolchain, and `run.sh` and `container.sh` stay as wrappers that start the program
-  with cargo. Container mode switches in slice 4 and pod mode in slice 6, each with one live run;
+  with cargo. Container mode switches in slice 4b and pod mode in slice 6, each with one live run;
   the pod run of 2026-12-24 is the known-good behaviour to match. The stub
   tests in `scripts/live-e2e/test-drivers.sh` become unit and scenario tests. `purge` then also
   removes the copy of the AppArmor profile text under `/run/workcell-e2e` once no mode uses the

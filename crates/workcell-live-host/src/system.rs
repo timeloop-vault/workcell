@@ -1,8 +1,7 @@
 //! The runner that starts real processes, each in a process group of its own.
 
-use std::io::{self, Read, Write};
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::io::{self, Write};
+use std::process::{Child, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
@@ -10,8 +9,11 @@ use std::time::{Duration, Instant};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
-use crate::runner::{Cmd, Done, RunError, Runner, Stdout};
+use crate::runner::{Cmd, Done, RunError, Runner};
 use crate::signal::{self, Stop};
+use output::{Output, Sink};
+
+mod output;
 
 /// How long a child has to end after SIGTERM before it gets SIGKILL.
 const GRACE: Duration = Duration::from_secs(10);
@@ -20,6 +22,8 @@ enum Event {
     Stop(Stop),
     /// The child has ended and is not reaped yet, or cannot be waited for.
     Exited(io::Result<()>),
+    /// The child has printed more than was to be captured.
+    Overflow,
 }
 
 /// The real [`Runner`]. A SIGKILL of this program leaves a running child behind.
@@ -34,7 +38,7 @@ struct Outcome {
     stop: Option<Stop>,
     status: io::Result<ExitStatus>,
     fed: io::Result<()>,
-    stdout: io::Result<Vec<u8>>,
+    output: io::Result<Output>,
 }
 
 impl System {
@@ -68,20 +72,15 @@ impl System {
 
     /// Serves the child's pipes and waits for its end. Kills its group and reaps it on every
     /// path, and does so before the pipe threads are joined, so that none of them can block.
-    fn follow(&self, child: &mut Child, input: &[u8]) -> Outcome {
+    fn follow(&self, child: &mut Child, input: &[u8], sink: Sink<'_>) -> Outcome {
         let pid = Pid::from_child(child);
-        let (to, from) = (child.stdin.take(), child.stdout.take());
+        let to = child.stdin.take();
         thread::scope(|scope| {
             let writer = spawn(scope, move || {
                 to.map_or(Ok(()), |mut to| to.write_all(input))
             });
-            let reader = spawn(scope, move || {
-                let mut bytes = Vec::new();
-                if let Some(mut from) = from {
-                    from.read_to_end(&mut bytes)?;
-                }
-                Ok(bytes)
-            });
+            let overflow = self.sender.clone();
+            let reader = spawn(scope, move || sink.drain(&overflow));
             let sender = self.sender.clone();
             let watcher = spawn(scope, move || {
                 // The send cannot fail: the receiver outlives this scope.
@@ -99,12 +98,13 @@ impl System {
                 stop,
                 status: waited.and(status),
                 fed: writer.and_then(join),
-                stdout: reader.and_then(join),
+                output: reader.and_then(join),
             }
         })
     }
 
-    /// Waits for the `Exited` event, ending the group if a stop signal comes first.
+    /// Waits for the `Exited` event, ending the group if a stop signal or an overflow comes
+    /// first.
     fn until_exit(&self, group: Pid) -> (Option<Stop>, io::Result<()>) {
         let mut first = None;
         let mut kill_at: Option<Instant> = None;
@@ -119,11 +119,11 @@ impl System {
                 Ok(Event::Exited(waited)) => return (first, waited),
                 Ok(Event::Stop(stop)) if first.is_none() => {
                     first = Some(stop);
-                    // SIGTERM first: `docker run` forwards it to the container, while a killed
-                    // CLI leaves the container running.
-                    let _ = kill_process_group(group, Signal::TERM);
-                    kill_at = Some(Instant::now() + self.grace);
+                    kill_at = Some(self.terminate(group));
                 }
+                Ok(Event::Overflow) if first.is_none() => kill_at = Some(self.terminate(group)),
+                // A stop is already ending the group.
+                Ok(Event::Overflow) => {}
                 // A second signal, or the grace has ended.
                 Ok(Event::Stop(_)) | Err(RecvTimeoutError::Timeout) => {
                     let _ = kill_process_group(group, Signal::KILL);
@@ -136,6 +136,14 @@ impl System {
             }
         }
     }
+
+    /// Sends the group SIGTERM and returns when the grace ends.
+    fn terminate(&self, group: Pid) -> Instant {
+        // SIGTERM first: `docker run` forwards it to the container, while a killed CLI leaves
+        // the container running.
+        let _ = kill_process_group(group, Signal::TERM);
+        Instant::now() + self.grace
+    }
 }
 
 impl Runner for System {
@@ -143,25 +151,12 @@ impl Runner for System {
         if let Some(stop) = self.take_stop() {
             return Err(RunError::Interrupted(stop));
         }
-        let input = cmd.get_stdin();
-        let mut child = Command::new(cmd.get_program())
-            .args(cmd.get_args())
-            .process_group(0)
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(match cmd.get_stdout() {
-                Stdout::Show => Stdio::inherit(),
-                Stdout::Capture => Stdio::piped(),
-            })
-            .spawn()
-            .map_err(|source| RunError::Start {
-                command: cmd.to_string(),
-                source,
-            })?;
-        let outcome = self.follow(&mut child, input.map_or(&[], |i| i.expose()));
+        let (mut child, sink) = output::start(cmd).map_err(|source| RunError::Start {
+            command: cmd.to_string(),
+            source,
+        })?;
+        let input = cmd.get_stdin().map_or(&[][..], |i| i.expose());
+        let outcome = self.follow(&mut child, input, sink);
         if let Some(stop) = outcome.stop {
             return Err(RunError::Interrupted(stop));
         }
@@ -170,21 +165,34 @@ impl Runner for System {
             source,
         };
         let code = outcome.status.map_err(watch)?.code();
-        let stdout = outcome.stdout.map_err(watch)?;
+        let output = outcome.output.map_err(watch)?;
+        // Whatever the code: the output is not the child's, so there is no result.
+        if let Some(limit) = output.over {
+            return Err(RunError::TooMuchOutput {
+                command: cmd.to_string(),
+                limit,
+            });
+        }
         // As with `pipefail`: a failed write matters only if the child claims success.
         if code == Some(0) && outcome.fed.is_err() {
             return Err(RunError::StdinNotTaken {
                 command: cmd.to_string(),
             });
         }
-        Ok(Done { code, stdout })
+        Ok(Done {
+            code,
+            stdout: output.stdout,
+            unsaved: output.unsaved,
+        })
     }
 
     fn take_stop(&mut self) -> Option<Stop> {
-        // Between runs there are only stop events: each run takes its own `Exited`.
+        // Between runs only stop events count. Each run takes its own `Exited`; its `Overflow`
+        // may still be here, if the child ended first. The pipe threads are joined by then, so
+        // nothing more of a run comes in later.
         let mut stops = self.events.try_iter().filter_map(|event| match event {
             Event::Stop(stop) => Some(stop),
-            Event::Exited(_) => None,
+            Event::Exited(_) | Event::Overflow => None,
         });
         let first = stops.next();
         stops.for_each(drop);
@@ -221,6 +229,8 @@ fn wait_unreaped(pid: Pid) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{self, File};
+
     use workcell_testkit::TempDir;
 
     use super::*;
@@ -251,10 +261,18 @@ mod tests {
         script: &str,
         stops: &[Stop],
     ) -> Result<Done, RunError> {
+        stop_command_when_ready(dir, grace, &sh(script).args([dir.path()]), stops)
+    }
+
+    fn stop_command_when_ready(
+        dir: &TempDir,
+        grace: Duration,
+        cmd: &Cmd,
+        stops: &[Stop],
+    ) -> Result<Done, RunError> {
         let (mut system, signals) = System::with_grace(grace);
-        let cmd = sh(script).args([dir.path()]);
         thread::scope(|scope| {
-            let run = scope.spawn(|| system.run(&cmd));
+            let run = scope.spawn(|| system.run(cmd));
             while !dir.join("ready").exists() && !run.is_finished() {
                 thread::sleep(Duration::from_millis(5));
             }
@@ -410,5 +428,129 @@ mod tests {
         send(&signals, Stop::Interrupt);
         let got = check(&mut system, sh("exit 0").stdin(large()));
         assert!(matches!(got, RunError::Interrupted(_)));
+    }
+
+    fn assert_too_much<T: std::fmt::Debug>(got: &Result<T, RunError>, at: usize) {
+        assert!(
+            matches!(got, Err(RunError::TooMuchOutput { limit, .. }) if *limit == at),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn output_at_the_limit_is_taken_and_one_byte_more_is_an_error() {
+        let (mut system, _signals) = System::with_grace(NEVER);
+        let print = || sh("printf 12345");
+        let got = system.check(&print().capture_up_to(5)).unwrap();
+        assert_eq!(got, b"12345");
+        assert_too_much(&system.run(&print().capture_up_to(4)), 4);
+        let failing = sh("printf 12345; exit 3").capture_up_to(4);
+        assert_too_much(&system.run(&failing), 4);
+    }
+
+    #[test]
+    fn an_endless_printer_is_ended() {
+        let (mut system, _signals) = System::with_grace(NEVER);
+        assert_too_much(&system.run(&Cmd::new("yes").capture_up_to(LARGE)), LARGE);
+    }
+
+    #[test]
+    fn an_endless_printer_that_ignores_the_signals_is_killed_when_the_grace_ends() {
+        let (mut system, _signals) = System::with_grace(Duration::ZERO);
+        let script = "trap '' TERM PIPE; while :; do echo x 2>/dev/null; done";
+        assert_too_much(&system.run(&sh(script).capture_up_to(100)), 100);
+    }
+
+    #[test]
+    fn an_endless_printer_gets_sigterm_while_its_pipe_is_open() {
+        let (mut system, _signals) = System::with_grace(NEVER);
+        let dir = TempDir::new("over-term");
+        // A closed pipe would end it by SIGPIPE, before or instead of its trap.
+        let script = r#"trap ': >"$1/termed"; exit 0' TERM; while :; do echo x; done"#;
+        let cmd = sh(script).args([dir.path()]).capture_up_to(100);
+        assert_too_much(&system.run(&cmd), 100);
+        assert!(dir.join("termed").exists());
+    }
+
+    #[test]
+    fn a_stop_after_an_overflow_sends_sigterm_and_wins() {
+        let dir = TempDir::new("over");
+        // The first SIGTERM is the overflow's, the second the stop's.
+        let script = r#"trap '' PIPE
+            trap 'if [ -e "$1/ready" ]; then : >"$1/termed"; exit 0; fi; : >"$1/ready"' TERM
+            printf 12345
+            while :; do sleep 36000 & wait; done"#;
+        let cmd = sh(script).args([dir.path()]).capture_up_to(4);
+        let got = stop_command_when_ready(&dir, NEVER, &cmd, &[Stop::Terminate]);
+        assert_interrupted(&got, Stop::Terminate);
+        assert!(dir.join("termed").exists());
+    }
+
+    #[test]
+    fn an_overflow_leaves_nothing_to_the_next_run() {
+        let (mut system, signals) = System::with_grace(NEVER);
+        // It ends by itself, so its overflow may be read or not.
+        assert_too_much(&system.run(&sh("printf 12345").capture_up_to(4)), 4);
+        assert_eq!(system.check(&sh("echo a").capture()).unwrap(), b"a\n");
+        signals.send(Event::Overflow).ok().unwrap();
+        assert_eq!(system.take_stop(), None);
+        signals.send(Event::Overflow).ok().unwrap();
+        assert_eq!(system.check(&sh("echo b").capture()).unwrap(), b"b\n");
+    }
+
+    #[test]
+    fn an_overflow_error_holds_none_of_the_output() {
+        let (mut system, _signals) = System::with_grace(NEVER);
+        let cmd = sh("cat").stdin(Stdin::new(SECRET)).capture_up_to(8);
+        let error = system.check(&cmd).unwrap_err();
+        assert!(matches!(error, RunError::TooMuchOutput { .. }));
+        for text in [error.to_string(), format!("{error:?}")] {
+            assert!(!text.contains(&SECRET[..8]), "{text}");
+        }
+    }
+
+    /// A new file in `dir`, to save to.
+    fn saved(dir: &TempDir) -> File {
+        File::create(dir.join("saved")).unwrap()
+    }
+
+    #[test]
+    fn save_keeps_stdout_and_stderr_in_order_and_the_exit_code() {
+        let (mut system, _signals) = System::with_grace(NEVER);
+        let dir = TempDir::new("save");
+        let cmd = sh("echo one; echo two >&2; echo three; exit 3").save(saved(&dir));
+        let done = system.run(&cmd).unwrap();
+        assert_eq!(done.code, Some(3));
+        assert!(done.stdout.is_empty() && done.unsaved.is_none());
+        let text = fs::read_to_string(dir.join("saved")).unwrap();
+        assert_eq!(text, "one\ntwo\nthree\n");
+    }
+
+    #[test]
+    fn save_returns_when_the_child_ends_though_its_group_holds_the_pipe() {
+        let (mut system, _signals) = System::with_grace(NEVER);
+        let dir = TempDir::new("save-group");
+        system
+            .check(&sh("sleep 36000 & echo done").save(saved(&dir)))
+            .unwrap();
+        assert_eq!(fs::read_to_string(dir.join("saved")).unwrap(), "done\n");
+    }
+
+    #[test]
+    fn a_save_that_fails_is_reported_and_check_refuses_it() {
+        let (mut system, _signals) = System::with_grace(NEVER);
+        // Every write to it fails: no space left.
+        let full = || File::options().write(true).open("/dev/full").unwrap();
+        let done = system.run(&sh("echo a; exit 3").save(full())).unwrap();
+        assert_eq!(done.code, Some(3));
+        let kind = done.unsaved.map(|e| e.kind());
+        assert_eq!(kind, Some(io::ErrorKind::StorageFull));
+        let got = system.check(&sh("echo a").save(full()));
+        assert!(matches!(got, Err(RunError::NotSaved { .. })), "{got:?}");
+        let got = system.check(&sh("echo a; exit 3").save(full()));
+        assert!(
+            matches!(got, Err(RunError::NotSaved { code: Some(3), .. })),
+            "{got:?}"
+        );
     }
 }

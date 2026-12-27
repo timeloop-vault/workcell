@@ -178,16 +178,16 @@ a scenario from the shell file only when its Rust test exists.
 |---|---|---|---|
 | 178-189 | usage, refused settings (line 189, the old stage name, is removed with R6) | unit: settings; `tests/flows/cli.rs` | 1a |
 | 190-199 | opencode settings, key file | unit: settings, secrets; `tests/flows/cli.rs` | 1a, 2a |
-| 203-221 | container flow, exit codes 0, 1, 3, `all` | scenario: container | 4 |
-| 223-239 | failed start removes the token copy; foreign container and image; token not in output | scenario: container | 4 |
+| 203-221 | container flow, exit codes 0, 1, 3, `all` | scenario: container | 4b |
+| 223-239 | failed start removes the token copy; foreign container and image; token not in output | scenario: container | 4b |
 | 244-266 | pod flow in opencode mode, stdin lines, manifest, `purge` | scenario: pod | 6 |
 | 270-303 | foreign pod and k3s image; seccomp cases; node not Ready; foreign stage dir | `tests/flows/kube.rs`; unit: seccomp, import; scenario: pod | 5a, 5b, 6 |
 | 307-322, 389-428, 544-554 | shared profile, whose load, replace, other name, no hash | `tests/flows/apparmor.rs`; `tests/flows/manifest.rs`; scenario: both modes | 2b, 5a, 6 |
-| 326-336, 565 | cut-off run, failed save | unit: check run | 4 |
+| 326-336, 565 | cut-off run, failed save | `tests/flows/check_run.rs` | 4a |
 | 341-383 | builder: own, foreign, failed create, failed removal | unit: docker | 3a |
 | 432-443, 526-540 | interrupted import, foreign image under our name | unit: import; scenario: pod | 5b, 6 |
-| 446-482 | completed-`up` record, mode mismatch | unit: work dir; scenario: both modes | 1a, 4, 6 |
-| 486-523 | docker or cluster gives no answer | scenario: container, pod | 4, 6 |
+| 446-482 | completed-`up` record, mode mismatch | unit: work dir; scenario: both modes | 1a, 4b, 6 |
+| 486-523 | docker or cluster gives no answer | scenario: container, pod | 4b, 6 |
 | 559-562 | containerd names | unit: import | 5b |
 | 567-572 | `all` exit codes | `tests/flows/teardown.rs` | 1b |
 
@@ -209,41 +209,49 @@ measured.
 | 2b | AppArmor (O9, D5, R13, and its halves of D7, a profile loaded under another name, and D9, the record directory with its profile copy) | `apparmor`, `paths` | 594 / 744 / 4 (measured) | `just check` | no |
 | 3a | Builder and image (O3, O4, D8, the build context rule below table O, and the image and builder parts of D6 and D7) | `docker` | 383 / 640 / 6 (measured) | `just check` | no |
 | 3b | Throwaway containers with their flags, bubblewrap gate (R12), `generate` with the rendered opencode config, stage dir (O2) with its owners and modes | `image_run`, `archive`, `files`, `stage` | 809 / 1059 / 11 (measured, 10 of the code lines a review fix) | `just check` | no |
-| 4 | Container mode: its commands with R8, R10, R11, the check run (E4), token copy (O10, S4), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `check_run`, `commands`, `container.sh`, `test-drivers.sh` | 700 / 900 / 100 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
+| 4a | Check run (E4), token copy (O10, S4) and token state, a limit on captured output, output that is shown and saved (also the image build's) | `check_run`, `token_copy`, `runner`, `system`, `system/output`, `docker`, `image_run`, `settings`, and small parts of `files`, `secrets`, `stage`, `kube`, `lib` | 599 / 862 / 36 (measured) | `just check`, `just stress` | no |
+| 4b | Container mode: its commands with R8, R10, R11, the strict container, when `up` removes the token copy (E1), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `commands`, `main`, `container.sh`, `test-drivers.sh` | 550 / 700 / 100 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
 | 5a | Pod parts, not wired: this host's k3s only (R9), the Ready node query (R8), cluster ownership (O6), Secret (S5, E5), manifest | `kube`, `manifest` | 304 / 440 / 12 (measured) | `just check` | no |
 | 5b | Pod parts, not wired: seccomp (O8, O11, and D9's removal of the profiles directory), import (O7). The query whether a pod still uses the seccomp file goes into `kube` | `kube`, `seccomp`, `import` | 550 / 600 / 10 | `just check` | no |
 | 6 | Pod mode: its commands with R8, R10, R11, E7. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `pod`, `commands`, `run.sh`, `justfile`, `ci.yml` | 550 / 700 / 120 | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
 
 - **Order.** 1a, then 1b. Then 2a, 2b and 3a need only 1b and are independent of each other. 3b
-  needs 2a (it renders the opencode config with 2a's stdin lines) and 3a (the image). Slice 4 needs
-  all of those. Slice 5 needs 1a to 3b and may run beside 4. Slice 6 needs 4 and 5. Slices that run
+  needs 2a (it renders the opencode config with 2a's stdin lines) and 3a (the image). Slice 4a needs
+  all of those, and 4b needs 4a. Slice 5 needs 1a to 3b and may run beside 4a and 4b. Slice 6
+  needs 4b and 5. Slices that run
   beside each other all touch `lib.rs`, so the later one rebases.
 - **Slice 1 was split** on 2026-12-24, because the whole of it would pass the 800 line limit. 1b
   starts from `Claim` in `lib.rs` and `WorkDir` in `work.rs`.
 - **Slices 2 and 3 were split** on 2026-12-24, because 1a alone took 741 code lines against 450
   planned for all of slice 1.
+- **Slice 4 was split** on 2026-12-27: 4a is the parts that need no live run and are not wired in,
+  4b the commands with the wrapper and the live run.
 - **Likely splits.** These are proposals. The room that starts the slice settles it with the owner.
-  Slice 4: first the check run and token copy (E4, O10, S4; not wired), then the commands with the
-  wrapper and the live run. Slice 6 probably fits, as much of it is deletion.
+  Slice 6 probably fits, as much of it is deletion.
 - **Slice 5 was split** on 2026-12-27, because it was over the limit as guessed: 5a is `kube`, the
   Secret and the manifest, 5b is `seccomp` and `import`. 5b needs 5a.
-- **For slice 4:** `up` must clear its completed-`up` record between `Settings::read` and the later
-  refusals (R1, E2). The cleanup it gives to `or_clean_up` removes the token copy and that record,
-  because a signal can still arrive after the record is written. The check run needs a third way to
-  take a child's stdout: shown and saved (E4).
-  Decide there too whether the image build is saved: the shell keeps `build.log` and prints its
-  tail, while `docker::build_image` shows all output and saves none, because docker writes it to
-  stderr, which the runner does not capture (owner, 2026-12-27).
-  Captured output has no size limit yet: give the runner one, so that a container that prints
-  without end cannot use up the host's memory (owner, 2026-12-27).
-- **The bed stays usable after every slice.** Until slice 4 the shell drives both modes and the
-  crate is built and tested but not called. After slice 4 container mode is Rust and pod mode is
+- **For slice 4b:** `up` must clear its completed-`up` record between `Settings::read` and the later
+  refusals (R1, E2). The cleanup it gives to `or_clean_up` removes the token copy
+  (`token_copy::remove`) and that record, because a signal can still arrive after the record is
+  written. `token_copy::make` cleans up nothing after an error, so it must run inside that body.
+  The caller prints the placeholder warning (S6). Its live run is the first proof with real docker
+  of `--init` and `--log-driver none` on the throwaway containers.
+- **Decided in slice 4a** (owner, 2026-12-27): captured output over the limit ends the command and is
+  an error, never a shortened result: 16 MiB, and 512 MiB for a binary read out of the image. The
+  image build is shown and saved in `<work>/build.log`. Throwaway containers run with `--init`, so
+  that SIGTERM ends them, and with `--log-driver none`, so that docker keeps no copy of endless
+  output on the disk.
+  Accepted: output that is shown and saved has no size limit, so an endless check run or build
+  fills the disk until it is stopped; and while the terminal is paused, a stop signal ends the
+  command, but the program waits until the terminal takes output again.
+- **The bed stays usable after every slice.** Until slice 4b the shell drives both modes and the
+  crate is built and tested but not called. After slice 4b container mode is Rust and pod mode is
   shell; `lib.sh` stays for `run.sh`, and the stub tests cover pod mode only. After slice 6 no
   driver logic is shell.
-- **From slice 4 the host needs a Rust toolchain** for container mode, from slice 6 for both.
-  Slice 4 changes the prerequisites in `scripts/live-e2e/README.md`.
+- **From slice 4b the host needs a Rust toolchain** for container mode, from slice 6 for both.
+  Slice 4b changes the prerequisites in `scripts/live-e2e/README.md`.
 - **Shared state.** Labels, marker names and the files under the work dir and
   `/run/workcell-e2e` keep their names and formats until slice 6 has landed, so one mode in
   shell and one in Rust share the AppArmor profile correctly.
 - **Docs.** Each slice updates this document, slice 1a adds the crate to the layout in
-  `AGENTS.md`, and slices 4 and 6 record their live run in the bed's README.
+  `AGENTS.md`, and slices 4b and 6 record their live run in the bed's README.

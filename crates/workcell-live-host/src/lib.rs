@@ -6,6 +6,7 @@
 
 pub mod apparmor;
 pub mod archive;
+pub mod check_run;
 pub mod docker;
 mod files;
 pub mod image_run;
@@ -19,6 +20,7 @@ pub mod signal;
 pub mod stage;
 pub mod system;
 pub mod teardown;
+pub mod token_copy;
 pub mod work;
 
 /// A claim on a thing on the host has four answers. Only `Ours` allows deleting, replacing or

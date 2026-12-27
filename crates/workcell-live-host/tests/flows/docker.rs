@@ -516,6 +516,35 @@ fn a_build_that_fails_or_leaves_no_image_of_ours_is_an_error() {
     }
 }
 
+#[test]
+fn the_build_is_saved_to_a_new_log() {
+    let (tmp, work) = tree();
+    small_repo(tmp.path());
+    let line = default_build(&work);
+    let log = work.path().join("build.log");
+    let elsewhere = tmp.path().join("elsewhere");
+    fs::write(&elsewhere, "kept").unwrap();
+    symlink(&elsewhere, &log).unwrap();
+    for said in ["first build\n", "second\n"] {
+        let script = [OURS_I, (line, Answer::Exit(0, said)), NEW_I];
+        build(&tmp, &work, &script).unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), said);
+        assert_eq!(log.symlink_metadata().unwrap().mode() & 0o7777, 0o600);
+    }
+    assert_eq!(fs::read_to_string(elsewhere).unwrap(), "kept");
+
+    for (code, how) in [
+        (Some(0), "exited with 0, but"),
+        (Some(1), "failed with exit code 1, and"),
+        (None, "was ended by a signal, and"),
+    ] {
+        let script = [OURS_I, (line, Answer::Unsaved(code, ""))];
+        let error = build(&tmp, &work, &script).unwrap_err().to_string();
+        let said = format!("{how} its output was not all saved: ");
+        assert!(error.contains(&said), "{error}");
+    }
+}
+
 fn outcome(got: &Outcome) -> &'static str {
     match got {
         Outcome::Done(_) => "done",

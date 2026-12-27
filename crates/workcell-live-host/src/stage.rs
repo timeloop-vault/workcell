@@ -22,7 +22,7 @@ use crate::work::{WorkDir, is_marker, marker};
 /// The file in the work dir that names the stage dir, written before the stage dir is made.
 const RECORD: &str = "staging";
 /// The uid and gid of agentgateway in the unit (ADR-0022).
-const GATEWAY_ID: u32 = 1001;
+pub(crate) const GATEWAY_ID: u32 = 1001;
 
 /// Why the stage dir cannot be made or written.
 #[derive(Debug, thiserror::Error)]

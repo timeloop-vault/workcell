@@ -20,6 +20,10 @@ const IMAGE_BIN: &str = "/opt/workcell/bin";
 /// The binaries that [`read_binary`] is for.
 pub const BINARIES: [&str; 3] = ["workcell", "agentgateway", "workcell-live-checks"];
 
+/// The most that [`read_binary`] takes. The largest binary, agentgateway, is about 101 MB today:
+/// far over [`crate::runner::CAPTURE_LIMIT`], with room to grow.
+const BINARY_LIMIT: usize = 512 << 20;
+
 /// The directory of the generated tree that holds agentgateway's config.
 pub const GATEWAY_DIR: &str = "agentgateway";
 
@@ -57,10 +61,24 @@ fn at<T>(path: &Path, result: io::Result<T>) -> Result<T, ImageRunError> {
 
 /// `docker run` with the flags of every throwaway container; more options, the image and its
 /// arguments follow.
+///
+/// `--init`: process 1 of a container ignores SIGTERM without a handler, so without an init the
+/// container outlives an ended `docker run`. `--log-driver none`: docker would otherwise keep a
+/// copy of endless output on disk.
 fn docker_run(settings: &Settings) -> Cmd {
     let label = format!("{LABEL_KEY}={}", label_value(settings.bed));
     Cmd::new("docker")
-        .args(["run", "--rm", "--user", "1000:1000", "--cap-drop", "ALL"])
+        .args([
+            "run",
+            "--rm",
+            "--init",
+            "--log-driver",
+            "none",
+            "--user",
+            "1000:1000",
+            "--cap-drop",
+            "ALL",
+        ])
         .args(["--security-opt", "no-new-privileges", "--network", "none"])
         .args(["--read-only", "--label"])
         .args([label])
@@ -194,7 +212,7 @@ pub fn read_binary(
     let cat = docker_run(settings)
         .args(["--entrypoint", "cat", &image.id])
         .args([format!("{IMAGE_BIN}/{name}")])
-        .capture();
+        .capture_up_to(BINARY_LIMIT);
     let bytes = runner.check(&cat)?;
     if bytes.is_empty() {
         return Err(ImageRunError::EmptyBinary(name.to_owned()));

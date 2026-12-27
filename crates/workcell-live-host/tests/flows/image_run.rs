@@ -8,7 +8,7 @@ use workcell_live_host::archive::Tree;
 use workcell_live_host::docker::Image;
 use workcell_live_host::image_run::{BINARIES, ImageRunError, bwrap_gate, generate, read_binary};
 use workcell_live_host::paths::Host;
-use workcell_live_host::runner::RunError;
+use workcell_live_host::runner::{CAPTURE_LIMIT, RunError};
 use workcell_live_host::secrets::Owners;
 use workcell_live_host::settings::{Bed, Settings};
 use workcell_live_host::signal::Stop::Interrupt;
@@ -20,10 +20,10 @@ use crate::fake::{Answer, FAIL, Fake, OK};
 const KEY: &str = "sk-test-not-a-real-key";
 const URL: &str = "http://models.example.com/v1";
 
-const POD: &str = "docker run --rm --user 1000:1000 --cap-drop ALL --security-opt \
-     no-new-privileges --network none --read-only --label workcell-e2e.managed-by=run.sh";
-const CONTAINER: &str = "docker run --rm --user 1000:1000 --cap-drop ALL --security-opt \
-     no-new-privileges --network none --read-only --label workcell-e2e.managed-by=container.sh";
+const POD: &str = "docker run --rm --init --log-driver none --user 1000:1000 \
+     --cap-drop ALL --security-opt no-new-privileges --network none --read-only --label workcell-e2e.managed-by=run.sh";
+const CONTAINER: &str = "docker run --rm --init --log-driver none --user 1000:1000 \
+     --cap-drop ALL --security-opt no-new-privileges --network none --read-only --label workcell-e2e.managed-by=container.sh";
 const GATE: &str = "-v {work}/measured-versions:/measured-versions:ro --entrypoint \
      /opt/workcell/bin/workcell-live-checks sha256:01 bwrap-gate --measured-versions \
      /measured-versions --image";
@@ -193,6 +193,7 @@ fn claude_generate_takes_the_repo_config_and_makes_the_dir_anew() {
     let tree = f.generate(&mut fake).ok().unwrap();
     fake.finish();
     assert!(fake.calls[0].stdin.is_none() && fake.calls[0].captured);
+    assert_eq!(fake.calls[0].limit, Some(CAPTURE_LIMIT));
     let gateway = tree.file("agentgateway/config.yaml");
     assert_eq!(gateway, Some(&b"a: 1\n"[..]));
     let file = f.config().join("workcell.yaml");
@@ -302,6 +303,8 @@ fn each_binary_is_read_unchanged_and_must_not_be_empty() {
             let mut fake = Fake::new(&[(line, answer)]);
             let got = read_binary(&f.settings, &f.image, name, &mut fake);
             assert!(fake.calls[0].stdin.is_none() && fake.calls[0].captured);
+            // 512 MiB: a binary is far over the usual limit.
+            assert_eq!(fake.calls[0].limit, Some(512 << 20));
             got
         };
         let bytes = read(Answer::Exit(0, "\x7fELF\r\n\0")).unwrap();

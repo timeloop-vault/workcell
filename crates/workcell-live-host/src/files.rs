@@ -1,7 +1,7 @@
 //! The files the program reads from the repo and writes on the host. It runs as root, so a new
 //! file follows no link and is never open to others before it has its mode.
 
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -30,6 +30,19 @@ pub(crate) fn write_new(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> 
         .open(path)?;
     file.write_all(bytes)?;
     file.set_permissions(Permissions::from_mode(mode))
+}
+
+/// Makes the file `path`, which must not exist, with mode 0600, open to write and read. A link
+/// is not followed.
+pub(crate) fn create_new(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 /// Removes a file, a link or a directory and all in it, following no link. Nothing there is fine.

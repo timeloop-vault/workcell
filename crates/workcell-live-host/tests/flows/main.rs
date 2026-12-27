@@ -3,6 +3,7 @@
 
 mod aa_kernel;
 mod apparmor;
+mod check_run;
 mod cli;
 mod docker;
 mod fake;
@@ -13,3 +14,4 @@ mod secrets;
 mod signals;
 mod stage;
 mod teardown;
+mod token_copy;

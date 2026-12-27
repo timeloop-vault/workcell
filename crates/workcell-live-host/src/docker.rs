@@ -10,7 +10,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::Claim;
-use crate::files::read_repo_file;
+use crate::files::{create_new, read_repo_file, remove_tree};
 use crate::runner::{Cmd, RunError, Runner};
 use crate::settings::{Bed, Settings};
 use crate::teardown::Outcome;
@@ -252,12 +252,12 @@ pub fn ensure_builder(
 }
 
 /// Builds the bed's image from the cargo inputs of `repo`. A tag that someone else built is not
-/// overwritten.
+/// overwritten. The build is shown and saved to `<work>/build.log`, which is new each time.
 ///
 /// # Errors
 ///
-/// The tag is not ours or that cannot be told, the context cannot be staged, the build fails, or
-/// the built image cannot be proven ours.
+/// The tag is not ours or that cannot be told, the context cannot be staged, the log cannot be
+/// written, the build fails, or the built image cannot be proven ours.
 pub fn build_image(
     builder: &Builder,
     settings: &Settings,
@@ -295,7 +295,10 @@ pub fn build_image(
             format!("NODE_IMAGE={}", settings.node_image),
         ])
         .args([OsString::from(context)]);
-    runner.check(&build)?;
+    let log = work.path().join("build.log");
+    at(&log, remove_tree(&log))?;
+    let file = at(&log, create_new(&log))?;
+    runner.check(&build.save(file))?;
 
     match claim_image(bed, image, runner) {
         Claim::Ours(found) => Ok(found),

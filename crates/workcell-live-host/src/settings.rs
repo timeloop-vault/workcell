@@ -74,6 +74,8 @@ pub struct Settings {
     pub aa_replace: bool,
     pub token_file: PathBuf,
     pub control_url: Option<String>,
+    /// The workflow of check C7 part g. The unit's program checks its form.
+    pub c7_g_workflow: String,
     /// Container mode only; the pod keeps the default.
     pub systempaths: SystemPaths,
     /// Read in opencode mode only, as is `model`.
@@ -174,6 +176,7 @@ impl Settings {
             }
             .into(),
             control_url,
+            c7_g_workflow: or("WCE2E_C7_G_WORKFLOW", "slow")?,
             systempaths,
             upstream: opencode("WORKCELL_E2E_UPSTREAM")?,
             model: opencode("WORKCELL_E2E_MODEL")?,
@@ -305,6 +308,9 @@ mod tests {
             ("workcell-srt", false)
         );
         assert_eq!(pod.egress_wait().unwrap(), 360);
+        assert_eq!(pod.c7_g_workflow, "slow");
+        let env = [("WCE2E_C7_G_WORKFLOW", "other")];
+        assert_eq!(read(Bed::Pod, &env).ok().unwrap().c7_g_workflow, "other");
         // Container mode ignores the mode and the stage dir (R14).
         let env = [
             ("WORKCELL_E2E_MODE", "x"),

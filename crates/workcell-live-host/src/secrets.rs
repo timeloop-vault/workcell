@@ -18,6 +18,11 @@ use crate::settings::{Mode, SettingError, Settings};
 /// What claude mode uses without a token file (S6).
 const PLACEHOLDER: &[u8] = b"workcell-placeholder-not-a-secret";
 
+/// The forge credential of the git route: base64 of the fake
+/// `x-access-token:sk-test-not-a-real-key` that the bed's own forge takes (ADR-0026 wants it
+/// pre-encoded). Not a secret.
+pub const FORGE_BASIC: &str = "eC1hY2Nlc3MtdG9rZW46c2stdGVzdC1ub3QtYS1yZWFsLWtleQ==";
+
 /// The content of the secret file without CR and LF. It has no `Debug`, `Display`, `Clone`, `Deref`
 /// or `AsRef`, so it cannot get into output or be copied by accident (S2).
 ///

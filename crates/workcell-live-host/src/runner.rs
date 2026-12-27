@@ -3,6 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs::File;
 use std::io;
 
 use crate::signal::Stop;
@@ -24,13 +25,18 @@ impl Stdin {
     }
 }
 
-/// Where the child's stdout goes. Its stderr is always ours.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The most that [`Cmd::capture`] takes: tool answers and the generated tree.
+pub const CAPTURE_LIMIT: usize = 16 << 20;
+
+/// Where the child's stdout goes. Its stderr is ours, except with [`Stdout::Save`].
+#[derive(Debug)]
 pub enum Stdout {
     /// To our stdout.
     Show,
-    /// Into [`Done::stdout`].
-    Capture,
+    /// Into [`Done::stdout`]; more than `limit` bytes is an error.
+    Capture { limit: usize },
+    /// To our stdout and into the file, the child's stderr too.
+    Save(File),
 }
 
 /// One command to run. No `Debug`, as [`Stdin`] has none; `Display` leaves stdin out.
@@ -66,9 +72,24 @@ impl Cmd {
         self
     }
 
+    /// Captures stdout, up to [`CAPTURE_LIMIT`].
     #[must_use]
-    pub fn capture(mut self) -> Self {
-        self.stdout = Stdout::Capture;
+    pub fn capture(self) -> Self {
+        self.capture_up_to(CAPTURE_LIMIT)
+    }
+
+    /// Captures stdout, up to `limit` bytes.
+    #[must_use]
+    pub fn capture_up_to(mut self, limit: usize) -> Self {
+        self.stdout = Stdout::Capture { limit };
+        self
+    }
+
+    /// Shows stdout and saves it to `file`, with stderr merged into it in order: what the
+    /// program, such as docker, says there belongs in the saved run.
+    #[must_use]
+    pub fn save(mut self, file: File) -> Self {
+        self.stdout = Stdout::Save(file);
         self
     }
 
@@ -89,8 +110,8 @@ impl Cmd {
     }
 
     #[must_use]
-    pub fn get_stdout(&self) -> Stdout {
-        self.stdout
+    pub fn get_stdout(&self) -> &Stdout {
+        &self.stdout
     }
 }
 
@@ -111,6 +132,8 @@ pub struct Done {
     pub code: Option<i32>,
     /// Empty unless the command was to be captured.
     pub stdout: Vec<u8>,
+    /// Why the saved file is incomplete. `None` unless the command was to be saved.
+    pub unsaved: Option<io::Error>,
 }
 
 /// Why a command gave no usable result. No variant holds stdin or captured output.
@@ -126,12 +149,28 @@ pub enum RunError {
     StdinNotTaken { command: String },
     #[error("cannot follow {command}: {source}")]
     Watch { command: String, source: io::Error },
+    #[error("{command} printed more than {limit} bytes")]
+    TooMuchOutput { command: String, limit: usize },
+    #[error("{command} {} its output was not all saved: {source}", before_unsaved(*.code))]
+    NotSaved {
+        command: String,
+        code: Option<i32>,
+        source: io::Error,
+    },
 }
 
 fn ending(code: Option<i32>) -> String {
     match code {
         Some(code) => format!("failed with exit code {code}"),
         None => "was ended by a signal".to_owned(),
+    }
+}
+
+/// The end of a command, as the first half of [`RunError::NotSaved`].
+fn before_unsaved(code: Option<i32>) -> String {
+    match code {
+        Some(0) => "exited with 0, but".to_owned(),
+        _ => format!("{}, and", ending(code)),
     }
 }
 
@@ -143,8 +182,8 @@ pub trait Runner {
     ///
     /// # Errors
     ///
-    /// The command cannot be started or followed, it did not take its stdin, or a stop signal
-    /// interrupted it.
+    /// The command cannot be started or followed, it did not take its stdin, it printed more
+    /// than was to be captured, or a stop signal interrupted it.
     fn run(&mut self, cmd: &Cmd) -> Result<Done, RunError>;
 
     /// Takes the stop signals that arrived while no command ran and returns the first.
@@ -154,12 +193,18 @@ pub trait Runner {
     ///
     /// # Errors
     ///
-    /// Those of [`Runner::run`], and [`RunError::Failed`] for any other end.
+    /// Those of [`Runner::run`], [`RunError::NotSaved`] if the output was to be saved and is not
+    /// all there, however the command ended, and [`RunError::Failed`] for any other end.
     fn check(&mut self, cmd: &Cmd) -> Result<Vec<u8>, RunError> {
         let done = self.run(cmd)?;
-        match done.code {
-            Some(0) => Ok(done.stdout),
-            code => Err(RunError::Failed {
+        match (done.code, done.unsaved) {
+            (code, Some(source)) => Err(RunError::NotSaved {
+                command: cmd.to_string(),
+                code,
+                source,
+            }),
+            (Some(0), None) => Ok(done.stdout),
+            (code, None) => Err(RunError::Failed {
                 command: cmd.to_string(),
                 code,
             }),
@@ -216,6 +261,37 @@ mod tests {
                     source: source(),
                 },
                 "cannot follow tool arg: no",
+            ),
+            (
+                RunError::TooMuchOutput {
+                    command: command(),
+                    limit: 16,
+                },
+                "tool arg printed more than 16 bytes",
+            ),
+            (
+                RunError::NotSaved {
+                    command: command(),
+                    code: Some(0),
+                    source: source(),
+                },
+                "tool arg exited with 0, but its output was not all saved: no",
+            ),
+            (
+                RunError::NotSaved {
+                    command: command(),
+                    code: Some(3),
+                    source: source(),
+                },
+                "tool arg failed with exit code 3, and its output was not all saved: no",
+            ),
+            (
+                RunError::NotSaved {
+                    command: command(),
+                    code: None,
+                    source: source(),
+                },
+                "tool arg was ended by a signal, and its output was not all saved: no",
             ),
         ];
         for (error, text) in cases {

@@ -1,6 +1,7 @@
 //! A scripted [`Runner`]: no test that uses it starts a process.
 
 use std::collections::VecDeque;
+use std::io::{self, Write};
 
 use workcell_live_host::runner::{Cmd, Done, RunError, Runner, Stdout};
 use workcell_live_host::signal::Stop;
@@ -8,8 +9,11 @@ use workcell_live_host::signal::Stop;
 /// How the fake answers one command.
 #[derive(Debug, Clone, Copy)]
 pub enum Answer {
-    /// The exit code, and the stdout that a capturing command gets.
+    /// The exit code, and the stdout that a capturing command gets and a saving one saves.
     Exit(i32, &'static str),
+    /// As `Exit`, but a saving command reports that its file is incomplete. No code: a signal
+    /// ended it.
+    Unsaved(Option<i32>, &'static str),
     /// The program cannot be started.
     NoStart,
     /// A stop signal interrupts the command.
@@ -29,6 +33,8 @@ pub struct Call {
     pub args: Vec<String>,
     pub stdin: Option<Vec<u8>>,
     pub captured: bool,
+    /// The most that a capturing command takes.
+    pub limit: Option<usize>,
 }
 
 pub struct Fake {
@@ -78,7 +84,11 @@ impl Runner for Fake {
             return Err(RunError::Interrupted(stop));
         }
         let line = cmd.to_string();
-        let captured = cmd.get_stdout() == Stdout::Capture;
+        let limit = match cmd.get_stdout() {
+            &Stdout::Capture { limit } => Some(limit),
+            Stdout::Show | Stdout::Save(_) => None,
+        };
+        let captured = limit.is_some();
         self.calls.push(Call {
             program: cmd.get_program().to_string_lossy().into_owned(),
             args: cmd
@@ -88,17 +98,33 @@ impl Runner for Fake {
                 .collect(),
             stdin: cmd.get_stdin().map(|stdin| stdin.expose().to_vec()),
             captured,
+            limit,
         });
         let Some((expected, answer)) = self.script.pop_front() else {
             panic!("unexpected command `{line}`: the script has ended");
         };
         assert_eq!(line, expected, "unexpected command");
-        let done = |code, stdout: &str| Done {
-            code: Some(code),
-            stdout: if captured { stdout.into() } else { Vec::new() },
+        let done = |code, text: &str| {
+            if let Stdout::Save(file) = cmd.get_stdout() {
+                let mut file = file;
+                file.write_all(text.as_bytes()).unwrap();
+            }
+            Done {
+                code: Some(code),
+                stdout: if captured { text.into() } else { Vec::new() },
+                unsaved: None,
+            }
         };
         match answer {
-            Answer::Exit(code, stdout) => Ok(done(code, stdout)),
+            Answer::Exit(code, text) => Ok(done(code, text)),
+            Answer::Unsaved(code, text) => {
+                assert!(matches!(cmd.get_stdout(), Stdout::Save(_)), "not saved");
+                Ok(Done {
+                    code,
+                    unsaved: Some(io::ErrorKind::StorageFull.into()),
+                    ..done(0, text)
+                })
+            }
             Answer::NoStart => Err(RunError::Start {
                 command: line,
                 source: std::io::ErrorKind::NotFound.into(),

@@ -148,7 +148,11 @@ impl Runner for Kernel {
 
 fn exit(code: i32) -> Done {
     let (code, stdout) = (Some(code), Vec::new());
-    Done { code, stdout }
+    Done {
+        code,
+        stdout,
+        unsaved: None,
+    }
 }
 
 pub fn chmod(path: &Path, mode: u32) {

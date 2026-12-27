@@ -14,9 +14,10 @@ use base64::engine::general_purpose::STANDARD;
 use crate::Claim;
 use crate::docker::{LABEL_KEY, label_value};
 use crate::runner::{Cmd, RunError, Runner, Stdin};
-use crate::secrets::Token;
+use crate::secrets::{FORGE_BASIC, Token};
 use crate::settings::Bed;
 use crate::teardown::{Outcome, say};
+use crate::token_copy::STATE;
 use crate::work::WorkDir;
 
 /// The name of the bed's pod.
@@ -24,13 +25,6 @@ pub const POD: &str = "wce2e";
 
 /// The name of the bed's Secret.
 pub const SECRET: &str = "wce2e-model-token";
-
-/// The record of the token state, in the work dir.
-const RECORD: &str = "token-state";
-
-/// The base64 of the fake credential of the bed's own git forge (`FORGE_BASIC` in
-/// `scripts/live-e2e/lib.sh`). Not a secret.
-const FORGE_BASIC: &str = "eC1hY2Nlc3MtdG9rZW46c2stdGVzdC1ub3QtYS1yZWFsLWtleQ==";
 
 /// A command for the k3s of this host: the only place that builds a cluster command. The flags
 /// beat `KUBECONFIG`, the file's current context and its namespace (R9). Without the file the
@@ -169,7 +163,7 @@ pub fn create_secret(
         Claim::Unknown(why) => return Err(KubeError::Unknown(why)),
     }
     let state = token.state.as_str();
-    let path = work.path().join(RECORD);
+    let path = work.path().join(STATE);
     fs::write(&path, format!("{state}\n")).map_err(|source| KubeError::Io { path, source })?;
     // Every value put in is a constant or base64, so none needs escaping.
     let manifest = Stdin::new(format!(

@@ -197,7 +197,8 @@ impl Fixture {
         };
         let line = |name| {
             let line = format!(
-                "docker run --rm --user 1000:1000 --cap-drop ALL --security-opt \
+                "docker run --rm --init --log-driver none --user 1000:1000 --cap-drop ALL \
+                 --security-opt \
                  no-new-privileges --network none --read-only --label \
                  workcell-e2e.managed-by={label} --entrypoint cat sha256:01 /opt/workcell/bin/{name}"
             );
