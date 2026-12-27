@@ -178,7 +178,7 @@ a scenario from the shell file only when its Rust test exists.
 | 223-239 | failed start removes the token copy; foreign container and image; token not in output | scenario: container | 4 |
 | 244-266 | pod flow in opencode mode, stdin lines, manifest, `purge` | scenario: pod | 6 |
 | 270-303 | foreign pod and k3s image; seccomp cases; node not Ready; foreign stage dir | unit: kube, seccomp, import; scenario: pod | 5, 6 |
-| 307-322, 389-428, 544-554 | shared profile, whose load, replace, other name, no hash | unit: apparmor, manifest; scenario: both modes | 2b, 5, 6 |
+| 307-322, 389-428, 544-554 | shared profile, whose load, replace, other name, no hash | `tests/flows/apparmor.rs`; unit: manifest; scenario: both modes | 2b, 5, 6 |
 | 326-336, 565 | cut-off run, failed save | unit: check run | 4 |
 | 341-383 | builder: own, foreign, failed create, failed removal | unit: docker | 3a |
 | 432-443, 526-540 | interrupted import, foreign image under our name | unit: import; scenario: pod | 5, 6 |
@@ -202,7 +202,7 @@ measured.
 | 1a | Crate, settings and guards (R1-R6), work dir and completed-`up` record (O1, E2) | `Cargo.toml`, `main`, `lib`, `settings`, `paths`, `work` | 741 / 519 / 24 (measured) | `just check` | no |
 | 1b | Command runner and fake, step list, `all` and signals (D2, E1, E3) | `runner`, `system`, `signal`, `teardown` | 740 / 1043 / 41 (measured) | `just check`, `just stress` | no |
 | 2a | Secrets (S1, S2, S3, S6) | `secrets` | 350 / 400 / 30 | `just check` | no |
-| 2b | AppArmor (O9, D5, R13, and its halves of D7, a profile loaded under another name, and D9, the record directory with its profile copy) | `apparmor` | 450 / 550 / 30 | `just check` | no |
+| 2b | AppArmor (O9, D5, R13, and its halves of D7, a profile loaded under another name, and D9, the record directory with its profile copy) | `apparmor`, `paths` | 594 / 744 / 4 (measured) | `just check` | no |
 | 3a | Builder and image (O3, O4, D8, the build context rule below table O, and the image and builder parts of D6 and D7) | `docker` | 450 / 550 / 30 | `just check` | no |
 | 3b | Throwaway containers with their flags, bubblewrap gate (R12), `generate` with the rendered opencode config, stage dir (O2) with its owners and modes | `image_run`, `stage` | 450 / 550 / 30 | `just check` | no |
 | 4 | Container mode: its commands with R8, R10, R11, the check run (E4), token copy (O10, S4), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `check_run`, `commands`, `container.sh`, `test-drivers.sh` | 700 / 900 / 100 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |

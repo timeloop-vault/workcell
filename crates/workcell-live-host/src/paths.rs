@@ -13,6 +13,12 @@ pub struct Host {
     pub trust_root: PathBuf,
     /// The directory that holds the pod stage dir.
     pub var_tmp: PathBuf,
+    /// The kernel's list of the loaded `AppArmor` profiles.
+    pub aa_profiles: PathBuf,
+    /// The kernel's directory with one subdirectory per loaded `AppArmor` profile.
+    pub aa_policy: PathBuf,
+    /// Where the bed records its `AppArmor` loads, one directory per profile name.
+    pub aa_records: PathBuf,
 }
 
 impl Host {
@@ -23,6 +29,9 @@ impl Host {
             root_uid: 0,
             trust_root: PathBuf::from("/"),
             var_tmp: PathBuf::from("/var/tmp"),
+            aa_profiles: PathBuf::from("/sys/kernel/security/apparmor/profiles"),
+            aa_policy: PathBuf::from("/sys/kernel/security/apparmor/policy/profiles"),
+            aa_records: PathBuf::from("/run/workcell-e2e/apparmor"),
         }
     }
 }

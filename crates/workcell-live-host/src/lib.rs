@@ -4,6 +4,7 @@
 //! judges every check. It only runs on Linux; elsewhere this library is empty.
 #![cfg(unix)]
 
+pub mod apparmor;
 pub mod paths;
 pub mod runner;
 pub mod settings;

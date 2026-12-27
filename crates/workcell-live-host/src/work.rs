@@ -56,7 +56,7 @@ fn marker(bed: Bed) -> &'static str {
 }
 
 /// Whether `file` is there as a regular file. A link does not count.
-fn is_marker(file: &Path) -> io::Result<bool> {
+pub(crate) fn is_marker(file: &Path) -> io::Result<bool> {
     match file.symlink_metadata() {
         Ok(meta) => Ok(meta.is_file()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
