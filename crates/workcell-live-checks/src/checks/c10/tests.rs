@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use super::*;
+use crate::items::ItemState;
 use crate::secrets::Secrets;
 use crate::settings::{Bed as BedKind, CheckSettings};
 use crate::verdict::Status;

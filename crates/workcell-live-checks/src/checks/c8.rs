@@ -17,16 +17,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::fmt::Display;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use workcell_engine::{EngineConfig, SandboxConfig};
 
+use super::shared::{
+    Finding, RunView, control_failed, found_serve, judged, output_of, probe, probe_as, ran,
+};
 use super::{API_TOKEN_FILE, CheckContext};
 use crate::api::{Api, RunState, SERVE_PORT};
 use crate::http::{self, HttpError, Request, Response};
@@ -98,55 +99,6 @@ const ALLOWED: &[&str] = &[
     "ftp_proxy",
     "grpc_proxy",
 ];
-
-/// What one assertion or control found.
-type Finding = (&'static str, ItemState, String);
-
-fn judged(item: &'static str, holds: bool, detail: String) -> Finding {
-    let state = if holds {
-        ItemState::Ok
-    } else {
-        ItemState::Failed
-    };
-    (item, state, detail)
-}
-
-fn control_failed(item: &'static str, detail: String) -> Finding {
-    (item, ItemState::ControlFailed, detail)
-}
-
-/// One run of a `c8-*` workflow that ended.
-pub(super) struct RunView {
-    pub(super) state: RunState,
-    pub(super) error: String,
-    pub(super) output: Value,
-}
-
-impl RunView {
-    pub(super) fn stdout(&self) -> &str {
-        self.output["stdout"].as_str().unwrap_or_default()
-    }
-
-    fn lines(&self) -> Vec<&str> {
-        self.stdout()
-            .split('\n')
-            .filter(|l| !l.is_empty())
-            .collect()
-    }
-
-    fn completed_with(&self, lines: &[&str]) -> bool {
-        self.state == RunState::Completed && self.lines() == lines
-    }
-
-    pub(super) fn word(&self) -> &'static str {
-        match self.state {
-            RunState::Running => "running",
-            RunState::Completed => "completed",
-            RunState::Failed => "failed",
-            RunState::Interrupted => "interrupted",
-        }
-    }
-}
 
 /// A value as evidence shows it.
 fn show(value: impl Into<Value>) -> String {
@@ -642,51 +594,6 @@ fn judge_output(run: &RunView) -> Finding {
     judged("I", holds, detail)
 }
 
-/// A command's end and trimmed stdout.
-struct Ran {
-    code: Option<i32>,
-    out: String,
-}
-
-fn ran(argv: &[OsString]) -> Result<Ran, String> {
-    let name = argv[0].to_string_lossy();
-    let output = Command::new(&argv[0])
-        .args(&argv[1..])
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run {name}: {e}"))?;
-    Ok(Ran {
-        code: output.status.code(),
-        out: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-    })
-}
-
-/// The stdout of a command that must succeed. Its arguments and messages are not repeated.
-pub(super) fn output_of(argv: &[OsString]) -> Result<String, String> {
-    let ran = ran(argv)?;
-    match ran.code {
-        Some(0) => Ok(ran.out),
-        code => Err(format!(
-            "{} failed (exit {})",
-            argv[0].to_string_lossy(),
-            code.map_or_else(|| "by a signal".into(), |c| c.to_string())
-        )),
-    }
-}
-
-/// This binary's probe, as `drop` (a `setpriv` line that ends in `--`, or nothing) says.
-fn probe_as(mut drop: Vec<OsString>, what: &str, argument: &str) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
-    drop.push(exe.into_os_string());
-    drop.extend([PROBE, what, argument].map(OsString::from));
-    output_of(&drop)
-}
-
-pub(super) fn probe(identity: Identity, what: &str, argument: &str) -> Result<String, String> {
-    probe_as(identity.argv(Vec::<OsString>::new()), what, argument)
-}
-
 /// Serve holds SETUID and SETGID, so the reader of its environment needs both too, or the kernel
 /// refuses `/proc/<pid>/environ` even to the same uid.
 fn serve_with_its_caps() -> Vec<OsString> {
@@ -1040,17 +947,6 @@ impl Bed<'_, '_> {
         if let Some(run) = self.workflow("I", "c8-output", None, || {}) {
             self.report.record([judge_output(&run)]);
         }
-    }
-}
-
-/// Serve's process. Without it no run can be followed, and a failed lookup is not "gone".
-pub(super) fn found_serve<E: Display>(
-    found: Result<Option<ProcessId>, E>,
-) -> Result<ProcessId, String> {
-    match found {
-        Ok(Some(serve)) => Ok(serve),
-        Ok(None) => Err("serve's process was not found".into()),
-        Err(error) => Err(error.to_string()),
     }
 }
 

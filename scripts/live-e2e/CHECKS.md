@@ -561,7 +561,7 @@ F, H), `stop.rs` (G), `mod.rs`.
 
 ## Check 8: command step
 
-43 inventory rows. Code: `checks/c8.rs`.
+43 inventory rows. Code: `checks/c8.rs`, `checks/shared.rs`.
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
 | --- | --- | --- | --- | --- |
@@ -629,14 +629,14 @@ after restoring.
 **Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24.** The verdict logic is
 in pure functions, with unit tests in `checks/c9/tests.rs`.
 
-Code: `checks/c9.rs`, workflows `c9-*.yaml`. The check runs as root; the event log's API token and
-the step's settings are read as uid 1002, the forge's log and repository as uid 1003, the secret
-file as uid 1001.
+Code: `checks/c9.rs`, `checks/shared.rs`, workflows `c9-*.yaml`. The check runs as root; the event
+log's API token and the step's settings are read as uid 1002, the forge's log and repository as uid
+1003, the secret file as uid 1001.
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
 | --- | --- | --- | --- | --- |
 | C9-01 | the engine config has the git route `git-route.workcell.internal:4101`, else FAIL with the reason | setup | `routed_config` | new |
-| C9-02 | serve's process found, else FAIL | setup | `c8::found_serve` | new |
+| C9-02 | serve's process found, else FAIL | setup | `shared::found_serve` | new |
 | C9-03 | API token read as 1002; without it every item that needs a run is NOT RUN | notrun | `run`, `Bed::workflow` | new |
 | C9-04 | 4000 and 4101 listen on 127.0.0.1 only, from `/proc/net/tcp` and `tcp6` | assert A | `listening`, `judge_listener` | new |
 | C9-05 | a table that cannot be read, or no listener on the port | notrun A | `judge_listener` | new |
@@ -707,16 +707,17 @@ Covered in part only:
   agent step. They are tied to a real step only through B's byte comparison.
 - No item covers submodules. Product tests do (rows C10-22 and C10-24).
 
-Code: `checks/c10.rs`, `checks/c10/probe.rs`, workflows `c10-*.yaml`. The check runs as root; the
-helper, every read of a repository and the probes run as uid 1000; the API token and the step's
-settings are read as uid 1002. Copies and probe sessions are under `/var/lib/wce2e/probe`, outside
-the workspace, so that no later agent step has them in the guard's reach. srt is started by a
-process that is uid 1000 already, as only that uid can enter a probe session's start directory.
-"Hardening variables" are a mirror of the private `HARDENING_ENV` of the engine's `command.rs`.
+Code: `checks/c10.rs`, `checks/c10/probe.rs`, `checks/shared.rs`, workflows `c10-*.yaml`. The check
+runs as root; the helper, every read of a repository and the probes run as uid 1000; the API token
+and the step's settings are read as uid 1002. Copies and probe sessions are under
+`/var/lib/wce2e/probe`, outside the workspace, so that no later agent step has them in the guard's
+reach. srt is started by a process that is uid 1000 already, as only that uid can enter a probe
+session's start directory. "Hardening variables" are a mirror of the private `HARDENING_ENV` of the
+engine's `command.rs`.
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
 | --- | --- | --- | --- | --- |
-| C10-01 | the engine config is read, serve's process is found, else FAIL | setup | `run`, `c8::found_serve` | new |
+| C10-01 | the engine config is read, serve's process is found, else FAIL | setup | `run`, `shared::found_serve` | new |
 | C10-02 | what an earlier, killed run of this check left (`c10-*`) is removed | setup | `sweep` | new |
 | C10-03 | a command step makes `repo` (two branches, `extensions.worktreeConfig`, no `.git/hooks`). A failure makes A to F NOT RUN | setup | `Bed::setup`, `c10-setup.yaml` | new |
 | C10-04 | the guard, started through `setpriv` as 1000 with only `PATH`, exits 0 and its `deny_write` is exactly `.git/config`, `hooks`, `commondir`, `config.worktree` | assert A | `guard`, `parse_reply`, `judge_plan` | new |

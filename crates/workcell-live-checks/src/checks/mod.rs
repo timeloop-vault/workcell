@@ -17,6 +17,7 @@ pub(crate) mod c6;
 pub(crate) mod c7;
 mod c8;
 mod c9;
+mod shared;
 
 pub(crate) use c2::{HELPER as C2_HELPER, helper as c2_helper};
 #[cfg(unix)]

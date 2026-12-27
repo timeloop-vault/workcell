@@ -28,7 +28,9 @@ use workcell_engine::acp::srt_settings_json;
 use workcell_engine::{EngineConfig, SandboxConfig, is_loopback_entry};
 
 use super::c3::{Direct, Http, direct_connect, request};
-use super::c8::{self, RunView};
+use super::shared::{
+    Finding, RunView, control_failed, found_serve, judged, output_of, probe, short, unseen,
+};
 use super::{API_TOKEN_FILE, CheckContext, c2};
 use crate::api::{Api, RunState, SERVE_PORT};
 use crate::forge;
@@ -102,26 +104,6 @@ const LISTS: [(&str, bool, bool); 3] = [
     ("forge", true, false),
     ("forge-model", true, true),
 ];
-
-/// What one assertion or control found.
-type Finding = (&'static str, ItemState, String);
-
-fn judged(item: &'static str, holds: bool, detail: String) -> Finding {
-    let state = if holds {
-        ItemState::Ok
-    } else {
-        ItemState::Failed
-    };
-    (item, state, detail)
-}
-
-fn unseen(item: &'static str, detail: String) -> Finding {
-    (item, ItemState::NotObserved, detail)
-}
-
-fn control_failed(item: &'static str, detail: String) -> Finding {
-    (item, ItemState::ControlFailed, detail)
-}
 
 /// The `name=value` lines of a step's output.
 fn facts(text: &str) -> HashMap<&str, &str> {
@@ -358,10 +340,6 @@ fn not_completed(item: &'static str, run: &Result<RunView, String>) -> Option<Fi
         )),
         Ok(_) => None,
     }
-}
-
-fn short(text: &str) -> String {
-    text.chars().take(300).collect()
 }
 
 fn judge_clone(run: &Result<RunView, String>, new: &Result<Vec<Hit>, String>) -> Finding {
@@ -1060,7 +1038,7 @@ fn open_outside(ports: &[u16]) -> Vec<(u16, Result<String, String>)> {
     ports
         .iter()
         .map(|&port| {
-            let answer = c8::probe(Identity::Harness, "connect", &port.to_string());
+            let answer = probe(Identity::Harness, "connect", &port.to_string());
             (port, answer)
         })
         .collect()
@@ -1157,7 +1135,7 @@ impl Bed<'_, '_> {
     }
 
     fn no_credential(&mut self) {
-        let real = c8::probe(Identity::Gateway, "token", FORGE_SECRET)
+        let real = probe(Identity::Gateway, "token", FORGE_SECRET)
             .map(|found| found == forge::basic_value());
         let input = json!({"dir": self.id("c9-credential"), "probe": self.exe});
         let run = self.workflow("c9-credential", &input, || {});
@@ -1194,17 +1172,17 @@ impl Bed<'_, '_> {
                 return;
             }
             // The step writes its TMPDIR there once it runs, so its settings file is written.
-            let Ok(tmp) = c8::probe(Identity::Serve, "token", &ready) else {
+            let Ok(tmp) = probe(Identity::Serve, "token", &ready) else {
                 return;
             };
             settings = Some(Path::new(&tmp).parent().map_or_else(
                 || Err("the step's TMPDIR has no parent".to_owned()),
                 |session| {
                     let path = session.join(file);
-                    c8::probe(Identity::Serve, "token", &path.to_string_lossy())
+                    probe(Identity::Serve, "token", &path.to_string_lossy())
                 },
             ));
-            released = c8::output_of(&Identity::Serve.argv(["touch", release.as_str()]));
+            released = output_of(&Identity::Serve.argv(["touch", release.as_str()]));
         });
         if let Err(why) = released {
             self.context
@@ -1282,7 +1260,7 @@ impl Bed<'_, '_> {
     /// The probe under srt with each list, the session and its settings made by the harness uid.
     fn under_lists(&self, root: &str) -> Result<Vec<Result<String, String>>, String> {
         let exe = self.exe.as_str();
-        c8::output_of(&Identity::Harness.argv([exe, PROBE, "lists", root]))?;
+        output_of(&Identity::Harness.argv([exe, PROBE, "lists", root]))?;
         let config = load_config(Path::new(ENGINE_CONFIG)).map_err(|e| e.to_string())?;
         let session = bed_session(&config, Path::new(root))?;
         let path_variable = std::env::var_os("PATH").ok_or("PATH is not set")?;
@@ -1322,12 +1300,8 @@ impl Bed<'_, '_> {
         let outputs = self.under_lists(&root);
         let exe = self.exe.as_str();
         // What stays behind is harmless and is not judged.
-        let _ = c8::output_of(&Identity::Harness.argv([
-            exe,
-            c2::HELPER,
-            "remove-session",
-            root.as_str(),
-        ]));
+        let _ =
+            output_of(&Identity::Harness.argv([exe, c2::HELPER, "remove-session", root.as_str()]));
         match outputs {
             Ok(outputs) => {
                 for ((list, ..), output) in LISTS.iter().zip(&outputs) {
@@ -1344,7 +1318,7 @@ impl Bed<'_, '_> {
     /// Removes what the steps and this check made in the workspace.
     fn clean(&mut self) {
         let ours = format!("c9-*-{:x}*", self.stamp);
-        let removed = c8::output_of(&Identity::Harness.argv([
+        let removed = output_of(&Identity::Harness.argv([
             "find",
             WORKSPACE,
             "-mindepth",
@@ -1395,14 +1369,14 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
         Err(why) => return fail(context, why),
     };
     let procs = Procs::default();
-    let serve = match c8::found_serve(procs.serve(Path::new(STATE))) {
+    let serve = match found_serve(procs.serve(Path::new(STATE))) {
         Ok(serve) => serve,
         Err(why) => return fail(context, why),
     };
     let Ok(Ok(exe)) = std::env::current_exe().map(|exe| exe.into_os_string().into_string()) else {
         return fail(context, "this program's path cannot be told".into());
     };
-    let api = c8::probe(Identity::Serve, "token", API_TOKEN_FILE)
+    let api = probe(Identity::Serve, "token", API_TOKEN_FILE)
         .and_then(|token| Api::new(SERVE_PORT, &token).map_err(|e| e.to_string()));
     let mut bed = Bed {
         context,

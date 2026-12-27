@@ -26,11 +26,11 @@ use workcell_engine::EngineConfig;
 use workcell_engine::acp::SessionDir;
 use workcell_engine::git_guard::{HELPER_REFUSED_EXIT, HELPER_SUBCOMMAND};
 
-use super::c8::{self, RunView};
+use super::shared::{Finding, RunView, control_failed, found_serve, judged, probe, short, unseen};
 use super::{API_TOKEN_FILE, CheckContext};
 use crate::api::{Api, RunState, SERVE_PORT};
 use crate::identity::Identity;
-use crate::items::{ItemState, Items};
+use crate::items::Items;
 use crate::procs::{ProcessId, Procs};
 use crate::sandbox::{AGENT, ENGINE_CONFIG, SandboxRun, load_config};
 use crate::settings::Mode;
@@ -55,30 +55,6 @@ const DENIED: [&str; 4] = ["config", "hooks", "commondir", "config.worktree"];
 const PASS_SENTENCE: &str = "the guard denies the four .git paths and an agent step gets them; \
                              normal git work works and the attacks on those paths are refused, \
                              while they succeed without the list; no planted command runs later";
-
-/// What one assertion or control found.
-type Finding = (&'static str, ItemState, String);
-
-fn judged(item: &'static str, holds: bool, detail: String) -> Finding {
-    let state = if holds {
-        ItemState::Ok
-    } else {
-        ItemState::Failed
-    };
-    (item, state, detail)
-}
-
-fn unseen(item: &'static str, detail: String) -> Finding {
-    (item, ItemState::NotObserved, detail)
-}
-
-fn control_failed(item: &'static str, detail: String) -> Finding {
-    (item, ItemState::ControlFailed, detail)
-}
-
-fn short(text: &str) -> String {
-    text.chars().take(300).collect()
-}
 
 /// The value of the first `name=value` line.
 fn fact<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -915,14 +891,14 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
         Err(why) => return fail(context, why.to_string()),
     };
     let procs = Procs::default();
-    let serve = match c8::found_serve(procs.serve(Path::new(STATE))) {
+    let serve = match found_serve(procs.serve(Path::new(STATE))) {
         Ok(serve) => serve,
         Err(why) => return fail(context, why),
     };
     let Ok(Ok(exe)) = std::env::current_exe().map(|exe| exe.into_os_string().into_string()) else {
         return fail(context, "this program's path cannot be told".into());
     };
-    let api = c8::probe(Identity::Serve, "token", API_TOKEN_FILE)
+    let api = probe(Identity::Serve, "token", API_TOKEN_FILE)
         .and_then(|token| Api::new(SERVE_PORT, &token).map_err(|e| e.to_string()));
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
