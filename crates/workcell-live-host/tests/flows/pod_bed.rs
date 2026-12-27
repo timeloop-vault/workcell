@@ -6,6 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use workcell_live_host::commands::Ctx;
 use workcell_live_host::pod_commands::up;
 use workcell_live_host::runner::Cmd;
@@ -13,7 +15,7 @@ use workcell_live_host::settings::Bed;
 use workcell_live_host::teardown::Part;
 
 use crate::aa_kernel::World;
-use crate::container_bed::{Line, Ran, Unit, builder_of, says};
+use crate::container_bed::{KEY, Line, Ran, Unit, builder_of, says};
 use crate::fake::{Answer, FAIL, OK};
 use crate::import::{A, NAME, image, ls};
 use crate::kube::{
@@ -33,6 +35,16 @@ pub const EXEC: &str = k!("exec -i wce2e -- /stage/bin/workcell-live-checks");
 /// The answers of a claim of the pod or the Secret; `OURS` and `FOREIGN` are those of `kube`.
 pub const ABSENT: Answer = OK;
 pub const NO_ANSWER: Answer = FAIL;
+
+/// Neither the key, plain or as the Secret holds it, nor a host of opencode mode is on a command
+/// line or in the output.
+#[track_caller]
+pub fn assert_opencode_hidden(ran: &Ran) {
+    let encoded = STANDARD.encode(KEY);
+    for secret in [KEY, &encoded, "models.example.com", "control.example.com"] {
+        ran.fake.assert_hidden(secret, ran.out.as_bytes());
+    }
+}
 
 /// What an earlier run left, as `up` finds it.
 #[derive(Debug, Clone, Copy, Default)]

@@ -12,18 +12,19 @@ use crate::container_bed::{BLS, KEY, Line, builder_of, says};
 use crate::fake::{Answer, FAIL, OK};
 use crate::import::{A, NAME, ls};
 use crate::kube::{FOREIGN, GET_POD, GET_SECRET, RM_POD, k};
-use crate::pod_bed::{ABSENT, NO_ANSWER, PodUnit, There, safe_dir};
+use crate::pod_bed::{ABSENT, NO_ANSWER, PodUnit, There, assert_opencode_hidden, safe_dir};
 
-const STOPPED: Answer = Answer::Interrupted(Terminate);
-const B: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const IN_USE: &str = k!("get pods --all-namespaces -o jsonpath={..localhostProfile}");
-const RM_K3S: &str = "k3s ctr -n k8s.io images rm --sync docker.io/library/workcell-e2e-pod:dev";
-const RMI: &str = "docker rmi workcell-e2e-pod:dev";
-const BRM: &str = "docker buildx rm workcell-e2e-pod";
+pub const STOPPED: Answer = Answer::Interrupted(Terminate);
+pub const B: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub const IN_USE: &str = k!("get pods --all-namespaces -o jsonpath={..localhostProfile}");
+pub const RM_K3S: &str =
+    "k3s ctr -n k8s.io images rm --sync docker.io/library/workcell-e2e-pod:dev";
+pub const RMI: &str = "docker rmi workcell-e2e-pod:dev";
+pub const BRM: &str = "docker buildx rm workcell-e2e-pod";
 
 /// What `purge` runs after its `down` on a completed `up`: k3s at 0 to 2, the image at 3 and 4,
 /// the builder at 5 to 7 and the seccomp file at 8.
-fn rest(u: &PodUnit) -> Vec<Line> {
+pub fn rest(u: &PodUnit) -> Vec<Line> {
     let k3s = ls(&[(NAME, A)]);
     let mut script = vec![k3s, (RM_K3S, OK), ls(&[]), u.built(), (RMI, OK)];
     script.extend(builder_of("pod", true).into_iter().take(2));
@@ -36,7 +37,7 @@ fn purge_script(u: &PodUnit) -> Vec<Line> {
 }
 
 /// A `down` with no pod and no Secret; the profile is unloaded if it is there.
-fn bare_down(u: &PodUnit) -> Vec<Line> {
+pub fn bare_down(u: &PodUnit) -> Vec<Line> {
     let mut script = vec![(GET_POD, ABSENT), (GET_POD, ABSENT), (GET_SECRET, ABSENT)];
     if u.loaded() {
         script.extend(u.down_script().pop());
@@ -292,6 +293,19 @@ fn purge_leaves_what_is_foreign_or_in_use() {
 }
 
 #[test]
+fn purge_leaves_a_docker_image_that_is_not_the_beds() {
+    let mut u = PodUnit::new();
+    u.up();
+    let mut script = purge_script(&u);
+    // The image's two commands become the claim alone: no `rmi`.
+    let at = u.down_script().len() + 3;
+    script.splice(at..at + 2, [u.inspect("sha256:09 someone\n")]);
+    let ran = u.run(purge, &script);
+    assert_eq!(ran.code, 0, "{}", ran.out);
+    assert!(ran.out.contains("image: left alone"), "{}", ran.out);
+}
+
+#[test]
 fn another_profile_name_is_loaded_and_in_the_manifest() {
     let mut u = PodUnit::new();
     u.env = vec![("WORKCELL_E2E_AA_NAME", "workcell-srt-x".into())];
@@ -364,11 +378,17 @@ fn the_profile_stays_while_the_other_mode_uses_it() {
 
 #[test]
 fn all_is_up_check_down_and_keeps_the_code_of_check() {
-    let mut u = PodUnit::new();
-    let mut script = u.up_script(There::default());
-    script.extend(u.check_script(Answer::Exit(3, "")));
-    script.extend(u.down_script());
-    let ran = u.run(all, &script);
-    assert_eq!(ran.code, 3, "{}", ran.out);
-    assert_eq!(kept(&u), [false; 4], "{}", ran.out);
+    for opencode in [false, true] {
+        let mut u = PodUnit::new();
+        if opencode {
+            u.use_opencode(KEY);
+        }
+        let mut script = u.up_script(There::default());
+        script.extend(u.check_script(Answer::Exit(3, "")));
+        script.extend(u.down_script());
+        let ran = u.run(all, &script);
+        assert_eq!(ran.code, 3, "{}", ran.out);
+        assert_eq!(kept(&u), [false; 4], "{}", ran.out);
+        assert_opencode_hidden(&ran);
+    }
 }

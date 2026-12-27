@@ -17,6 +17,8 @@ mod manifest;
 mod pod;
 mod pod_bed;
 mod pod_check;
+mod pod_opencode;
+mod pod_purge;
 mod pod_rest;
 mod seccomp;
 mod secrets;

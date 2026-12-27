@@ -23,7 +23,7 @@ fn read(u: &PodUnit, name: &str) -> String {
 }
 
 /// The script up to the last command line that holds `at`, which gets `answer` instead.
-fn until(mut script: Vec<Line>, at: &str, answer: Answer) -> Vec<Line> {
+pub fn until(mut script: Vec<Line>, at: &str, answer: Answer) -> Vec<Line> {
     let end = script.iter().rposition(|(line, _)| line.contains(at));
     script.truncate(end.expect(at) + 1);
     script.last_mut().unwrap().1 = answer;
@@ -184,6 +184,16 @@ fn up_leaves_what_is_foreign_as_it_is() {
     let ran = u.run(up, &script);
     assert_eq!(ran.code, 1, "{}", ran.out);
     assert!(ran.out.contains("not imported by this bed"), "{}", ran.out);
+
+    // A docker image tag that is not this bed's: nothing is built over it.
+    let mut u = PodUnit::new();
+    let mut script = u.to_import(There::default());
+    script.truncate(script.len() - u.build_lines(false).len());
+    script.push(u.inspect("sha256:09 someone\n"));
+    let ran = u.run(up, &script);
+    assert_eq!(ran.code, 1, "{}", ran.out);
+    assert!(ran.out.contains("has no label of this bed"), "{}", ran.out);
+    assert!(!u.has("completed"));
 
     let mut u = PodUnit::new();
     let node = u.world.host.seccomp_node.clone();

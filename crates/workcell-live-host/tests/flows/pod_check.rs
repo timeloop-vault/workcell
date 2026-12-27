@@ -5,10 +5,10 @@ use std::fs;
 use workcell_live_host::pod_commands::{all, check, down, purge, up};
 use workcell_live_host::settings::Bed;
 
-use crate::container_bed::{KEY, Line};
+use crate::container_bed::{KEY, Line, says};
 use crate::fake::Answer;
 use crate::kube::{FOREIGN, GET_POD, OURS};
-use crate::pod_bed::{ABSENT, EXEC, NO_ANSWER, POD_IMAGE, PodUnit};
+use crate::pod_bed::{ABSENT, EXEC, NO_ANSWER, POD_IMAGE, PodUnit, There};
 
 /// The rest of the bed: what `check` runs.
 impl PodUnit {
@@ -92,6 +92,7 @@ fn check_is_refused_without_its_pod_record_image_and_stage() {
     u.up();
     u.env = vec![("WORKCELL_E2E_IMAGE", "other:dev".into())];
     let ran = u.run(check, &ours());
+    assert_eq!(ran.code, 1, "{}", ran.out);
     assert!(ran.out.contains("use the same tag"), "{}", ran.out);
 }
 
@@ -105,12 +106,23 @@ fn check_is_refused_in_another_mode_than_up() {
         u.up();
         if opencode_up {
             u.env.clear();
+            u.opencode = false;
+            // Claude mode would take the key for its token.
+            fs::remove_file(u.world.tmp.join("key")).unwrap();
         } else {
             u.use_opencode(KEY);
         }
         let ran = u.run(check, &[(GET_POD, OURS)]);
         assert_eq!(ran.code, 1, "{}", ran.out);
         assert!(ran.out.contains("use the same mode"), "{}", ran.out);
+
+        // An `up` in this mode over the completed one, and its `check` passes.
+        let script = u.up_script(There::ALL);
+        let again = u.run(up, &script);
+        assert_eq!(again.code, 0, "{}", again.out);
+        let script = u.check_script(says(u.check_lines().1));
+        let ran = u.run(check, &script);
+        assert_eq!(ran.code, 0, "{}", ran.out);
     }
 }
 

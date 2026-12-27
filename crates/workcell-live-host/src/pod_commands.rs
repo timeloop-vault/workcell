@@ -14,6 +14,7 @@ use crate::pod;
 use crate::runner::Runner;
 use crate::seccomp;
 use crate::secrets::Token;
+use crate::settings::Mode;
 use crate::shared::{
     RECORD, SECCOMP_FILE, acquire_profile, build_gated, check_unit, clear_record, down_failed,
     ended, forget_completed, heading, make_stage, other_names, preflight_host, purge_notes,
@@ -143,6 +144,11 @@ pub fn check(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 
 fn try_check(ctx: &Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> Result<u8, String> {
     require_root(ctx)?;
     ctx.settings.check_run_settings().map_err(text)?;
+    // Read and dropped: a bad key file is refused before the stage dir is changed. Claude mode's
+    // check never opens its token file.
+    if ctx.settings.mode == Mode::Opencode {
+        Token::read(&ctx.settings, &ctx.owners()?).map_err(text)?;
+    }
     match kube::claim(Object::Pod, runner) {
         Claim::Ours(_) => {}
         Claim::Absent => return Err(format!("pod {POD} does not exist; run up")),
