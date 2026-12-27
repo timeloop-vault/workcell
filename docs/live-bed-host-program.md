@@ -181,14 +181,14 @@ a scenario from the shell file only when its Rust test exists.
 | 203-221 | container flow, exit codes 0, 1, 3, `all` | scenario: container | 4b |
 | 223-239 | failed start removes the token copy; foreign container and image; token not in output | scenario: container | 4b |
 | 244-266 | pod flow in opencode mode, stdin lines, manifest, `purge` | scenario: pod | 6 |
-| 270-303 | foreign pod and k3s image; seccomp cases; node not Ready; foreign stage dir | `tests/flows/kube.rs`; unit: seccomp, import; scenario: pod | 5a, 5b, 6 |
+| 270-303 | foreign pod and k3s image; seccomp cases; node not Ready; foreign stage dir | `tests/flows/kube.rs`; unit: seccomp, import; scenario: pod | 5a, 5b, 5c, 6 |
 | 307-322, 389-428, 544-554 | shared profile, whose load, replace, other name, no hash | `tests/flows/apparmor.rs`; `tests/flows/manifest.rs`; scenario: both modes | 2b, 5a, 6 |
 | 326-336, 565 | cut-off run, failed save | `tests/flows/check_run.rs` | 4a |
 | 341-383 | builder: own, foreign, failed create, failed removal | unit: docker | 3a |
-| 432-443, 526-540 | interrupted import, foreign image under our name | unit: import; scenario: pod | 5b, 6 |
+| 432-443, 526-540 | interrupted import, foreign image under our name | unit: import; scenario: pod | 5c, 6 |
 | 446-482 | completed-`up` record, mode mismatch | unit: work dir; scenario: both modes | 1a, 4b, 6 |
 | 486-523 | docker or cluster gives no answer | scenario: container, pod | 4b, 6 |
-| 559-562 | containerd names | unit: import | 5b |
+| 559-562 | containerd names | unit: import | 5c |
 | 567-572 | `all` exit codes | `tests/flows/teardown.rs` | 1b |
 
 A kill of the program (lines 432-443) is tested by ending a flow at a chosen command without
@@ -212,7 +212,8 @@ measured.
 | 4a | Check run (E4), token copy (O10, S4) and token state, a limit on captured output, output that is shown and saved (also the image build's) | `check_run`, `token_copy`, `runner`, `system`, `system/output`, `docker`, `image_run`, `settings`, and small parts of `files`, `secrets`, `stage`, `kube`, `lib` | 599 / 862 / 36 (measured) | `just check`, `just stress` | no |
 | 4b | Container mode: its commands with R8, R10, R11, the strict container, when `up` removes the token copy (E1), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `commands`, `main`, `container.sh`, `test-drivers.sh` | 550 / 700 / 100 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
 | 5a | Pod parts, not wired: this host's k3s only (R9), the Ready node query (R8), cluster ownership (O6), Secret (S5, E5), manifest | `kube`, `manifest` | 304 / 440 / 12 (measured) | `just check` | no |
-| 5b | Pod parts, not wired: seccomp (O8, O11, and D9's removal of the profiles directory), import (O7). The query whether a pod still uses the seccomp file goes into `kube` | `kube`, `seccomp`, `import` | 550 / 600 / 10 | `just check` | no |
+| 5b | Pod parts, not wired: seccomp (O8, O11, and D9's removal of the profiles directory), with the query whether a pod still uses the file in `kube` | `kube`, `seccomp` | 304 / 345 / 9 (measured) | `just check` | no |
+| 5c | Pod parts, not wired: import (O7) and its part of D6 and D7 | `import`, `archive` | 460 / 600 / 10 | `just check` | no |
 | 6 | Pod mode: its commands with R8, R10, R11, E7. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `pod`, `commands`, `run.sh`, `justfile`, `ci.yml` | 550 / 700 / 120 | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
 
 - **Order.** 1a, then 1b. Then 2a, 2b and 3a need only 1b and are independent of each other. 3b
@@ -229,7 +230,8 @@ measured.
 - **Likely splits.** These are proposals. The room that starts the slice settles it with the owner.
   Slice 6 probably fits, as much of it is deletion.
 - **Slice 5 was split** on 2026-12-27, because it was over the limit as guessed: 5a is `kube`, the
-  Secret and the manifest, 5b is `seccomp` and `import`. 5b needs 5a.
+  Secret and the manifest, 5b is `seccomp` and `import`. 5b needs 5a. 5b was split again the same
+  day, at 751 code lines for both modules: 5b is `seccomp`, 5c is `import` and needs 5b.
 - **For slice 4b:** `up` must clear its completed-`up` record between `Settings::read` and the later
   refusals (R1, E2). The cleanup it gives to `or_clean_up` removes the token copy
   (`token_copy::remove`) and that record, because a signal can still arrive after the record is

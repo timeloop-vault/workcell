@@ -14,6 +14,7 @@ pub mod kube;
 pub mod manifest;
 pub mod paths;
 pub mod runner;
+pub mod seccomp;
 pub mod secrets;
 pub mod settings;
 pub mod signal;

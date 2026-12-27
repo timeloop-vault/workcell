@@ -1,7 +1,6 @@
 //! The k3s cluster of this host, and the bed's pod and Secret in it (R9, O6, S5).
 //!
-//! An object is ours by its label. Slice 5b's query whether any pod still uses the seccomp file
-//! belongs here, built on [`kubectl`] and the captured-read helper.
+//! An object is ours by its label.
 
 use std::ffi::OsString;
 use std::fs;
@@ -91,6 +90,18 @@ pub enum KubeError {
 fn read(runner: &mut dyn Runner, cmd: &Cmd) -> Result<String, RunError> {
     let stdout = runner.check(cmd)?;
     Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+/// Whether any pod of the cluster names `profile` as its seccomp profile.
+///
+/// # Errors
+///
+/// The cluster cannot be asked.
+pub fn seccomp_in_use(profile: &str, runner: &mut dyn Runner) -> Result<bool, RunError> {
+    let format = "jsonpath={..localhostProfile}";
+    let get = kubectl(["get", "pods", "--all-namespaces", "-o", format]).capture();
+    let used = read(runner, &get)?;
+    Ok(used.split_whitespace().any(|word| word == profile))
 }
 
 /// Whose is `object`? Changes nothing.

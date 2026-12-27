@@ -19,6 +19,8 @@ pub struct Host {
     pub aa_policy: PathBuf,
     /// Where the bed records its `AppArmor` loads, one directory per profile name.
     pub aa_records: PathBuf,
+    /// The bed's seccomp file. The kubelet's profiles directory holds it.
+    pub seccomp_node: PathBuf,
 }
 
 impl Host {
@@ -32,6 +34,7 @@ impl Host {
             aa_profiles: PathBuf::from("/sys/kernel/security/apparmor/profiles"),
             aa_policy: PathBuf::from("/sys/kernel/security/apparmor/policy/profiles"),
             aa_records: PathBuf::from("/run/workcell-e2e/apparmor"),
+            seccomp_node: PathBuf::from("/var/lib/kubelet/seccomp/profiles/spike-bwrap.json"),
         }
     }
 }

@@ -10,6 +10,7 @@ mod fake;
 mod image_run;
 mod kube;
 mod manifest;
+mod seccomp;
 mod secrets;
 mod signals;
 mod stage;
