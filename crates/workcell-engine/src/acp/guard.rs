@@ -8,9 +8,9 @@ use async_process::{Command, Stdio};
 use futures_lite::{AsyncRead, AsyncReadExt};
 
 use super::error::AcpError;
-use super::session::{SessionError, harness_user_command};
 use crate::config::HarnessUser;
 use crate::git_guard::{self, GuardPlan, GuardReply, HELPER_REFUSED_EXIT, HELPER_SUBCOMMAND};
+use crate::launch::session::{SessionError, harness_user_command};
 
 /// The most that is read from each of the helper's output streams. More is a helper failure.
 const OUTPUT_LIMIT_BYTES: usize = 1024 * 1024;

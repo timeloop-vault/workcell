@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{Harness, LaunchSpec, SessionFile};
+use crate::acp::{Harness, LaunchSpec, SessionFile};
 use crate::config::{HarnessUser, SandboxConfig};
 use crate::launch::process::ChildEnv;
 use crate::profile::Profile;
@@ -1178,7 +1178,7 @@ pub fn remove_run_as(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::harness::{ClaudeCode, Opencode};
+    use crate::acp::{ClaudeCode, Opencode};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A unique temp directory, removed on drop, also when a test panics.

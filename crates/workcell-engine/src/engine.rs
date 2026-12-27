@@ -22,13 +22,13 @@ use serde_json::{Value, json};
 use workcell_workflow::path::ROOT_LIST;
 use workcell_workflow::validate;
 
-use crate::acp::session::provision_workspace;
 use crate::command::CommandRunner;
 use crate::event_log::{Event, EventLog, NewEvent};
 pub use crate::events::SkipReason;
 use crate::events::{EventPayload, RunCompleted, RunStarted, fold};
 use crate::executor::StepExecutor;
 use crate::expr::Site;
+use crate::launch::session::provision_workspace;
 use crate::model::Workflow;
 
 /// How a run ended. A `Waiting` variant for human approval comes in a later slice.

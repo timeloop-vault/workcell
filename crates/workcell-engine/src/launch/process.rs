@@ -4,7 +4,7 @@
 //! crate's launcher can add environment variables but cannot clear the inherited ones. Anything
 //! in the engine's own environment would reach the harness (docs/adr/0003-no-secrets-in-the-
 //! sandbox.md). Here the child starts with a cleared environment and gets only what the caller
-//! passes: [`crate::acp::session`] builds that environment (base names, the harness's own names, and
+//! passes: [`crate::launch::session`] builds that environment (base names, the harness's own names, and
 //! the engine-owned session variables) and the final command line, and [`spawn`] only runs them,
 //! in the step's working directory.
 //!
@@ -38,9 +38,9 @@ use async_process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio}
 use futures_lite::AsyncReadExt;
 use tokio::task::JoinHandle;
 
-#[cfg(unix)]
-use crate::acp::session::harness_user_command;
 use crate::config::HarnessUser;
+#[cfg(unix)]
+use crate::launch::session::harness_user_command;
 
 /// How long a child gets to exit by itself once its stdin is closed.
 pub const EXIT_GRACE: Duration = Duration::from_secs(1);
@@ -64,7 +64,7 @@ pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
 /// How long to wait for the stderr reader after the child is gone.
 const DRAIN_WAIT: Duration = Duration::from_millis(500);
 
-/// The environment a child starts with. [`crate::acp::session::session_env`] builds it.
+/// The environment a child starts with. [`crate::launch::session::session_env`] builds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildEnv {
     /// Everything the child gets. Values are never logged.

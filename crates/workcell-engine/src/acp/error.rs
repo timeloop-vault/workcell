@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-use super::session::SessionError;
 use crate::executor::{StepError, StepEventsError};
 use crate::git_guard::GitGuardError;
+use crate::launch::session::SessionError;
 use crate::policy::PolicyError;
 
 /// Why the ACP executor could not run or validate a step.

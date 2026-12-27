@@ -9,10 +9,14 @@ mod error;
 mod executor;
 mod guard;
 mod harness;
-pub(crate) mod session;
 mod turn;
 
 pub use crate::config::HarnessEnvironment;
+pub use crate::launch::session::{
+    AGENT_CWD_WRAPPER, NameKind, SESSION_BASE_ENV, SRT_SETTINGS_FILE, SessionDir, SessionError,
+    agent_launch, agent_srt_settings_json, owned_env, remove_run, session_env, srt_settings_json,
+    wrap_command,
+};
 pub use crate::launch::spec::{LaunchSpec, SessionFile};
 pub use agents::{AgentDefinition, AgentTable};
 pub use approver::{Approval, ApprovalFuture, ApprovalRequest, Approver};
@@ -25,11 +29,6 @@ pub use executor::{AcpExecutor, DEFAULT_ASK_TIMEOUT};
 pub use harness::{
     CLAUDE_ASK_ALL_JSON, CLAUDE_CONFIG_DIR_ENV, CLAUDE_EXECUTABLE_ENV, ClaudeCode, Harness,
     OPENCODE_CONFIG_ENV, Opencode,
-};
-pub use session::{
-    AGENT_CWD_WRAPPER, NameKind, SESSION_BASE_ENV, SRT_SETTINGS_FILE, SessionDir, SessionError,
-    agent_launch, agent_srt_settings_json, owned_env, remove_run, session_env, srt_settings_json,
-    wrap_command,
 };
 pub use turn::{
     Answer, Attach, Capabilities, DeniedRequest, ResumePlan, Selection, ToolTracker, TurnOutcome,
