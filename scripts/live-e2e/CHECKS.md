@@ -637,7 +637,7 @@ log's API token and the step's settings are read as uid 1002, the forge's log an
 | --- | --- | --- | --- | --- |
 | C9-01 | the engine config has the git route `git-route.workcell.internal:4101`, else FAIL with the reason | setup | `routed_config` | new |
 | C9-02 | serve's process found, else FAIL | setup | `shared::found_serve` | new |
-| C9-03 | API token read as 1002; without it every item that needs a run is NOT RUN | notrun | `run`, `Bed::workflow` | new |
+| C9-03 | API token read as 1002; without it every item that needs a run is NOT RUN | notrun | `run`, `Runner::workflow` | new |
 | C9-04 | 4000 and 4101 listen on 127.0.0.1 only, from `/proc/net/tcp` and `tcp6` | assert A | `listening`, `judge_listener` | new |
 | C9-05 | a table that cannot be read, or no listener on the port | notrun A | `judge_listener` | new |
 | C9-06 | the clone run completes with exit 0 and the clone holds the repository's `README` | assert B | `judge_clone`, `c9-clone.yaml` | new |

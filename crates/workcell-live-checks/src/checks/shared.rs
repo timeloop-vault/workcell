@@ -2,15 +2,22 @@
 
 use std::ffi::OsString;
 use std::fmt::Display;
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 use super::c8::PROBE as C8_PROBE;
-use crate::api::RunState;
+use super::{API_TOKEN_FILE, CheckContext};
+use crate::api::{Api, RunState, SERVE_PORT};
 use crate::identity::Identity;
-use crate::items::ItemState;
-use crate::procs::ProcessId;
+use crate::items::{ItemState, Items};
+use crate::procs::{ProcessId, Procs};
+use crate::verdict::Verdict;
+
+/// serve's state directory, by which its process is found.
+const STATE: &str = "/var/lib/wce2e/state";
 
 /// What one assertion or control found.
 pub(super) type Finding = (&'static str, ItemState, String);
@@ -126,5 +133,178 @@ pub(super) fn found_serve<E: Display>(
         Ok(Some(serve)) => Ok(serve),
         Ok(None) => Err("serve's process was not found".into()),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Says why a check could not start, as evidence and as its verdict.
+pub(super) fn fail(context: &mut CheckContext<'_>, why: String) -> Verdict {
+    context.evidence(&why);
+    Verdict::fail(why)
+}
+
+/// serve as a check reaches it: its API and its process.
+pub(super) struct Serve {
+    /// Why there is no API is told by the first run that needs it.
+    pub(super) api: Result<Api, String>,
+    pub(super) procs: Procs,
+    pub(super) process: ProcessId,
+    /// What makes the run ids of this check its own.
+    pub(super) stamp: u128,
+}
+
+impl Serve {
+    pub(super) fn find() -> Result<Self, String> {
+        let procs = Procs::default();
+        let process = found_serve(procs.serve(Path::new(STATE)))?;
+        let api = probe(Identity::Serve, "token", API_TOKEN_FILE)
+            .and_then(|token| Api::new(SERVE_PORT, &token).map_err(|e| e.to_string()));
+        Ok(Self {
+            api,
+            procs,
+            process,
+            stamp: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        })
+    }
+
+    /// Starts run `id` of workflow `name` and follows it to its end. `on_read` is called after
+    /// every read of the run. The errors do not name the workflow, and nothing is printed.
+    pub(super) fn run_to_end(
+        &self,
+        api: &Api,
+        name: &str,
+        id: &str,
+        input: Option<&Value>,
+        on_read: impl FnMut(),
+    ) -> Result<RunView, String> {
+        api.start_run(name, id, input).map_err(|e| e.to_string())?;
+        // What cannot be told counts as alive: the hang guard ends a real hang.
+        let alive = || !matches!(self.procs.is_alive(self.process), Ok(false));
+        let run = api
+            .wait_for_end(id, alive, on_read)
+            .map_err(|e| e.to_string())?;
+        Ok(RunView {
+            state: run.state,
+            error: run.body["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            output: run.body["output"].clone(),
+        })
+    }
+}
+
+/// What checks 9 and 10 run their workflows and record their items with.
+pub(super) struct Runner<'a, 'c> {
+    pub(super) context: &'a mut CheckContext<'c>,
+    pub(super) items: Items,
+    pub(super) serve: Serve,
+    /// This program's path: the probe of the steps and of srt.
+    pub(super) exe: String,
+}
+
+impl<'a, 'c> Runner<'a, 'c> {
+    pub(super) fn find(context: &'a mut CheckContext<'c>) -> Result<Self, String> {
+        let serve = Serve::find()?;
+        let Ok(Ok(exe)) = std::env::current_exe().map(|exe| exe.into_os_string().into_string())
+        else {
+            return Err("this program's path cannot be told".into());
+        };
+        Ok(Self {
+            context,
+            items: Items::new(),
+            serve,
+            exe,
+        })
+    }
+
+    pub(super) fn record(&mut self, findings: impl IntoIterator<Item = Finding>) {
+        for (item, state, detail) in findings {
+            let line = self.items.record(item, state, &detail);
+            self.context.evidence(&line);
+        }
+    }
+
+    /// The run id of workflow `name` in this check, and also the start of what the step makes.
+    pub(super) fn id(&self, name: &str) -> String {
+        super::run_id(name, self.serve.stamp)
+    }
+
+    /// Runs one workflow to its end. `on_read` is called after every read of the run.
+    pub(super) fn workflow(
+        &mut self,
+        name: &str,
+        input: &Value,
+        on_read: impl FnMut(),
+    ) -> Result<RunView, String> {
+        let api = self.serve.api.as_ref().map_err(Clone::clone)?;
+        let id = self.id(name);
+        let view = self
+            .serve
+            .run_to_end(api, name, &id, Some(input), on_read)
+            .map_err(|e| format!("{name}: {e}"))?;
+        self.context.evidence(&format!(
+            "  run {id}: {} {}",
+            view.word(),
+            short(&view.error)
+        ));
+        Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::secrets::Secrets;
+    use crate::settings::{Bed, CheckSettings, Mode};
+
+    /// What `body` prints with a runner that has no API and no process to look at.
+    fn printed(body: impl FnOnce(&mut Runner<'_, '_>)) -> String {
+        let settings = CheckSettings {
+            bed: Bed::Container,
+            mode: Mode::Claude,
+            model: None,
+            run_id: None,
+            c7_g_workflow: "slow".into(),
+            token_state: String::new(),
+        };
+        let secrets = Secrets::default();
+        let mut out = Vec::new();
+        let mut context = CheckContext::new(&settings, &secrets, &mut out);
+        body(&mut Runner {
+            context: &mut context,
+            items: Items::new(),
+            serve: Serve {
+                api: Err("no api".into()),
+                procs: Procs::new("no-such-proc"),
+                process: ProcessId { pid: 1, start: 0 },
+                stamp: 1,
+            },
+            exe: "exe".into(),
+        });
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_recorded_finding_is_evidence_and_an_item() {
+        let said = printed(|runner| {
+            runner.record([judged("A", false, "why".into())]);
+            let sentence = runner.items.verdict("all hold").sentence;
+            assert_eq!(sentence, "failed items: A");
+        });
+        let line = Items::new().record("A", ItemState::Failed, "why");
+        assert_eq!(said, format!("{line}\n"));
+    }
+
+    #[test]
+    fn a_workflow_without_an_api_gives_its_error_and_prints_nothing() {
+        let said = printed(|runner| {
+            let run = runner.workflow("c9-clone", &json!({}), || {});
+            assert_eq!(run.err(), Some("no api".to_owned()));
+        });
+        assert_eq!(said, "");
     }
 }

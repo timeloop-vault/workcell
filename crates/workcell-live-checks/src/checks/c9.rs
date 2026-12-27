@@ -21,7 +21,6 @@ use std::ffi::OsString;
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use workcell_engine::acp::srt_settings_json;
@@ -29,15 +28,14 @@ use workcell_engine::{EngineConfig, SandboxConfig, is_loopback_entry};
 
 use super::c3::{Direct, Http, direct_connect, request};
 use super::shared::{
-    Finding, RunView, control_failed, found_serve, judged, output_of, probe, short, unseen,
+    Finding, RunView, Runner, control_failed, fail, judged, output_of, probe, short, unseen,
 };
-use super::{API_TOKEN_FILE, CheckContext, c2};
-use crate::api::{Api, RunState, SERVE_PORT};
+use super::{CheckContext, c2};
+use crate::api::{RunState, SERVE_PORT};
 use crate::forge;
 use crate::http::{self, Request};
 use crate::identity::Identity;
-use crate::items::{ItemState, Items};
-use crate::procs::{ProcessId, Procs};
+use crate::items::ItemState;
 use crate::sandbox::{AGENT, ENGINE_CONFIG, SandboxRun, WORK_DIR, load_config};
 use crate::setup::{drop_to, forge as forge_setup, start::FORGE_SECRET};
 use crate::verdict::Verdict;
@@ -45,7 +43,6 @@ use crate::verdict::Verdict;
 /// The hidden subcommand: what this check does under another uid, in a step or under srt.
 pub(crate) const PROBE: &str = "c9-probe";
 
-const STATE: &str = "/var/lib/wce2e/state";
 /// `workspace` in `config/workcell*.yaml`.
 const WORKSPACE: &str = "/work/command";
 const GIT_HOST: &str = "git-route.workcell.internal";
@@ -1045,66 +1042,14 @@ fn open_outside(ports: &[u16]) -> Vec<(u16, Result<String, String>)> {
 }
 
 struct Bed<'a, 'c> {
-    context: &'a mut CheckContext<'c>,
-    items: Items,
-    api: Result<Api, String>,
-    procs: Procs,
-    serve: ProcessId,
-    stamp: u128,
-    /// This program's path: the probe of the steps and of srt.
-    exe: String,
+    runner: Runner<'a, 'c>,
 }
 
 impl Bed<'_, '_> {
-    fn record(&mut self, findings: impl IntoIterator<Item = Finding>) {
-        for (item, state, detail) in findings {
-            let line = self.items.record(item, state, &detail);
-            self.context.evidence(&line);
-        }
-    }
-
-    /// The run id of workflow `name` in this check, and also the start of what the step makes.
-    fn id(&self, name: &str) -> String {
-        super::run_id(name, self.stamp)
-    }
-
-    /// Runs one workflow to its end. `on_read` is called after every read of the run.
-    fn workflow(
-        &mut self,
-        name: &str,
-        input: &Value,
-        on_read: impl FnMut(),
-    ) -> Result<RunView, String> {
-        let api = self.api.as_ref().map_err(Clone::clone)?;
-        let id = self.id(name);
-        api.start_run(name, &id, Some(input))
-            .map_err(|e| format!("{name}: {e}"))?;
-        let (procs, serve) = (&self.procs, self.serve);
-        // What cannot be told counts as alive: the hang guard ends a real hang.
-        let alive = || !matches!(procs.is_alive(serve), Ok(false));
-        let run = api
-            .wait_for_end(&id, alive, on_read)
-            .map_err(|e| format!("{name}: {e}"))?;
-        let view = RunView {
-            state: run.state,
-            error: run.body["error"]["message"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            output: run.body["output"].clone(),
-        };
-        self.context.evidence(&format!(
-            "  run {id}: {} {}",
-            view.word(),
-            short(&view.error)
-        ));
-        Ok(view)
-    }
-
     fn step_lines(&mut self, run: &Result<RunView, String>) {
         if let Ok(run) = run {
             for line in run.stdout().lines() {
-                self.context.evidence(&format!("  step: {line}"));
+                self.runner.context.evidence(&format!("  step: {line}"));
             }
         }
     }
@@ -1118,39 +1063,39 @@ impl Bed<'_, '_> {
         };
         let (tcp, tcp6) = (read("/proc/net/tcp"), read("/proc/net/tcp6"));
         for port in [MODEL_PORT, GIT_PORT] {
-            self.record([judge_listener(port, &tcp, &tcp6)]);
+            self.runner.record([judge_listener(port, &tcp, &tcp6)]);
         }
     }
 
     /// Whether B passed.
     fn clone_through_route(&mut self) -> bool {
         let before = forge_log();
-        let input = json!({"dir": self.id("c9-clone")});
-        let run = self.workflow("c9-clone", &input, || {});
+        let input = json!({"dir": self.runner.id("c9-clone")});
+        let run = self.runner.workflow("c9-clone", &input, || {});
         let finding = judge_clone(&run, &gained(&before));
         let passed = finding.1 == ItemState::Ok;
         self.step_lines(&run);
-        self.record([finding]);
+        self.runner.record([finding]);
         passed
     }
 
     fn no_credential(&mut self) {
         let real = probe(Identity::Gateway, "token", FORGE_SECRET)
             .map(|found| found == forge::basic_value());
-        let input = json!({"dir": self.id("c9-credential"), "probe": self.exe});
-        let run = self.workflow("c9-credential", &input, || {});
+        let input = json!({"dir": self.runner.id("c9-credential"), "probe": self.runner.exe});
+        let run = self.runner.workflow("c9-credential", &input, || {});
         self.step_lines(&run);
-        self.record(judge_credential(&run, &real));
+        self.runner.record(judge_credential(&run, &real));
     }
 
     fn push(&mut self) {
-        let branch = self.id("c9-push");
+        let branch = self.runner.id("c9-push");
         let before = forge_branch(&branch);
         let input = json!({"dir": format!("{branch}-clone"), "branch": branch});
-        let run = self.workflow("c9-push", &input, || {});
+        let run = self.runner.workflow("c9-push", &input, || {});
         let after = forge_branch(&branch);
         self.step_lines(&run);
-        self.record([judge_push(&run, &before, &after)]);
+        self.runner.record([judge_push(&run, &before, &after)]);
     }
 
     /// Runs a workflow whose step holds itself until it is released, and reads the settings file
@@ -1161,13 +1106,13 @@ impl Bed<'_, '_> {
         name: &str,
         file: &str,
     ) -> (Result<RunView, String>, Result<String, String>) {
-        let id = self.id(name);
+        let id = self.runner.id(name);
         let ready = format!("{WORKSPACE}/{id}-ready");
         let release = format!("{WORKSPACE}/{id}-release");
         let input = json!({"ready": format!("{id}-ready"), "release": format!("{id}-release")});
         let mut settings = None;
         let mut released = Ok(String::new());
-        let run = self.workflow(name, &input, || {
+        let run = self.runner.workflow(name, &input, || {
             if settings.is_some() {
                 return;
             }
@@ -1185,7 +1130,8 @@ impl Bed<'_, '_> {
             released = output_of(&Identity::Serve.argv(["touch", release.as_str()]));
         });
         if let Err(why) = released {
-            self.context
+            self.runner
+                .context
                 .evidence(&format!("  could not release the step: {why}"));
         }
         let settings =
@@ -1196,7 +1142,7 @@ impl Bed<'_, '_> {
     fn settings(&mut self, config: &EngineConfig) {
         let (run, settings) = self.held("c9-settings-forge", FORGE_SETTINGS);
         self.step_lines(&run);
-        self.record([
+        self.runner.record([
             judge_forge_list(&settings),
             judge_protocol("forge-git", &run, "file:http"),
         ]);
@@ -1207,7 +1153,7 @@ impl Bed<'_, '_> {
         };
         let (run, settings) = self.held("c9-settings-workspace", WORKSPACE_SETTINGS);
         self.step_lines(&run);
-        self.record([
+        self.runner.record([
             judge_workspace_list(&settings),
             judge_protocol("workspace", &run, protocols),
         ]);
@@ -1217,12 +1163,13 @@ impl Bed<'_, '_> {
         for limit in &LIMITS {
             let before = forge_log();
             let answer = outside(limit.method, route_url(limit.path), None);
-            self.record([judge_limit(limit, &answer, &gained(&before))]);
+            self.runner
+                .record([judge_limit(limit, &answer, &gained(&before))]);
         }
         let before = forge_log();
         let url = format!("http://127.0.0.1:{}{OTHER_REFS}", forge_setup::PORT);
         let answer = outside("GET", url, Some(format!("Basic {}", forge::basic_value())));
-        self.record([judge_served(
+        self.runner.record([judge_served(
             "the other repository, asked of the forge itself with the credential",
             OTHER_REFS,
             &answer,
@@ -1230,7 +1177,7 @@ impl Bed<'_, '_> {
         )]);
         let before = forge_log();
         let answer = outside("GET", route_url(ALLOWED_REFS), None);
-        self.record([judge_served(
+        self.runner.record([judge_served(
             "the allowed repository through the gateway",
             ALLOWED_REFS,
             &answer,
@@ -1240,26 +1187,26 @@ impl Bed<'_, '_> {
 
     fn confined(&mut self) {
         let open = open_outside(&PORTS);
-        self.record(judge_open("G", &open));
-        let input = json!({"probe": self.exe});
-        let run = self.workflow("c9-reach", &input, || {});
+        self.runner.record(judge_open("G", &open));
+        let input = json!({"probe": self.runner.exe});
+        let run = self.runner.workflow("c9-reach", &input, || {});
         self.step_lines(&run);
-        self.record(judge_confined(&run));
+        self.runner.record(judge_confined(&run));
     }
 
     fn unrouted(&mut self, route_works: bool) {
-        self.record(judge_open("H", &open_outside(&PORTS)));
+        self.runner.record(judge_open("H", &open_outside(&PORTS)));
         let before = forge_log();
-        let input = json!({"dir": self.id("c9-workspace"), "probe": self.exe});
-        let run = self.workflow("c9-workspace", &input, || {});
+        let input = json!({"dir": self.runner.id("c9-workspace"), "probe": self.runner.exe});
+        let run = self.runner.workflow("c9-workspace", &input, || {});
         let new = gained(&before);
         self.step_lines(&run);
-        self.record(judge_unrouted(&run, &new, route_works));
+        self.runner.record(judge_unrouted(&run, &new, route_works));
     }
 
     /// The probe under srt with each list, the session and its settings made by the harness uid.
     fn under_lists(&self, root: &str) -> Result<Vec<Result<String, String>>, String> {
-        let exe = self.exe.as_str();
+        let exe = self.runner.exe.as_str();
         output_of(&Identity::Harness.argv([exe, PROBE, "lists", root]))?;
         let config = load_config(Path::new(ENGINE_CONFIG)).map_err(|e| e.to_string())?;
         let session = bed_session(&config, Path::new(root))?;
@@ -1298,7 +1245,7 @@ impl Bed<'_, '_> {
             c2::nonce()
         );
         let outputs = self.under_lists(&root);
-        let exe = self.exe.as_str();
+        let exe = self.runner.exe.as_str();
         // What stays behind is harmless and is not judged.
         let _ =
             output_of(&Identity::Harness.argv([exe, c2::HELPER, "remove-session", root.as_str()]));
@@ -1306,18 +1253,20 @@ impl Bed<'_, '_> {
             Ok(outputs) => {
                 for ((list, ..), output) in LISTS.iter().zip(&outputs) {
                     for line in output.iter().flat_map(|o| o.lines()) {
-                        self.context.evidence(&format!("  {list} list: {line}"));
+                        self.runner
+                            .context
+                            .evidence(&format!("  {list} list: {line}"));
                     }
                 }
-                self.record(judge_lists(&outputs));
+                self.runner.record(judge_lists(&outputs));
             }
-            Err(why) => self.record([unseen("I", why)]),
+            Err(why) => self.runner.record([unseen("I", why)]),
         }
     }
 
     /// Removes what the steps and this check made in the workspace.
     fn clean(&mut self) {
-        let ours = format!("c9-*-{:x}*", self.stamp);
+        let ours = format!("c9-*-{:x}*", self.runner.serve.stamp);
         let removed = output_of(&Identity::Harness.argv([
             "find",
             WORKSPACE,
@@ -1335,7 +1284,8 @@ impl Bed<'_, '_> {
             "+",
         ]));
         if let Err(why) = removed {
-            self.context
+            self.runner
+                .context
                 .evidence(&format!("  could not clean the workspace: {why}"));
         }
     }
@@ -1360,35 +1310,15 @@ fn routed_config() -> Result<EngineConfig, String> {
 }
 
 pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
-    let fail = |context: &mut CheckContext<'_>, why: String| {
-        context.evidence(&why);
-        Verdict::fail(why)
-    };
     let config = match routed_config() {
         Ok(config) => config,
         Err(why) => return fail(context, why),
     };
-    let procs = Procs::default();
-    let serve = match found_serve(procs.serve(Path::new(STATE))) {
-        Ok(serve) => serve,
+    let runner = match Runner::find(context) {
+        Ok(runner) => runner,
         Err(why) => return fail(context, why),
     };
-    let Ok(Ok(exe)) = std::env::current_exe().map(|exe| exe.into_os_string().into_string()) else {
-        return fail(context, "this program's path cannot be told".into());
-    };
-    let api = probe(Identity::Serve, "token", API_TOKEN_FILE)
-        .and_then(|token| Api::new(SERVE_PORT, &token).map_err(|e| e.to_string()));
-    let mut bed = Bed {
-        context,
-        items: Items::new(),
-        api,
-        procs,
-        serve,
-        stamp: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-        exe,
-    };
+    let mut bed = Bed { runner };
     bed.listeners();
     let route_works = bed.clone_through_route();
     bed.no_credential();
@@ -1399,7 +1329,7 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
     bed.unrouted(route_works);
     bed.allow_lists();
     bed.clean();
-    bed.items.verdict(PASS_SENTENCE)
+    bed.runner.items.verdict(PASS_SENTENCE)
 }
 
 #[cfg(test)]

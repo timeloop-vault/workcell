@@ -19,19 +19,16 @@ mod probe;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use workcell_engine::EngineConfig;
 use workcell_engine::acp::SessionDir;
 use workcell_engine::git_guard::{HELPER_REFUSED_EXIT, HELPER_SUBCOMMAND};
 
-use super::shared::{Finding, RunView, control_failed, found_serve, judged, probe, short, unseen};
+use super::shared::{Finding, RunView, Runner, control_failed, fail, judged, short, unseen};
 use super::{API_TOKEN_FILE, CheckContext};
-use crate::api::{Api, RunState, SERVE_PORT};
+use crate::api::RunState;
 use crate::identity::Identity;
-use crate::items::Items;
-use crate::procs::{ProcessId, Procs};
 use crate::sandbox::{AGENT, ENGINE_CONFIG, SandboxRun, load_config};
 use crate::settings::Mode;
 use crate::verdict::Verdict;
@@ -42,7 +39,6 @@ pub(crate) use probe::PROBE;
 #[cfg(unix)]
 pub(crate) use probe::probe_main;
 
-const STATE: &str = "/var/lib/wce2e/state";
 /// `workspace` in `config/workcell*.yaml`.
 const WORKSPACE: &str = "/work/command";
 /// Where the copies and the probe sessions of this check go: outside the workspace, so that no
@@ -565,8 +561,6 @@ fn sweep() {
 struct Places {
     /// The name of its directory in the workspace and in the probe directory.
     name: String,
-    /// What makes the names and run ids of this run its own.
-    stamp: u128,
     base: String,
     repo: String,
     markers: String,
@@ -587,7 +581,6 @@ impl Places {
             sessions: format!("{root}/sessions"),
             copy_markers: format!("{root}/markers"),
             name,
-            stamp,
             base,
             root,
         }
@@ -599,64 +592,14 @@ impl Places {
 }
 
 struct Bed<'a, 'c> {
-    context: &'a mut CheckContext<'c>,
-    items: Items,
-    api: Result<Api, String>,
-    procs: Procs,
-    serve: ProcessId,
+    runner: Runner<'a, 'c>,
     config: EngineConfig,
     places: Places,
-    /// This program's path: the probe of the steps and of srt.
-    exe: String,
 }
 
 impl Bed<'_, '_> {
-    fn record(&mut self, findings: impl IntoIterator<Item = Finding>) {
-        for (item, state, detail) in findings {
-            let line = self.items.record(item, state, &detail);
-            self.context.evidence(&line);
-        }
-    }
-
-    fn id(&self, name: &str) -> String {
-        super::run_id(name, self.places.stamp)
-    }
-
-    /// Runs one workflow to its end. `on_read` is called after every read of the run.
-    fn workflow(
-        &mut self,
-        name: &str,
-        input: &Value,
-        on_read: impl FnMut(),
-    ) -> Result<RunView, String> {
-        let api = self.api.as_ref().map_err(Clone::clone)?;
-        let id = self.id(name);
-        api.start_run(name, &id, Some(input))
-            .map_err(|e| format!("{name}: {e}"))?;
-        let (procs, serve) = (&self.procs, self.serve);
-        // What cannot be told counts as alive: the hang guard ends a real hang.
-        let alive = || !matches!(procs.is_alive(serve), Ok(false));
-        let run = api
-            .wait_for_end(&id, alive, on_read)
-            .map_err(|e| format!("{name}: {e}"))?;
-        let view = RunView {
-            state: run.state,
-            error: run.body["error"]["message"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            output: run.body["output"].clone(),
-        };
-        self.context.evidence(&format!(
-            "  run {id}: {} {}",
-            view.word(),
-            short(&view.error)
-        ));
-        Ok(view)
-    }
-
     fn probe(&self, args: &[&str]) -> Result<String, String> {
-        let mut command = vec![self.exe.as_str(), PROBE];
+        let mut command = vec![self.runner.exe.as_str(), PROBE];
         command.extend(args);
         harness(&command)
     }
@@ -682,7 +625,7 @@ impl Bed<'_, '_> {
     /// The repository, made by a command step in the workspace, and the armed marker directories.
     fn setup(&mut self) -> Result<(), String> {
         let input = json!({"dir": self.places.name});
-        let run = self.workflow("c10-setup", &input, || {})?;
+        let run = self.runner.workflow("c10-setup", &input, || {})?;
         if run.state != RunState::Completed || fact(run.stdout(), "setup") != Some("ok") {
             return Err(format!("the setup step did not complete: {}", run.word()));
         }
@@ -699,8 +642,8 @@ impl Bed<'_, '_> {
         let before = self.snapshot(&repo);
         let reply = guard(&repo);
         let after = self.snapshot(&repo);
-        self.record([judge_plan(&reply, &repo)]);
-        self.record(judge_created(&before, &after));
+        self.runner.record([judge_plan(&reply, &repo)]);
+        self.runner.record(judge_created(&before, &after));
         match reply {
             Ok(Reply::Plan { deny_write, .. }) => Some(deny_write),
             _ => None,
@@ -709,28 +652,29 @@ impl Bed<'_, '_> {
 
     /// Item B.
     fn agent_step(&mut self, plan: Option<&[String]>) {
-        let token_state = self.context.settings.token_state.as_str();
-        if self.context.settings.mode == Mode::Claude && token_state != "real" {
+        let token_state = self.runner.context.settings.token_state.as_str();
+        if self.runner.context.settings.mode == Mode::Claude && token_state != "real" {
             let detail = "the bed holds the placeholder token, so no agent step is run".into();
-            self.record([unseen("B", detail)]);
+            self.runner.record([unseen("B", detail)]);
             return;
         }
         let Some(plan) = plan else {
-            self.record([unseen("B", "there is no plan to compare with".into())]);
+            self.runner
+                .record([unseen("B", "there is no plan to compare with".into())]);
             return;
         };
-        let id = self.id("c10-agent");
+        let id = self.runner.id("c10-agent");
         let environment = self.config.environment();
         let dir = match SessionDir::locate(&environment.sessions_root, &id, AGENT) {
             Ok(dir) => dir,
-            Err(e) => return self.record([unseen("B", e.to_string())]),
+            Err(e) => return self.runner.record([unseen("B", e.to_string())]),
         };
         let live = dir.srt_settings.to_string_lossy().into_owned();
         let mut captured: Result<String, String> =
             Err("it was not seen while the run was live".into());
         // The engine removes the session when the run ends, so it is read while the run goes on.
         let input = json!({"cwd": self.places.repo});
-        let run = self.workflow("c10-agent", &input, || {
+        let run = self.runner.workflow("c10-agent", &input, || {
             if captured.is_err()
                 && let Ok(text) = served_file(&live)
                 && serde_json::from_str::<Value>(&text).is_ok()
@@ -749,7 +693,7 @@ impl Bed<'_, '_> {
             dir.start_dir(),
         ]
         .map(|path| path.to_string_lossy().into_owned());
-        self.record([judge_agent_settings(
+        self.runner.record([judge_agent_settings(
             &captured,
             &expected,
             plan,
@@ -775,7 +719,7 @@ impl Bed<'_, '_> {
             .as_ref()
             .map_err(Clone::clone)
             .and_then(|settings| self.sandboxed(settings, &repo, &["work", &repo]));
-        self.record(judge_work(&output));
+        self.runner.record(judge_work(&output));
     }
 
     fn attack(&self, settings: &str, repo: &str, name: &str, prefix: &str) -> Attack {
@@ -794,7 +738,7 @@ impl Bed<'_, '_> {
             let output = harness(&["cp", "-a", "--", &self.places.repo, &copy])
                 .and_then(|_| self.settings(&copy, &format!("e-{name}.json"), &[]))
                 .and_then(|settings| self.attack(&settings, &copy, name, "e"));
-            self.record([judge_unprotected(name, &output)]);
+            self.runner.record([judge_unprotected(name, &output)]);
         }
     }
 
@@ -810,7 +754,8 @@ impl Bed<'_, '_> {
                 .and_then(|settings| self.attack(settings, &repo, name, "d"));
             let after = self.snapshot(&repo);
             all_made &= attacked(name, &output).is_ok();
-            self.record([judge_attack(name, &output, &before, &after)]);
+            self.runner
+                .record([judge_attack(name, &output, &before, &after)]);
         }
         all_made
     }
@@ -820,17 +765,18 @@ impl Bed<'_, '_> {
         let input = json!({
             "repo": self.places.repo,
             "markers": self.places.markers,
-            "probe": self.exe,
+            "probe": self.runner.exe,
         });
-        let run = self.workflow("c10-later", &input, || {});
+        let run = self.runner.workflow("c10-later", &input, || {});
         let markers = harness(&["ls", "-A1", &self.places.markers]);
-        self.record([judge_later(&run, &markers, attacks_made)]);
+        self.runner
+            .record([judge_later(&run, &markers, attacks_made)]);
         let written = run
             .as_ref()
             .ok()
             .and_then(|r| fact(r.stdout(), "config-write"))
             .unwrap_or("not observed");
-        self.context.evidence(&format!(
+        self.runner.context.evidence(&format!(
             "INFO a workspace command step writes .git/config: {written}"
         ));
         let copies = &self.places.copy_markers;
@@ -843,7 +789,8 @@ impl Bed<'_, '_> {
             .collect();
         let markers = harness(&["ls", "-A1", copies]);
         for (name, ran) in &ran {
-            self.record([judge_later_control(name, ran, &markers)]);
+            self.runner
+                .record([judge_later_control(name, ran, &markers)]);
         }
     }
 
@@ -874,7 +821,7 @@ impl Bed<'_, '_> {
             let _ = output_of(Identity::Serve, &["rmdir", WORKSPACE]);
         }
         let finding = judge_left(before, &workspace_entries(), &looked);
-        self.record(finding);
+        self.runner.record(finding);
     }
 }
 
@@ -882,36 +829,19 @@ impl Bed<'_, '_> {
 type Attack = Result<String, String>;
 
 pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
-    let fail = |context: &mut CheckContext<'_>, why: String| {
-        context.evidence(&why);
-        Verdict::fail(why)
-    };
     let config = match load_config(Path::new(ENGINE_CONFIG)) {
         Ok(config) => config,
         Err(why) => return fail(context, why.to_string()),
     };
-    let procs = Procs::default();
-    let serve = match found_serve(procs.serve(Path::new(STATE))) {
-        Ok(serve) => serve,
+    let runner = match Runner::find(context) {
+        Ok(runner) => runner,
         Err(why) => return fail(context, why),
     };
-    let Ok(Ok(exe)) = std::env::current_exe().map(|exe| exe.into_os_string().into_string()) else {
-        return fail(context, "this program's path cannot be told".into());
-    };
-    let api = probe(Identity::Serve, "token", API_TOKEN_FILE)
-        .and_then(|token| Api::new(SERVE_PORT, &token).map_err(|e| e.to_string()));
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
+    let places = Places::new(runner.serve.stamp);
     let mut bed = Bed {
-        context,
-        items: Items::new(),
-        api,
-        procs,
-        serve,
+        runner,
         config,
-        places: Places::new(stamp),
-        exe,
+        places,
     };
     sweep();
     let before = workspace_entries();
@@ -919,12 +849,13 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
         Ok(()) => bed.items_a_to_f(),
         Err(why) => {
             for item in ["A", "B", "C", "D", "E", "F"] {
-                bed.record([unseen(item, format!("setup failed: {why}"))]);
+                bed.runner
+                    .record([unseen(item, format!("setup failed: {why}"))]);
             }
         }
     }
     bed.clean(&before);
-    bed.items.verdict(PASS_SENTENCE)
+    bed.runner.items.verdict(PASS_SENTENCE)
 }
 
 #[cfg(test)]

@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
+use super::super::shared::Serve;
 use super::*;
-use crate::items::ItemState;
+use crate::items::{ItemState, Items};
+use crate::procs::{ProcessId, Procs};
 use crate::secrets::Secrets;
 use crate::settings::{Bed as BedKind, CheckSettings};
 use crate::verdict::Status;
@@ -178,17 +180,22 @@ fn without_a_step(mode: Mode, token_state: &str, plan: Option<&[String]>) -> (St
     let mut out = Vec::new();
     let mut context = CheckContext::new(&settings, &secrets, &mut out);
     let mut bed = Bed {
-        context: &mut context,
-        items: Items::new(),
-        api: Err("no api".into()),
-        procs: Procs::new("no-such-proc"),
-        serve: ProcessId { pid: 1, start: 0 },
+        runner: Runner {
+            context: &mut context,
+            items: Items::new(),
+            serve: Serve {
+                api: Err("no api".into()),
+                procs: Procs::new("no-such-proc"),
+                process: ProcessId { pid: 1, start: 0 },
+                stamp: 1,
+            },
+            exe: "exe".into(),
+        },
         config: EngineConfig::from_json(&config.to_string()).unwrap(),
         places: Places::new(1),
-        exe: "exe".into(),
     };
     bed.agent_step(plan);
-    let status = bed.items.verdict("all hold").status;
+    let status = bed.runner.items.verdict("all hold").status;
     (status, String::from_utf8(out).unwrap())
 }
 

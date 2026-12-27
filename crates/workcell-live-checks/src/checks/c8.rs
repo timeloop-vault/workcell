@@ -20,16 +20,16 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use workcell_engine::{EngineConfig, SandboxConfig};
 
 use super::shared::{
-    Finding, RunView, control_failed, found_serve, judged, output_of, probe, probe_as, ran,
+    Finding, RunView, Serve, control_failed, fail, judged, output_of, probe, probe_as, ran,
 };
 use super::{API_TOKEN_FILE, CheckContext};
-use crate::api::{Api, RunState, SERVE_PORT};
+use crate::api::RunState;
 use crate::http::{self, HttpError, Request, Response};
 use crate::identity::Identity;
 use crate::items::{ItemState, Items};
@@ -745,10 +745,7 @@ struct Nap {
 
 struct Bed<'a, 'c> {
     report: Report<'a, 'c>,
-    api: Result<Api, String>,
-    procs: Procs,
-    serve: ProcessId,
-    stamp: u128,
+    serve: Serve,
 }
 
 impl Bed<'_, '_> {
@@ -777,23 +774,10 @@ impl Bed<'_, '_> {
         input: Option<&Value>,
         on_read: impl FnMut(),
     ) -> Result<RunView, String> {
-        let api = self.api.as_ref().map_err(Clone::clone)?;
-        let id = format!("{name}-{:x}", self.stamp);
-        api.start_run(name, &id, input).map_err(|e| e.to_string())?;
-        let (procs, serve) = (&self.procs, self.serve);
-        // What cannot be told counts as alive: the hang guard ends a real hang.
-        let alive = || !matches!(procs.is_alive(serve), Ok(false));
-        let run = api
-            .wait_for_end(&id, alive, on_read)
-            .map_err(|e| e.to_string())?;
-        let view = RunView {
-            state: run.state,
-            error: run.body["error"]["message"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            output: run.body["output"].clone(),
-        };
+        let api = self.serve.api.as_ref().map_err(Clone::clone)?;
+        let id = super::run_id(name, self.serve.stamp);
+        let view = self.serve.run_to_end(api, name, &id, input, on_read)?;
+        // This check words its own line: the error may hold the private control host.
         let error =
             if view.error.is_empty() || (name == "c8-net" && !self.report.control.is_default()) {
                 String::new()
@@ -899,8 +883,8 @@ impl Bed<'_, '_> {
     /// What is left of the sleep is looked at by [`Bed::sleeps_left`], after every other item.
     fn timeout(&mut self) -> Option<Nap> {
         // A duration of its own, so long that a process left over never ends by itself.
-        let nap = format!("1000000.{}{}", self.stamp, std::process::id());
-        let procs = self.procs.clone();
+        let nap = format!("1000000.{}{}", self.serve.stamp, std::process::id());
+        let procs = self.serve.procs.clone();
         let before = step_sleeps(&procs, &nap);
         let mut seen = false;
         let input = json!({"nap": nap});
@@ -913,7 +897,7 @@ impl Bed<'_, '_> {
     }
 
     fn sleeps_left(&mut self, Nap { nap, before }: &Nap) {
-        let procs = self.procs.clone();
+        let procs = self.serve.procs.clone();
         let mut left = new_since(step_sleeps(&procs, nap), before);
         if let Ok(n @ 1..) = left {
             // A killed process may take a moment to go. One that was not killed stays, and the
@@ -922,7 +906,7 @@ impl Bed<'_, '_> {
                 "  waiting for {n} sleep process(es) of the step to end (what stays ends in the \
                  hang guard; every other item is judged above)"
             ));
-            let serve = self.serve;
+            let serve = self.serve.process;
             wait_until(
                 || {
                     left = new_since(step_sleeps(&procs, nap), before);
@@ -955,28 +939,17 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
     let Some(control) = Control::new(url.unwrap_or(DEFAULT_CONTROL_URL)) else {
         return Verdict::fail("control-url is not a plain https URL");
     };
-    let procs = Procs::default();
-    let serve = match found_serve(procs.serve(Path::new(STATE))) {
+    let serve = match Serve::find() {
         Ok(serve) => serve,
-        Err(why) => {
-            context.evidence(&why);
-            return Verdict::fail(why);
-        }
+        Err(why) => return fail(context, why),
     };
-    let api = probe(Identity::Serve, "token", API_TOKEN_FILE)
-        .and_then(|token| Api::new(SERVE_PORT, &token).map_err(|e| e.to_string()));
     let mut bed = Bed {
         report: Report {
             context,
             control,
             items: Items::new(),
         },
-        api,
-        procs,
         serve,
-        stamp: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
     };
     if !remove_workspace() {
         let detail = format!("cannot remove an old {WORKSPACE}");
@@ -1019,6 +992,7 @@ fn verdict(items: &Items, control: &Control) -> Verdict {
 
 #[cfg(test)]
 mod tests {
+    use super::super::shared::found_serve;
     use super::*;
     use ItemState::{ControlFailed, Failed, NotObserved, Ok as Holds};
     use workcell_testkit::TempDir;
