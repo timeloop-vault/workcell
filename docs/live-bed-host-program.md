@@ -203,7 +203,7 @@ measured.
 | 1b | Command runner and fake, step list, `all` and signals (D2, E1, E3) | `runner`, `system`, `signal`, `teardown` | 740 / 1043 / 41 (measured) | `just check`, `just stress` | no |
 | 2a | Secrets (S1, S2, S3, S6) | `secrets` | 245 / 337 / 1 (measured) | `just check` | no |
 | 2b | AppArmor (O9, D5, R13, and its halves of D7, a profile loaded under another name, and D9, the record directory with its profile copy) | `apparmor`, `paths` | 594 / 744 / 4 (measured) | `just check` | no |
-| 3a | Builder and image (O3, O4, D8, the build context rule below table O, and the image and builder parts of D6 and D7) | `docker` | 450 / 550 / 30 | `just check` | no |
+| 3a | Builder and image (O3, O4, D8, the build context rule below table O, and the image and builder parts of D6 and D7) | `docker` | 383 / 640 / 6 (measured) | `just check` | no |
 | 3b | Throwaway containers with their flags, bubblewrap gate (R12), `generate` with the rendered opencode config, stage dir (O2) with its owners and modes | `image_run`, `stage` | 450 / 550 / 30 | `just check` | no |
 | 4 | Container mode: its commands with R8, R10, R11, the check run (E4), token copy (O10, S4), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `check_run`, `commands`, `container.sh`, `test-drivers.sh` | 700 / 900 / 100 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
 | 5 | Pod parts, not wired: this host's k3s only (R9), cluster ownership (O6), Secret (S5), seccomp (O8, O11, and D9's removal of the profiles directory), import (O7), manifest | `kube`, `seccomp`, `import`, `manifest` | 850 / 950 / 30 | `just check` | no |
@@ -226,6 +226,9 @@ measured.
   refusals (R1, E2). The cleanup it gives to `or_clean_up` removes the token copy and that record,
   because a signal can still arrive after the record is written. The check run needs a third way to
   take a child's stdout: shown and saved (E4).
+  Decide there too whether the image build is saved: the shell keeps `build.log` and prints its
+  tail, while `docker::build_image` shows all output and saves none, because docker writes it to
+  stderr, which the runner does not capture (owner, 2026-12-27).
 - **The bed stays usable after every slice.** Until slice 4 the shell drives both modes and the
   crate is built and tested but not called. After slice 4 container mode is Rust and pod mode is
   shell; `lib.sh` stays for `run.sh`, and the stub tests cover pod mode only. After slice 6 no

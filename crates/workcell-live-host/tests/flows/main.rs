@@ -4,6 +4,7 @@
 mod aa_kernel;
 mod apparmor;
 mod cli;
+mod docker;
 mod fake;
 mod secrets;
 mod signals;

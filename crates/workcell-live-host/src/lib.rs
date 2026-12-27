@@ -5,6 +5,7 @@
 #![cfg(unix)]
 
 pub mod apparmor;
+pub mod docker;
 pub mod paths;
 pub mod runner;
 pub mod secrets;

@@ -122,6 +122,12 @@ impl WorkDir {
         })
     }
 
+    /// Where the work dir is.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Removes the completed-`up` record. None is fine.
     ///
     /// # Errors
