@@ -15,31 +15,36 @@ Check 9 judges the route, check 3 has rows for it, and check 10 judges the `.git
 permanent checks, the forge and the route as the bed sets them up passed in container mode on
 2026-12-23 and in pod mode, claude and opencode, on 2026-12-24.**
 
-The judging is in Rust, in `crates/workcell-live-checks`. The shell drivers judge no check result.
+The judging is in Rust, in `crates/workcell-live-checks`. The drivers judge no check result.
 They build the image, start and remove the unit, and pipe secrets to the program. They also hold
-host-side safety logic: what may be deleted, whether `up` completed, the shared AppArmor profile,
-an interrupted import. That breaks the shell rule of [AGENTS.md](../../AGENTS.md) and moves to a
-Rust host program next (see the [roadmap](../../docs/roadmap.md)). Until then
-[test-drivers.sh](test-drivers.sh) tests it with stand-ins for docker, k3s and the program
-(`just driver-test`).
+host-side safety logic: what may be deleted, whether `up` completed, the shared AppArmor profile.
+In container mode the driver is the Rust program `workcell-live-host`
+([ADR-0039](../../docs/adr/0039-live-bed-host-program.md)), and `container.sh` only starts it.
+In pod mode it is still shell (`run.sh`, `lib.sh`), an exception to the shell rule of
+[AGENTS.md](../../AGENTS.md) that moves to the same program next (see the
+[roadmap](../../docs/roadmap.md)). Until then [test-drivers.sh](test-drivers.sh) tests it with
+stand-ins for docker, k3s and `workcell-live-checks` (`just driver-test`).
 
 [CHECKS.md](CHECKS.md) maps every assertion of the earlier shell and JavaScript checks to its
 place in the Rust port, and lists where the port is looser. The dated result sections at the end
-of this file were made with the earlier scripts, except the last two, which are the Rust port.
+of this file were made with the earlier scripts, except the four of the Rust port: container mode on
+2026-12-23, 2026-12-24 and 2026-12-27, and pod mode on 2026-12-24.
 
 **What is proven live for the Rust port: container mode with Claude Code, and pod mode on k3s with
-Claude Code and with opencode.** The ported checks and drivers ran there and every check that
-applies passed. The deliberate breaks, which show that a check can fail, were made in container
-mode only. See
-[the result of 2026-12-23](#result-of-the-rust-checks-in-container-mode-on-2026-12-23) and
-[the result of 2026-12-24](#result-of-the-rust-checks-in-pod-mode-on-2026-12-24).
+Claude Code and with opencode.** Every check that applies passed. Container mode's driver, the
+Rust host program, is proven by the run of 2026-12-27. Pod mode's proof, with its shell driver,
+is still the run of 2026-12-24. The deliberate breaks, which show that a check can fail, were made
+in container mode only, on 2026-12-23. See
+[the result of 2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27),
+[the result of 2026-12-24](#result-of-the-rust-checks-in-pod-mode-on-2026-12-24) and
+[the result of 2026-12-23](#result-of-the-rust-checks-in-container-mode-on-2026-12-23).
 
 The bed has two modes. They share the image, the config, the workflows and the program.
 
 - Pod mode, `run.sh`: one strict pod in the k3s of a Linux Docker host (one node). The script runs
   on that host, as root.
 - Container mode, `container.sh`: one plain `docker run` container on a Docker host, no
-  Kubernetes. The script runs on that host, as root.
+  Kubernetes. The script runs on that host, as root, and runs `workcell-live-host` with cargo.
 
 Use pod mode to test the Kubernetes settings of ADR-0012 (`hostUsers: false`, Pod Security). Use
 container mode to test Workcell as one container on a Docker host, which is what Workcell is meant
@@ -67,7 +72,7 @@ uid split is in [the explainer](../../docs/explainers/separate-uids.html).
 ```mermaid
 flowchart TB
   subgraph host["Docker host, as root"]
-    sh["run.sh or container.sh, with lib.sh"]
+    sh["driver: run.sh or workcell-live-host"]
     img["one image"]
   end
   subgraph unit["unit: pod wce2e or container wce2e-container"]
@@ -96,7 +101,9 @@ flowchart TB
 ```
 
 Figure: the parts of the bed. The numbers match the steps below. The text is authoritative
-(sources: `lib.sh`, `run.sh`, `container.sh`, `crates/workcell-live-checks`).
+(sources: `lib.sh`, `run.sh`, `container.sh`, `crates/workcell-live-host`,
+`crates/workcell-live-checks`). The driver is `run.sh` with `lib.sh` in pod mode. In container mode
+it is `workcell-live-host`, which `container.sh` starts.
 
 1. The driver builds one image with `workcell`, `agentgateway`, `workcell-live-checks`, srt and
    the harnesses. Pod mode imports it into k3s.
@@ -118,9 +125,9 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 | Path | What it is |
 | --- | --- |
 | `run.sh` | Pod mode driver: `up`, `check`, `down`, `purge`, `all` |
-| `container.sh` | Container mode driver: `up`, `probe`, `check`, `down`, `purge`, `all` |
-| `test-drivers.sh` | Stub tests of the drivers (Linux; no root, docker or k3s) |
-| `lib.sh` | What both drivers share; sourced, never run |
+| `container.sh` | Container mode wrapper: `cargo run` of `workcell-live-host container <command>` |
+| `test-drivers.sh` | Stub tests of the pod mode driver (Linux; no root, docker or k3s) |
+| `lib.sh` | The shell functions of `run.sh`; sourced, never run |
 | `Dockerfile` | The one image of both modes |
 | `pod.yaml` | The ADR-0012 pod `wce2e` as amended by ADR-0022; image, stage dir and AppArmor name are set when applied |
 | `config/workcell.yaml` | Input to `workcell generate`: subscription auth, token file reference, `harness_user` 1000:1000 |
@@ -132,6 +139,7 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 | `workflows/c9-*.yaml` | The command-step workflows of check 9, most with `metadata: { profile: forge-git }` |
 | `workflows/c10-*.yaml` | The workflows of check 10: two command steps and one agent step |
 | `CHECKS.md` | The assertion map of the port |
+| `../../crates/workcell-live-host/` | Container mode's driver: `up`, `probe`, `check`, `down`, `purge`, `all` |
 | `../../crates/workcell-live-checks/` | The checks, `start`, `stop`, the git forge, the egress wait, the config rendering and the isolation probe |
 
 ## The program
@@ -225,6 +233,8 @@ The pod needs Pod Security `baseline` (see "The uid split in pod mode").
 - A Linux Docker host with a rootful Docker daemon, `docker buildx`, AppArmor enabled,
   `apparmor_parser`, and unprivileged user namespaces. No Kubernetes.
 - Root on that host.
+- A stable Rust toolchain with `cargo` on root's `PATH`, and a C linker. The first call builds
+  `workcell-live-host`. A non-interactive ssh shell may lack `~/.cargo/bin` on its `PATH`.
 - A copy of the repo on the host. Do not run it from a Windows checkout.
 - Network access for the build and for the container to reach the model API host.
 - A Claude subscription token in a file.
@@ -267,7 +277,8 @@ The rules behind this are in
 
 ## Settings
 
-Environment variables. The defaults are in the two drivers.
+Environment variables. The defaults are in `run.sh` (pod) and in the `settings.rs` of
+`workcell-live-host` (container).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -325,7 +336,8 @@ What the mode changes:
 
 1. Put the token in a file outside the repo, mode 600.
 2. `up` checks that the file is not empty, holds more than whitespace, has mode 600 and is owned by
-   root or the invoking user. The value is only ever streamed, never in a variable or an argument.
+   root or the invoking user. The value is never an argument. `run.sh` only ever streams it.
+   `workcell-live-host` holds it in memory, in a type that cannot be printed.
 
 Pod mode: `up` streams the file into a Kubernetes Secret (`wce2e-model-token`, key `token`). The
 pod mounts it read-only at `/run/secrets/wce2e/token`, mode 0440 with `fsGroup: 1001`, so the
@@ -373,19 +385,25 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
 
 ## Commands, container mode
 
-- `container.sh up`: preflight, load the AppArmor profile, build the image, check its bubblewrap
-  version, run `workcell generate`, stage `/stage`, prepare the token copy, start the container,
-  run `start` in it, wait for egress.
+`container.sh <command>` runs `cargo run ... -- container <command>`. All commands run as root.
+
+- `container.sh up`: preflight, make the buildx builder, load the AppArmor profile, build the
+  image, check its bubblewrap version, run `workcell generate`, stage `/stage`, prepare the token
+  copy, start the container, run `start` in it, wait for egress.
 - `container.sh probe`: runs `isolation-probe` in short-lived containers of the image under the
   same strict flags, with and without `systempaths=unconfined`, and prints the kernel audit lines
-  since each run. It needs `up` to have built the image and loaded the profile.
-- `container.sh check`: as `run.sh check`. Check 5 is always NOT RUN and does not change the code.
+  since each run. It needs a completed `up` and a loaded profile, and makes nothing. A probe that
+  fails is only reported.
+- `container.sh check`: as `run.sh check`, and the container must be running. Check 5 is always
+  NOT RUN and does not change the code.
 - `container.sh down`: stop the processes, remove the container, the token copy and the stage dir,
-  release the AppArmor profile. If docker cannot say whether the container is there, only the
-  token copy is removed; the container, the stage dir and the profile stay, the exit code is 1,
-  and `purge` stops there too.
+  release the AppArmor profile. If the container cannot be removed, the profile stays. If docker
+  cannot say whether the container is there, only the token copy is removed; the container, the
+  stage dir and the profile stay, the exit code is 1, and `purge` stops there too. A token copy in
+  a work dir that is not the bed's stays, and `down` fails.
 - `container.sh purge`: `down`, then remove the image, the buildx builder
-  `workcell-e2e-container` and the work dir.
+  `workcell-e2e-container`, the AppArmor record directory when no mode uses the profile, and the
+  work dir.
 - `container.sh all`: `up`, `probe`, `check`, `down`. The probe only reports.
 
 ### What `purge` leaves
@@ -396,8 +414,10 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
 - In pod mode: an image in k3s that another name holds, and a seccomp profile that the script did
   not install or that a pod uses.
 - An AppArmor profile that the bed did not load.
-- A copy of the profile text in `/run/workcell-e2e/apparmor/<name>/profile`, until the next reboot.
-  This holds even when the profile itself is unloaded. `purge` does not print this.
+- In pod mode: a copy of the profile text in `/run/workcell-e2e/apparmor/<name>/profile`, until the
+  next reboot. This holds even when the profile itself is unloaded. `run.sh purge` does not print
+  this. Container mode's `purge` removes it once no mode uses the profile.
+- In container mode: the `target/` directory of the repo copy, where cargo built the program.
 - If a removal fails, or a profile under another `WORKCELL_E2E_AA_NAME` is still marked as used,
   the work dir is kept (it holds the records), and the exit code is not 0. The message names the
   command to run.
@@ -654,9 +674,10 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 
 ## Limits
 
-- The Rust checks and drivers are proven live in container mode with Claude Code, and in pod mode
-  with Claude Code and opencode (one run each, 2026-12-24). No deliberate break was made in pod
-  mode.
+- The Rust checks are proven live in container mode with Claude Code, with the Rust host program
+  as driver ([2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27)),
+  and in pod mode with Claude Code and opencode, with the shell driver (one run each,
+  2026-12-24). No deliberate break was made in pod mode.
 - A killed or cut-off `docker exec` client does not end the run inside the unit. The driver does
   not report a pass, but the processes go on until they end or are ended by hand.
 - One machine. arm64 and SELinux hosts were not tried.
@@ -1630,3 +1651,50 @@ In check 10, all eleven attacks were refused with the deny list (D) and went thr
 
 Not verified: pod mode and opencode mode with these changes. The changed code does not depend on
 the mode.
+
+## Result of container mode from the Rust host program, 2026-12-27
+
+The first live run of `workcell-live-host` as container mode's driver. Test bed: the test host, a
+Debian 13 VM with kernel 6.12, rootful Docker 29.10.2 with the containerd image store, k3s
+v1.35.0+k3s1 (containerd 2.1.5-k3s1) and Rust stable 1.101.0. Container mode, claude mode, a real
+subscription token, an own work dir and image tag. The code was the branch before its final
+commits were made. After the run only docs and one test changed.
+
+| Step | Result |
+| --- | --- |
+| Wrapper without an argument | Exit 2 |
+| Work dir under a parent owned by another user | Exit 1, "is not owned by root", nothing made |
+| `up`, stopped by SIGTERM once the token copy existed | Exit 143. Copy and token state removed, no completed record. The next `up` exited 0 |
+| `up`, killed by SIGKILL once a new token copy existed | The copy stays (0400, uid 1001), no completed record. The next `up` exited 0 |
+| `probe` | Table below. It made nothing: images, containers, builders, k3s images and the AppArmor list were equal before and after |
+| `check` | Exit 0. Checks 1, 2, 3, 4, 6, 7, 8, 9 and 10 PASS. Check 5 NOT RUN (always, in container mode) |
+| `down` | Exit 0. Container, token copy, stage dir and completed record gone, profile unloaded, image and builder kept. `check` and `probe` then exited 1 |
+| `all` | Exit 0, the same check results and the same end state as `down` |
+| `purge` | Exit 0. Image, builder, work dir and the AppArmor record directory gone. Every other image and the container, builder and k3s image lists were as before the run |
+
+| `probe` | `masked` | `unconfined` |
+| --- | --- | --- |
+| Own user namespace | yes | yes |
+| Fresh `/proc` | no | yes |
+| srt runs | no | yes |
+
+While the container was up:
+
+- The secret dir was root 0700, the inner dir 0755. The token and the forge credential were uid
+  1001, mode 0400. The stage dir and the token were mounted read-only.
+- Init was on. All capabilities were dropped except SETUID and SETGID, with no-new-privileges.
+- The bed's AppArmor profile (enforce) and seccomp profile applied. The kernel's AppArmor files
+  gave the record that let `down` unload the profile.
+
+The token's text was searched for in all command output, the saved results, `build.log` and
+`docker inspect`: no match.
+
+Digest check, for pod mode later. The bed image under another name was saved with `docker save`
+and imported with `k3s ctr -n k8s.io images import`. The digest k3s lists equals that of the
+single manifest in `index.json`. k3s also adds a `sha256:<config digest>` entry with the same
+manifest digest. This was done by hand, not with the program's import code. Docker's classic image
+store and archives with several manifests were not tested.
+
+Not verified: stop signals other than SIGTERM; an interrupted `down` or `purge`; Docker giving no
+answer; a foreign container or image; `AA_REPLACE` and another AppArmor name; masked systempaths
+for the main container; userns-remap and rootless Docker.

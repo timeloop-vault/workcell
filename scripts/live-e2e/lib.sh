@@ -1,23 +1,24 @@
 #!/bin/bash
-# What both modes of the live end-to-end bed share. Sourced by container.sh and run.sh, never run.
+# The shell half of the live end-to-end bed's pod mode. Sourced by run.sh, never run. Container
+# mode is in the Rust program `workcell-live-host`.
 # No judgement about the unit is made here: `workcell-live-checks` in the image makes them all.
-# But this file and its callers do hold host-side safety logic (what may be deleted, the completed
+# But this file and its caller do hold host-side safety logic (what may be deleted, the completed
 # `up`, the shared AppArmor profile, an interrupted import). That breaks the shell rule of
 # AGENTS.md and moves to a Rust host program next. Until then test-drivers.sh tests it.
 #
 # The sourcing script sets `set -euo pipefail` and `set +x`, then:
-#   SELF HERE REPO BED (container|pod) LABEL_VAL UNIT MODE WORK WORK_MARK STAGE STAGE_MARK IMAGE
+#   SELF HERE REPO BED (pod) LABEL_VAL UNIT MODE WORK WORK_MARK STAGE STAGE_MARK IMAGE
 #   RUST_IMAGE NODE_IMAGE TOKEN_FILE EGRESS_WAIT CONTROL_URL AA_NAME
 #   (opencode mode: UPSTREAM MODEL)
 # and reads WORKCELL_E2E_AA_REPLACE from the environment.
 # and defines `px <command...>`, which runs a command in the unit and passes stdin through.
 
 LABEL_KEY=workcell-e2e.managed-by
-# shellcheck disable=SC2034 # read by cmd_up in container.sh and run.sh
+# shellcheck disable=SC2034 # read by cmd_up in run.sh
 PLACEHOLDER=workcell-placeholder-not-a-secret
 # The credential file of the git route: base64 of the fake x-access-token:sk-test-not-a-real-key
 # that the bed's own forge takes (ADR-0026 wants it pre-encoded). Not a secret.
-# shellcheck disable=SC2034 # read by container.sh and run.sh
+# shellcheck disable=SC2034 # read by run.sh
 FORGE_BASIC=eC1hY2Nlc3MtdG9rZW46c2stdGVzdC1ub3QtYS1yZWFsLWtleQ==
 AA_FILE=$REPO/spikes/sandbox-in-pod/apparmor/workcell-srt
 # shellcheck disable=SC2034 # read by run.sh, which installs the seccomp profile

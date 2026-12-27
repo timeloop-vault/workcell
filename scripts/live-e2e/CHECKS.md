@@ -18,6 +18,8 @@ made on an older state than the final code of this change.
 - Function and test names are in `crates/workcell-live-checks/src`, or are shell functions in this
   directory. Shell functions have no unit tests; [test-drivers.sh](test-drivers.sh) tests the
   drivers with stand-ins.
+- Rows that name functions of `container.sh` describe the former shell driver. Its behaviour is now
+  in `crates/workcell-live-host`.
 - In the check 2 tables, a letter says which test module holds a test: J `c2/judge/tests.rs`,
   S `c2/search.rs`, P `c2/probe.rs`, SB `sandbox.rs`.
 - "core" means the shared code of the crate (`run.rs`, `api.rs`, `summary.rs`, `items.rs` and so
@@ -867,7 +869,7 @@ process that is uid 1000 already, as only that uid can enter a probe session's s
 | G-PR-01 | `probe` needs the profile and the image | setup | `container.sh` `cmd_probe` | equal |
 | G-PR-02 | a probe container that fails to run answers `no` | verdict | `cmd_probe`; `setup::isolation::judge` | changed: the script prints that the probe failed; a question that cannot be asked is `unknown`, not `no` |
 | G-PR-03 | the answers a, b and s | verdict | `setup::isolation::judge` (`all_yes`, `each_question_can_be_no_or_unknown`) | stricter: `unknown` when not askable |
-| G-PR-04 | kernel audit lines since the run | info | `container.sh` `audit_since` | equal (stays in the shell) |
+| G-PR-04 | kernel audit lines since the run | info | `audit_since` in `crates/workcell-live-host/src/commands.rs` | equal; its `dmesg` fallback says that the lines are from the whole boot |
 | G-PR-05 | one `systempaths` answer and the user-namespace answer | verdict | `setup::isolation::judge` | changed: one variant per run, so no combined answer line |
 | G-IM-01, G-IM-02, G-IM-04 | image build fails on old bubblewrap, wrong opencode, missing tools | setup | `Dockerfile` | equal (one Dockerfile now) |
 | G-IM-03 | agentgateway pinned; `cargo build --locked` | setup | `Dockerfile` | stricter: now for both modes |
@@ -875,7 +877,7 @@ process that is uid 1000 already, as only that uid can enter a probe session's s
 | PROBE_SCRIPT | id, uid_map, aa label, own ns, a, b, srt | new or output | isolation::gather, probe-proc | equal questions; srt `timeout 90` replaced by hang guard |
 | cmd_probe judging | yes/no per variant | new or output | isolation::judge (all_yes, each_question_can_be_no_or_unknown) | stricter: "unknown" + exit 1 when not askable; a needs a `user:[..]` answer, b a `pid1=` line |
 | cmd_probe ANSWER lines | both variants in one line | new or output | judge | changed: one variant per run |
-| cmd_probe audit lines | journalctl/dmesg on the host | new or output | none | dropped: not visible inside the container; shell may print them |
+| cmd_probe audit lines | journalctl/dmesg on the host | new or output | none | dropped: not visible inside the container; the host program may print them |
 | check 7 G stop.sh/start.sh | output cut to 300 chars | new or output | c7::stop::bed_command (serve_must_start_again) | changed: each line printed whole as it comes |
 
 ### The git forge and the git route

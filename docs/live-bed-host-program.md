@@ -212,7 +212,7 @@ measured.
 | 3b | Throwaway containers with their flags, bubblewrap gate (R12), `generate` with the rendered opencode config, stage dir (O2) with its owners and modes | `image_run`, `archive`, `files`, `stage` | 809 / 1059 / 11 (measured, 10 of the code lines a review fix) | `just check` | no |
 | 4a | Check run (E4), token copy (O10, S4) and token state, a limit on captured output, output that is shown and saved (also the image build's) | `check_run`, `token_copy`, `runner`, `system`, `system/output`, `docker`, `image_run`, `settings`, and small parts of `files`, `secrets`, `stage`, `kube`, `lib` | 599 / 862 / 36 (measured) | `just check`, `just stress` | no |
 | 4b | Container mode, not wired: `up`, `check` and `down` with R8, R10, R11, D1-D4, the strict container and when `up` removes the token copy (E1) | `container`, `commands`, `token_copy`, `lib` | 669 / 857 / 35 (measured) | `just check` | no |
-| 4c | Container mode: `probe` (E6), `purge` and `all`, and the commands wired into `main`. `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `commands`, `container`, `main`, `container.sh`, `test-drivers.sh` | 300 / 400 / 150 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
+| 4c | Container mode: `probe` (E6), `purge` and `all`, and the commands wired into `main`. `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `commands`, `container`, `main`, `container.sh`, `test-drivers.sh`, and `cli` of `workcell-live-checks` | 322 / 712 / 154 (measured) | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
 | 5a | Pod parts, not wired: this host's k3s only (R9), the Ready node query (R8), cluster ownership (O6), Secret (S5, E5), manifest | `kube`, `manifest` | 304 / 440 / 12 (measured) | `just check` | no |
 | 5b | Pod parts, not wired: seccomp (O8, O11, and D9's removal of the profiles directory), with the query whether a pod still uses the file in `kube` | `kube`, `seccomp` | 304 / 345 / 9 (measured) | `just check` | no |
 | 5c | Pod parts, not wired: import (O7) and its part of D6 and D7 | `import`, `archive` | 563 / 750 / 9 (measured) | `just check` | no |
@@ -236,17 +236,14 @@ measured.
 - **Slice 5 was split** on 2026-12-27, because it was over the limit as guessed: 5a is `kube`, the
   Secret and the manifest, 5b is `seccomp` and `import`. 5b needs 5a. 5b was split again the same
   day, at 751 code lines for both modules: 5b is `seccomp`, 5c is `import` and needs 5b.
-- **Done in slice 4b:** `up`, `check` and `down`, built and tested; `main` does not call them yet.
-  All three refuse a user who is not root before they run a command. `down` looks up the container
-  in a teardown of its own, and a second time if it cannot tell, so that a stop signal
+- **Done in slice 4b:** `up`, `check` and `down`, built and tested; `main` did not call them until
+  4c. All three refuse a user who is not root before they run a command. `down` looks up the
+  container in a teardown of its own, and a second time if it cannot tell, so that a stop signal
   does not leave the container running.
-- **For slice 4c:** add `probe` (it needs a completed `up` and a loaded profile, and makes
-  nothing), `purge` (it stops when `down` cannot tell whether the container is there, D4) and
-  `all`, and call the commands from `main`. Start from the wrapper: `container.sh` runs
-  `cargo run` with `/usr/sbin:/sbin` appended to `PATH`, because `apparmor_parser` is found
-  through `PATH`. Then cut `test-drivers.sh`, add the contract test, and do the live run. The live
-  run is the first proof with real docker of `--init` and `--log-driver none` on the throwaway
-  containers.
+- **Done in slice 4c:** `probe`, `purge` and `all`, and `main` calls all the commands.
+  `container.sh` is a wrapper, the stub tests cover pod mode only, and the contract test is in
+  `workcell-live-checks`. Its live run is recorded in the
+  [bed's README](../scripts/live-e2e/README.md#result-of-container-mode-from-the-rust-host-program-2026-12-27).
 - **Decided in slice 4a** (owner, 2026-12-27): captured output over the limit ends the command and is
   an error, never a shortened result: 16 MiB, and 512 MiB for a binary read out of the image. The
   image build is shown and saved in `<work>/build.log`. Throwaway containers run with `--init`, so
@@ -255,16 +252,17 @@ measured.
   Accepted: output that is shown and saved has no size limit, so an endless check run or build
   fills the disk until it is stopped; and while the terminal is paused, a stop signal ends the
   command, but the program waits until the terminal takes output again.
-- **For slice 6:** its live run is the first proof that k3s lists the digest that the `index.json`
-  of `docker save` names. If they differ, the first `up` fails at the import, the next drops
-  `importing` with a warning, and each `up` refuses the image as foreign until it is removed from
+- **For slice 6:** k3s lists the digest that the `index.json` of `docker save` names. Shown by
+  hand with `k3s ctr` on 2026-12-27, with the containerd image store and one manifest, not with the
+  program's import code. Docker's classic image store and archives with several manifests were not
+  tested. If the digests ever differ, `up` fails at the import, and the image must be removed from
   k3s by hand.
-- **The bed stays usable after every slice.** Until slice 4c the shell drives both modes and the
-  crate is built and tested but not called. After slice 4c container mode is Rust and pod mode is
+- **The bed stays usable after every slice.** Before slice 4c the shell drove both modes and the
+  crate was built and tested but not called. Since slice 4c container mode is Rust and pod mode is
   shell; `lib.sh` stays for `run.sh`, and the stub tests cover pod mode only. After slice 6 no
   driver logic is shell.
 - **From slice 4c the host needs a Rust toolchain** for container mode, from slice 6 for both.
-  Slice 4c changes the prerequisites in `scripts/live-e2e/README.md`.
+  Slice 4c changed the prerequisites in `scripts/live-e2e/README.md`.
 - **Shared state.** Labels, marker names and the files under the work dir and
   `/run/workcell-e2e` keep their names and formats until slice 6 has landed, so one mode in
   shell and one in Rust share the AppArmor profile correctly.

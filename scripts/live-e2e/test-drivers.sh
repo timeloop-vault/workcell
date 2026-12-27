@@ -1,8 +1,9 @@
 #!/bin/bash
-# Stub tests of the live bed's drivers (lib.sh, run.sh, container.sh): what they delete and what
-# they leave alone, the marker of a completed up, the shared AppArmor profile, an interrupted
-# import, exit codes. docker, k3s, apparmor_parser and the program in the unit are stand-ins.
-# Shell only until the drivers' logic moves to Rust; these tests then become unit tests there.
+# Stub tests of pod mode's shell driver (run.sh and lib.sh): what it deletes and what it leaves
+# alone, the marker of a completed up, the AppArmor profile it shares with container mode, an
+# interrupted import, exit codes. docker, k3s, apparmor_parser and the program in the unit are
+# stand-ins. Container mode is Rust and tested in crates/workcell-live-host, as are pod mode's
+# tests once its logic has moved there.
 #
 # Run: bash scripts/live-e2e/test-drivers.sh   (or: just driver-test)
 # Needs Linux (bash, GNU tools). No root, docker or k3s. Everything it writes is in its own temp
@@ -33,15 +34,13 @@ cp -R "$REPO/spikes/sandbox-in-pod/apparmor" "$REPO/spikes/sandbox-in-pod/seccom
 E=$T/tree/scripts/live-e2e
 sed -i "s#^AA_ROOT=.*#AA_ROOT=$T/state/aa#; s#^AA_PROFILES=.*#AA_PROFILES=$T/state/profiles#; s#^AA_POLICY=.*#AA_POLICY=$T/state/policy#" "$E/lib.sh"
 sed -i "s#^SECCOMP_NODE=.*#SECCOMP_NODE=$T/state/seccomp/spike-bwrap.json#; s#/var/tmp/?\*) ;;#$T/?*) ;;#" "$E/run.sh"
-sed -i "s#/root/.workcell-e2e/#$T/home/.workcell-e2e/#" "$E/container.sh"
-# A path that was not moved would point the drivers at the real host.
+# A path that was not moved would point the driver at the real host.
 moved() { grep -qF -- "$2" "$1" || { echo "test-drivers.sh: no '$2' in ${1##*/}; its sed no longer matches" >&2; exit 1; }; }
 moved "$E/lib.sh" "AA_ROOT=$T/state/aa"
 moved "$E/lib.sh" "AA_PROFILES=$T/state/profiles"
 moved "$E/lib.sh" "AA_POLICY=$T/state/policy"
 moved "$E/run.sh" "SECCOMP_NODE=$T/state/seccomp/spike-bwrap.json"
 moved "$E/run.sh" "$T/?*) ;;"
-moved "$E/container.sh" "$T/home/.workcell-e2e/"
 : > "$T/state/profiles"
 
 # -- stubs ----------------------------------------------------------------------------------------
@@ -55,8 +54,6 @@ cat > "$T/bin/stat" <<'EOF'
 [ "$1 $2" = "-c %u" ] && { echo 0; exit 0; }; exec /usr/bin/stat "$@"
 EOF
 printf '#!/bin/bash\nexit 0\n' > "$T/bin/chown"
-printf '#!/bin/bash\nexit 0\n' > "$T/bin/journalctl"
-printf '#!/bin/bash\nexit 0\n' > "$T/bin/dmesg"
 cat > "$T/bin/apparmor_parser" <<'EOF'
 #!/bin/bash
 n=$(sed -n 's/^profile \([^ ]*\) .*/\1/p' "$2" | head -n 1)
@@ -87,9 +84,8 @@ EOF
 cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 echo "docker $*" >> "$S/log"
-[ ! -f "$S/daemon.fail" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
 case "$1" in
-  info|version|logs) ;;
+  info|version) ;;
   buildx)
     case "$2" in
       version) ;;
@@ -114,16 +110,10 @@ case "$1" in
   save) d=$(mktemp -d "$S/save.XXXX")
     printf '{"schemaVersion":2,"manifests":[{"mediaType":"m","digest": "sha256:%064d","size":1}]}\n' $(( $(cat "$S/n" 2>/dev/null || echo 0) + 1 )) > "$d/index.json"
     tar -cf "$3" -C "$d" index.json ;;
-  ps) [ ! -f "$S/ctr" ] || echo wce2e-container ;;
-  inspect) [ -f "$S/ctr" ] || exit 1; case "$*" in *Labels*) cat "$S/ctr" ;; *Running*) echo true ;; esac ;;
-  rm) rm -f "$S/ctr" ;;
-  exec) shift 3; [ "$1" = /stage/bin/workcell-live-checks ] && shift; exec program "$@" ;;
   run)
     case "$*" in
-      *" -d "*) echo container.sh > "$S/ctr" ;;
       *bwrap-gate*) echo "bubblewrap 0.12.0" ;;
       *render-config*) cat > "$S/stdin.render"; echo "rendered: yes" ;;
-      *isolation-probe*) echo "PROBE line" ;;
       *"--entrypoint cat"*) echo binary ;;
       *"--entrypoint bash"*) d=$(mktemp -d "$S/gen.XXXX"); mkdir "$d/agentgateway"; echo c > "$d/agentgateway/config.yaml"; echo e > "$d/engine.json"; tar -cf - -C "$d" . ;;
     esac ;;
@@ -168,23 +158,21 @@ export PATH="$T/bin:$PATH" HOME=$T/home
 # The caller's settings of the bed do not reach the tests.
 for v in $(compgen -e); do case $v in WORKCELL_E2E_*|WCE2E_*) unset "$v" ;; esac; done
 export WORKCELL_E2E_STAGE=$T/stage-pod
-reset() { rm -rf "${T:?}/state/"{image.id,aa,seccomp,log,ctr,pod,secret,ctrimages,n,inuse,policy,seq} "$T/state/"*.{rc,cut,fail,kill} "$T/state/"img.* "$T/state/"builder.* "${T:?}/home" "${T:?}/stage-pod"; mkdir -p "$T/home/.workcell-e2e"; : > "$T/state/profiles"; : > "$T/state/log"; }
+reset() { rm -rf "${T:?}/state/"{image.id,aa,seccomp,log,pod,secret,ctrimages,n,inuse,policy,seq} "$T/state/"*.{rc,cut,fail,kill} "$T/state/"img.* "$T/state/"builder.* "${T:?}/home" "${T:?}/stage-pod"; mkdir -p "$T/home/.workcell-e2e"; : > "$T/state/profiles"; : > "$T/state/log"; }
 tokfile() { printf 'sk-test-not-a-real-key\n' > "$T/key"; chmod 600 "$T/key"; }
-C=$E/container.sh; R=$E/run.sh
-CW=$T/home/workcell-e2e-container-work; PW=$T/home/workcell-e2e-pod-work
+R=$E/run.sh
+PW=$T/home/workcell-e2e-pod-work
 
 # -- arguments ------------------------------------------------------------------------------------
 reset
-want 2 container-usage bash "$C"
-want 2 container-badcmd bash "$C" nope
 want 2 run-usage bash "$R"
 want 1 run-badmode env WORKCELL_E2E_MODE=x bash "$R" up
-want 1 work-relative env WORKCELL_E2E_WORK=rel bash "$C" up
-want 1 work-name env WORKCELL_E2E_WORK="$T/other" bash "$C" up
-want 1 work-dotdot env WORKCELL_E2E_WORK="$T/../workcell-e2e" bash "$C" up
-want 1 bad-image env 'WORKCELL_E2E_IMAGE=a b' bash "$C" up
-want 1 bad-aa env WORKCELL_E2E_AA_NAME=other bash "$C" up
-want 1 bad-wait env WORKCELL_E2E_EGRESS_WAIT=x bash "$C" up
+want 1 work-relative env WORKCELL_E2E_WORK=rel bash "$R" up
+want 1 work-name env WORKCELL_E2E_WORK="$T/other" bash "$R" up
+want 1 work-dotdot env WORKCELL_E2E_WORK="$T/../workcell-e2e" bash "$R" up
+want 1 bad-image env 'WORKCELL_E2E_IMAGE=a b' bash "$R" up
+want 1 bad-aa env WORKCELL_E2E_AA_NAME=other bash "$R" up
+want 1 bad-wait env WORKCELL_E2E_EGRESS_WAIT=x bash "$R" up
 want 1 bad-stage env WORKCELL_E2E_STAGE=/etc/x bash "$R" up
 want 1 old-stage env WORKCELL_E2E_STAGE=/var/tmp/wclive1 bash "$R" up
 want 1 opencode-no-upstream env WORKCELL_E2E_MODE=opencode bash "$R" up
@@ -198,50 +186,30 @@ want 1 key-blank env WORKCELL_E2E_MODE=opencode WORKCELL_E2E_UPSTREAM=http://mod
 : > "$T/key"
 want 1 key-empty env WORKCELL_E2E_MODE=opencode WORKCELL_E2E_UPSTREAM=http://models.example.com/v1 WORKCELL_E2E_MODEL=m WORKCELL_E2E_TOKEN_FILE="$T/key" bash "$R" up
 
-# -- container mode, whole flow --------------------------------------------------------------------
+# -- pod mode, claude -----------------------------------------------------------------------------
 reset
-want 0 c-up bash "$C" up
-has "$S/log" "program start --mode claude" c-start
-has "$S/log" "program egress --mode claude --limit 360" c-egress
-[ -f "$CW/stage/bin/workcell-live-checks" ] && [ -f "$CW/stage/measured-versions" ] && [ -f "$CW/stage/workflows/hello.yaml" ] && [ ! -e "$CW/stage/in-pod" ] && ok || bad c-stage
-for rc in 0 1 3; do echo $rc > "$S/run.rc"; want $rc c-check-$rc bash "$C" check; done
-has "$T/out" "out of run" c-check-out
-grep -q "out of run" "$CW"/results/check-*.txt && ok || bad c-results
-has "$S/log" "run --bed container --mode claude --token-state placeholder --measured-versions /stage/measured-versions --image workcell-e2e-container:dev --unit wce2e-container" c-run-args
-want 0 c-probe bash "$C" probe
-has "$T/out" "PROBE line" c-probe-out
-want 0 c-down bash "$C" down
-[ ! -e "$CW/secret" ] && [ ! -e "$CW/stage" ] && ok || bad c-down-files
-has "$S/log" "program stop" c-stop
-has "$S/log" "unload workcell-srt" c-unload
-want 0 c-purge bash "$C" purge
-[ ! -e "$CW" ] && [ ! -e "$S/img.workcell-e2e-container_dev" ] && ok || bad c-purge-left
+want 0 p-claude-up bash "$R" up
+has "$S/log" "program start --mode claude" p-start
+has "$S/log" "program egress --mode claude --limit 360" p-egress
+[ -f "$T/stage-pod/bin/workcell-live-checks" ] && [ -f "$T/stage-pod/measured-versions" ] && [ -f "$T/stage-pod/workflows/hello.yaml" ] && ok || bad p-stage
+for rc in 0 1 3; do echo $rc > "$S/run.rc"; want $rc p-check-$rc bash "$R" check; done
+has "$T/out" "out of run" p-check-out
+grep -q "out of run" "$PW"/results/check-*.txt && ok || bad p-results
+has "$S/log" "run --bed pod --mode claude --token-state placeholder --measured-versions /stage/measured-versions --image workcell-e2e-pod:dev --unit wce2e" p-run-args
 reset
-echo 3 > "$S/run.rc"; want 3 c-all bash "$C" all
-has "$S/log" "program stop" c-all-down
+echo 3 > "$S/run.rc"; want 3 p-all bash "$R" all
+has "$S/log" "program stop" p-all-down
 reset
-echo 1 > "$S/start.rc"; want 1 c-up-fail bash "$C" up
-[ ! -e "$CW/secret" ] && ok || bad c-token-left-after-failed-up
-reset
-echo other > "$S/ctr"
-want 1 c-foreign-ctr bash "$C" up
-want 0 c-foreign-down bash "$C" down
-[ -f "$S/ctr" ] && ok || bad foreign-container-removed
-reset
-echo other > "$S/img.workcell-e2e-container_dev"
-want 1 c-foreign-image bash "$C" up
-want 0 c-foreign-purge bash "$C" purge
-[ -f "$S/img.workcell-e2e-container_dev" ] && ok || bad foreign-image-removed
-reset
-tokfile
-want 0 c-real-token env WORKCELL_E2E_TOKEN_FILE="$T/key" bash "$C" up
-[ "$(cat "$CW/secret/wce2e/token")" = sk-test-not-a-real-key ] && ok || bad c-token-copy
-grep -rqF sk-test "$S/log" "$T/out" && bad token-in-argv-or-output || ok
+echo other > "$S/img.workcell-e2e-pod_dev"
+want 1 p-foreign-docker-image bash "$R" up
+want 0 p-foreign-docker-purge bash "$R" purge
+has "$S/img.workcell-e2e-pod_dev" other p-foreign-docker-image-kept
 
 # -- pod mode, opencode ----------------------------------------------------------------------------
 reset; tokfile
 oc() { env WORKCELL_E2E_MODE=opencode WORKCELL_E2E_UPSTREAM=http://models.example.com/v1 WORKCELL_E2E_MODEL=m WORKCELL_E2E_TOKEN_FILE="$T/key" WORKCELL_E2E_CONTROL_URL=https://control.example.com bash "$R" "$@"; }
 want 0 p-up oc up
+hasnt "$T/out" sk-test p-key-in-output
 [ "$(cat "$S/secret.value")" = sk-test-not-a-real-key ] && ok || bad p-secret
 [ "$(cat "$S/stdin.start")" = $'upstream=http://models.example.com/v1\nkey=sk-test-not-a-real-key' ] && ok || bad p-start-stdin
 [ "$(cat "$S/stdin.egress")" = upstream=http://models.example.com/v1 ] && ok || bad p-egress-stdin
@@ -257,13 +225,15 @@ has "$S/log" "--model m" p-model
 hasnt "$S/log" sk-test p-key-in-argv
 hasnt "$S/log" models.example.com p-upstream-in-argv
 hasnt "$S/log" control.example.com p-control-in-argv
+hasnt "$T/out" sk-test p-key-in-output
 want 0 p-reup oc up
 want 0 p-down oc down
 [ ! -e "$S/pod" ] && [ ! -e "$S/secret" ] && [ ! -e "$T/stage-pod" ] && ok || bad p-down-left
 has "$S/log" "unload workcell-srt" p-unload
+has "$S/log" "program stop" p-stop
 [ -f "$S/seccomp/spike-bwrap.json" ] && ok || bad p-seccomp-kept-by-down
 want 0 p-purge oc purge
-[ ! -s "$S/ctrimages" ] && [ ! -e "$PW" ] && [ ! -e "$S/seccomp/spike-bwrap.json" ] && ok || { bad p-purge-left; cat "$S/ctrimages"; }
+[ ! -s "$S/ctrimages" ] && [ ! -e "$S/img.workcell-e2e-pod_dev" ] && [ ! -e "$PW" ] && [ ! -e "$S/seccomp/spike-bwrap.json" ] && ok || { bad p-purge-left; cat "$S/ctrimages"; }
 
 # -- pod mode: ownership and failures --------------------------------------------------------------
 reset
@@ -303,33 +273,45 @@ mkdir "$T/stage-pod"; want 1 p-foreign-stage bash "$R" up
 [ -d "$T/stage-pod" ] && ok || bad foreign-stage-removed
 
 # -- both modes share the profile -------------------------------------------------------------------
+# What container mode (Rust, crates/workcell-live-host/src/apparmor.rs) leaves after its up: the
+# loaded profile and, in the shared record directory, its copy, the load and the two marks.
+container_record() {
+  local d=$S/aa/workcell-srt
+  mkdir -p "$d"
+  tr -d '\r' < "$T/tree/spikes/sandbox-in-pod/apparmor/workcell-srt" > "$d/profile"
+  apparmor_parser -r "$d/profile"
+  printf 'workcell-srt.1 %s \n' "$(cat "$S/policy/workcell-srt.1/sha1")" > "$d/load"
+  : > "$d/loaded-by-bed"
+  : > "$d/user-container"
+}
 reset
-want 0 both-c-up bash "$C" up
+container_record
 want 0 both-p-up bash "$R" up
-want 0 both-c-down bash "$C" down
-has "$S/profiles" workcell-srt kept-for-pod
-has "$T/out" "still used by the pod mode" kept-msg
 want 0 both-p-down bash "$R" down
+has "$S/profiles" workcell-srt kept-for-container
+has "$T/out" "still used by the container mode" kept-msg
+hasnt "$S/log" "unload" kept-no-unload
+rm "$S/aa/workcell-srt/user-container"
+want 0 both-p-down2 bash "$R" down
 hasnt "$S/profiles" workcell-srt unloaded-at-last
 reset
 echo "workcell-srt (enforce)" > "$S/profiles"
-want 1 pre-up bash "$C" up
+want 1 pre-up bash "$R" up
 has "$T/out" "WORKCELL_E2E_AA_NAME" pre-msg-name
 has "$T/out" "WORKCELL_E2E_AA_REPLACE=1" pre-msg-replace
 [ ! -e "$S/policy" ] && ok || bad pre-profile-replaced
-want 1 pre-p-up bash "$R" up
-want 0 pre-down bash "$C" down
+want 0 pre-down bash "$R" down
 has "$S/profiles" workcell-srt preloaded-kept
 
 # -- a cut-off run ----------------------------------------------------------------------------------
 reset
-want 0 cut-up bash "$C" up
+want 0 cut-up bash "$R" up
 : > "$S/run.cut"
-want 1 cut-check-0 bash "$C" check
+want 1 cut-check-0 bash "$R" check
 has "$T/out" "cut off" cut-msg
-echo 3 > "$S/run.rc"; want 3 cut-check-3 bash "$C" check
+echo 3 > "$S/run.rc"; want 3 cut-check-3 bash "$R" check
 rm "$S/run.rc" "$S/run.cut"
-want 0 whole-check bash "$C" check
+want 0 whole-check bash "$R" check
 hasnt "$T/out" "cut off" whole-no-msg
 reset
 : > "$S/run.cut"; want 1 cut-pod-all bash "$R" all
@@ -338,80 +320,73 @@ has "$T/out" "cut off" cut-pod-msg
 # -- the builder ------------------------------------------------------------------------------------
 BC=$S/builder.workcell-e2e-container; BP=$S/builder.workcell-e2e-pod
 reset
-want 0 b-up bash "$C" up
-has "$S/log" "buildx build --builder workcell-e2e-container --load" b-build-args
-[ "$(cat "$BC")" = "$(cat "$CW/builder")" ] && ok || bad b-record
-want 0 b-reup bash "$C" up
+want 0 b-up bash "$R" up
+has "$S/log" "buildx build --builder workcell-e2e-pod --load" b-build-args
+[ "$(cat "$BP")" = "$(cat "$PW/builder")" ] && ok || bad b-record
+want 0 b-reup bash "$R" up
 [ "$(grep -c 'buildx create' "$S/log")" = 1 ] && ok || bad b-created-once
-want 0 b-pup bash "$R" up
-[ -f "$BP" ] && ok || bad b-pod-builder
-want 0 b-purge bash "$C" purge
-[ ! -e "$BC" ] && [ -f "$BP" ] && [ ! -e "$CW" ] && ok || bad b-purge
+echo other-mode0 > "$BC"
+want 0 b-purge bash "$R" purge
+[ ! -e "$BP" ] && [ -f "$BC" ] && [ ! -e "$PW" ] && ok || bad b-purge
 hasnt "$S/log" "rmi rust" b-no-base-rm
 hasnt "$S/log" "rmi node" b-no-node-rm
 hasnt "$S/log" "prune" b-no-prune
 [ "$(grep -c '^docker rmi' "$S/log")" = 1 ] && ok || bad b-one-rmi
 reset
-echo theirs0 > "$BC"
-want 1 b-foreign-up bash "$C" up
+echo theirs0 > "$BP"
+want 1 b-foreign-up bash "$R" up
 has "$T/out" "no record that this bed made it" b-foreign-msg
-want 0 b-foreign-purge bash "$C" purge
-has "$BC" theirs0 b-foreign-kept
+want 0 b-foreign-purge bash "$R" purge
+has "$BP" theirs0 b-foreign-kept
 hasnt "$S/log" "buildx rm" b-foreign-no-rm
 reset
+want 0 b-up3 bash "$R" up
 echo theirs0 > "$BP"
-want 1 b-foreign-pup bash "$R" up
-want 0 b-foreign-ppurge bash "$R" purge
-has "$BP" theirs0 b-foreign-pkept
+want 0 b-replaced-purge bash "$R" purge
+has "$BP" theirs0 b-replaced-kept
 reset
-want 0 b-up3 bash "$C" up
-echo theirs0 > "$BC"
-want 0 b-replaced-purge bash "$C" purge
-has "$BC" theirs0 b-replaced-kept
+: > "$S/create.fail"; want 1 b-create-fail bash "$R" up
+rm "$S/create.fail"; want 0 b-create-fail-purge bash "$R" purge
+[ ! -e "$BP" ] && ok || bad b-interrupted-create-left
 reset
-: > "$S/create.fail"; want 1 b-create-fail bash "$C" up
-rm "$S/create.fail"; want 0 b-create-fail-purge bash "$C" purge
-[ ! -e "$BC" ] && ok || bad b-interrupted-create-left
-reset
-want 0 b-up4 bash "$C" up
-: > "$S/brm.fail"; want 1 b-rm-fail bash "$C" purge
-[ -f "$CW/builder" ] && ok || bad b-record-lost
-rm "$S/brm.fail"; : > "$S/ls.fail"; want 1 b-ls-fail bash "$C" purge
-[ -f "$CW/builder" ] && [ -f "$BC" ] && ok || bad b-record-lost-ls
-want 1 b-ls-fail-up bash "$C" up
-rm "$S/ls.fail"; want 0 b-retry bash "$C" purge
-[ ! -e "$BC" ] && [ ! -e "$CW" ] && ok || bad b-retry-left
+want 0 b-up4 bash "$R" up
+: > "$S/brm.fail"; want 1 b-rm-fail bash "$R" purge
+[ -f "$PW/builder" ] && ok || bad b-record-lost
+rm "$S/brm.fail"; : > "$S/ls.fail"; want 1 b-ls-fail bash "$R" purge
+[ -f "$PW/builder" ] && [ -f "$BP" ] && ok || bad b-record-lost-ls
+want 1 b-ls-fail-up bash "$R" up
+rm "$S/ls.fail"; want 0 b-retry bash "$R" purge
+[ ! -e "$BP" ] && [ ! -e "$PW" ] && ok || bad b-retry-left
 
 # -- apparmor: whose load ----------------------------------------------------------------------------
 # someone else unloads and loads again: same name, same content, a new load
 reload() { rm -rf "$S/policy/$1".*; mkdir -p "$S/policy/$1.999"; cp "$S/aa/$1/profile" "$T/p"; sha256sum < "$T/p" > "$S/policy/$1.999/sha1"; }
 reset
-want 0 aa-up bash "$C" up
+want 0 aa-up bash "$R" up
 reload workcell-srt
-want 1 aa-reup-refused bash "$C" up
-want 0 aa-down bash "$C" down
+want 1 aa-reup-refused bash "$R" up
+want 0 aa-down bash "$R" down
 has "$S/profiles" workcell-srt aa-reloaded-kept
 has "$T/out" "loaded again" aa-reloaded-msg
 reset
-want 0 aa-up2 bash "$C" up
+want 0 aa-up2 bash "$R" up
 echo other-content > "$S/policy/workcell-srt.1/sha1"
-want 0 aa-down2 bash "$C" down
+want 0 aa-down2 bash "$R" down
 has "$S/profiles" workcell-srt aa-replaced-kept
 reset
 echo "workcell-srt (enforce)" > "$S/profiles"; mkdir -p "$S/policy/workcell-srt.7"
-want 0 aa-replace env WORKCELL_E2E_AA_REPLACE=1 bash "$C" up
-want 0 aa-replace-reup bash "$C" up
-want 0 aa-replace-down bash "$C" down
+want 0 aa-replace env WORKCELL_E2E_AA_REPLACE=1 bash "$R" up
+want 0 aa-replace-reup bash "$R" up
+want 0 aa-replace-down bash "$R" down
 has "$S/profiles" workcell-srt aa-replaced-not-unloaded
 hasnt "$S/log" "unload workcell-srt" aa-no-unload
 reset
-want 1 aa-bad-replace env WORKCELL_E2E_AA_REPLACE=yes bash "$C" up
-want 1 aa-bad-pod-name env WORKCELL_E2E_AA_NAME=other bash "$R" up
+want 1 aa-bad-replace env WORKCELL_E2E_AA_REPLACE=yes bash "$R" up
 reset
 sed -i "s#^AA_POLICY=.*#AA_POLICY=$T/state/nopolicy#" "$E/lib.sh"
-want 0 aa-noid-up bash "$C" up
+want 0 aa-noid-up bash "$R" up
 has "$T/out" "cannot identify this load" aa-noid-warn
-want 0 aa-noid-down bash "$C" down
+want 0 aa-noid-down bash "$R" down
 has "$S/profiles" workcell-srt aa-noid-kept
 sed -i "s#^AA_POLICY=.*#AA_POLICY=$T/state/policy#" "$E/lib.sh"
 reset
@@ -443,34 +418,30 @@ want 0 i-purge-direct bash "$R" purge
 [ ! -s "$S/ctrimages" ] && [ ! -e "$PW" ] && ok || { bad i-direct-left; cat "$S/ctrimages"; }
 
 # -- only a completed up is checked ---------------------------------------------------------------
-for drv in "$C" "$R"; do
-  reset
-  if [ "$drv" = "$C" ]; then n=c W=$CW; else n=p W=$PW; fi
-  want 0 $n-m-up bash "$drv" up
-  [ "$(cat "$W/completed")" = $'claude\n'"workcell-e2e-$([ $n = c ] && echo container || echo pod):dev"$'\nsha256:0123456789abcdef0123' ] && ok || bad $n-marker-content
-  want 0 $n-m-check bash "$drv" check
-  echo 1 > "$S/start.rc"; want 1 $n-second-up-fails bash "$drv" up
-  [ "$n" != p ] || [ -f "$S/pod" ] && ok || bad $n-unit-gone
-  [ ! -e "$W/completed" ] && ok || bad $n-marker-left
-  [ "$n" != c ] || echo container.sh > "$S/ctr"
-  want 1 $n-check-after-failed-up bash "$drv" check
-  has "$T/out" "no completed up" $n-failed-up-msg
-  rm "$S/start.rc"
-  want 0 $n-m-up2 bash "$drv" up
-  # fails before preflight is through: the marker is gone all the same
-  want 1 $n-early-fail env WORKCELL_E2E_EGRESS_WAIT=x bash "$drv" up
-  want 1 $n-check-after-early-fail bash "$drv" check
-  want 0 $n-m-up3 bash "$drv" up
-  echo sha256:ffff > "$S/image.id"
-  want 1 $n-other-id bash "$drv" check
-  has "$T/out" "names another image" $n-other-id-msg
-  rm "$S/image.id"
-  cp "$S/img.workcell-e2e-$([ $n = c ] && echo container || echo pod)_dev" "$S/img.other_dev"
-  want 1 $n-other-tag env WORKCELL_E2E_IMAGE=other:dev bash "$drv" check
-  has "$T/out" "use the same tag" $n-other-tag-msg
-  want 0 $n-m-down bash "$drv" down
-  [ ! -e "$W/completed" ] && ok || bad $n-down-keeps-marker
-done
+reset
+want 0 m-up bash "$R" up
+[ "$(cat "$PW/completed")" = $'claude\nworkcell-e2e-pod:dev\nsha256:0123456789abcdef0123' ] && ok || bad marker-content
+want 0 m-check bash "$R" check
+echo 1 > "$S/start.rc"; want 1 second-up-fails bash "$R" up
+[ -f "$S/pod" ] && ok || bad unit-gone
+[ ! -e "$PW/completed" ] && ok || bad marker-left
+want 1 check-after-failed-up bash "$R" check
+has "$T/out" "no completed up" failed-up-msg
+rm "$S/start.rc"
+want 0 m-up2 bash "$R" up
+# fails before preflight is through: the marker is gone all the same
+want 1 early-fail env WORKCELL_E2E_EGRESS_WAIT=x bash "$R" up
+want 1 check-after-early-fail bash "$R" check
+want 0 m-up3 bash "$R" up
+echo sha256:ffff > "$S/image.id"
+want 1 other-id bash "$R" check
+has "$T/out" "names another image" other-id-msg
+rm "$S/image.id"
+cp "$S/img.workcell-e2e-pod_dev" "$S/img.other_dev"
+want 1 other-tag env WORKCELL_E2E_IMAGE=other:dev bash "$R" check
+has "$T/out" "use the same tag" other-tag-msg
+want 0 m-down bash "$R" down
+[ ! -e "$PW/completed" ] && ok || bad down-keeps-marker
 reset; tokfile
 want 0 m-claude-up bash "$R" up
 want 1 m-check-opencode oc check
@@ -481,32 +452,7 @@ want 1 m-check-claude bash "$R" check
 has "$T/out" "up ran in opencode mode" m-check-claude-msg
 want 0 m-check-same oc check
 
-# -- unreachable docker or cluster during down -----------------------------------------------------
-reset; tokfile
-want 0 u-up env WORKCELL_E2E_TOKEN_FILE="$T/key" bash "$C" up
-: > "$S/daemon.fail"
-# down, purge and all remove the token copy and nothing else
-copy() { [ -e "$CW/secret/wce2e/token" ] || { mkdir -p "$CW/secret/wce2e"; echo sk-test-not-a-real-key > "$CW/secret/wce2e/token"; }; }
-for cmd in down purge all; do
-  copy
-  want 1 u-$cmd bash "$C" $cmd
-  has "$T/out" "cannot tell" u-$cmd-msg
-  has "$T/out" "removed: the token copy" u-$cmd-removed-msg
-  has "$T/out" "left: container" u-$cmd-left-msg
-  [ ! -e "$CW/secret" ] && ok || bad u-$cmd-token-left
-  [ -d "$CW/stage" ] && [ -f "$S/ctr" ] && [ -e "$S/img.workcell-e2e-container_dev" ] && ok || bad u-$cmd-changed
-  # `all` starts with an `up`, which drops the marker itself
-  [ $cmd = all ] || { [ -f "$CW/completed" ] && ok || bad u-$cmd-marker-gone; }
-  [ $cmd != purge ] || has "$T/out" "nothing more was removed" u-purge-stops
-done
-has "$S/profiles" workcell-srt u-profile-kept
-hasnt "$S/log" "unload" u-no-unload
-want 1 u-check bash "$C" check
-# a failed up that never got to the token step leaves an existing copy alone
-copy
-want 1 u-reup bash "$C" up
-[ -f "$CW/secret/wce2e/token" ] && ok || bad u-reup-removed-token
-rm "$S/daemon.fail"; want 0 u-down-again bash "$C" down
+# -- unreachable cluster during down -----------------------------------------------------------------
 reset
 want 0 u-pup bash "$R" up
 cat > "$T/bin/k3s.down" <<'X'
@@ -541,17 +487,17 @@ done
 
 # -- a policy without a hash -----------------------------------------------------------------------
 reset
-want 0 h-up bash "$C" up
+want 0 h-up bash "$R" up
 rm "$S/policy/workcell-srt.1/sha1"
-want 0 h-down bash "$C" down
+want 0 h-down bash "$R" down
 has "$S/profiles" workcell-srt h-kept
 hasnt "$S/log" "unload" h-no-unload
 reset
 echo "workcell-srt (enforce)" > "$S/profiles"; mkdir -p "$S/policy/workcell-srt.7"; mkdir -p "$S/aa/workcell-srt"
 echo "workcell-srt.7 " > "$S/aa/workcell-srt/load"; : > "$S/aa/workcell-srt/loaded-by-bed"; echo "profile workcell-srt flags {" > "$S/aa/workcell-srt/profile"
-want 0 h-oldrecord-down bash "$C" down
+want 0 h-oldrecord-down bash "$R" down
 has "$S/profiles" workcell-srt h-oldrecord-kept
-want 1 h-oldrecord-up bash "$C" up
+want 1 h-oldrecord-up bash "$R" up
 
 # -- pure functions -------------------------------------------------------------------------------
 sed '/^case "${1:-}" in$/,$d' "$R" > "$E/funcs.sh"

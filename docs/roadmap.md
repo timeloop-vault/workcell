@@ -117,14 +117,14 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
   and checks 1 to 7 in opencode mode. Check 8 was not run in pod mode: one of its outside controls
   could not reach its host from that network.
 - The live bed's check logic moved from shell and JavaScript to Rust
-  (`crates/workcell-live-checks`). The scripts judge no check result, but still hold host-side
-  safety logic, which breaks the shell rule (see "Next"). Pod mode runs on a Docker host with
-  k3s, and the control host of check 8 is configurable. The weak spots listed for the old checks
-  are closed. [CHECKS.md](../scripts/live-e2e/CHECKS.md) maps every old assertion and lists where
-  the port is looser. Covered by unit tests. The ported checks and drivers are proven live in
+  (`crates/workcell-live-checks`). The scripts judge no check result, but pod mode's still hold
+  host-side safety logic, which breaks the shell rule (see "Next"). Pod mode runs on a Docker host
+  with k3s, and the control host of check 8 is configurable. The weak spots listed for the old
+  checks are closed. [CHECKS.md](../scripts/live-e2e/CHECKS.md) maps every old assertion and lists
+  where the port is looser. Covered by unit tests. The ported checks and drivers are proven live in
   container mode with Claude Code (2026-12-23) and in pod mode on k3s with Claude Code and with
-  opencode (2026-12-24, no fixes needed). The weak spots that remain are in the
-  [live-e2e README](../scripts/live-e2e/README.md).
+  opencode (2026-12-24, no fixes needed). The weak spots that remain are in the [live-e2e
+  README](../scripts/live-e2e/README.md).
 
 ## Now
 
@@ -190,6 +190,11 @@ tree on `57f1bd5`. Checksums show that `c6.rs`, `c10.rs` and `c10-setup.yaml` ar
 that adds this entry. The rebase after the run added the `workcell-config` test change (`e9ed269`)
 and docs.
 
+The last live run in container mode was on 2026-12-27, in claude mode, with the Rust host program
+([result](../scripts/live-e2e/README.md#result-of-container-mode-from-the-rust-host-program-2026-12-27)):
+checks 1 to 4 and 6 to 10 passed. It ran on the branch before its final commits were made. After the
+run only docs and one test changed, so the program is that of the commit that adds this entry.
+
 Rule: the next live run records its commit here.
 
 ## Next
@@ -204,17 +209,17 @@ Rule: the next live run records its commit here.
   - Check what the model listener forwards for paths that are not model API paths, and whether the
     credential is attached (seen during a live measurement on 2026-12-23, not caused by the change
     of [ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md)).
-- Port the logic of the live bed's drivers (`lib.sh`, `run.sh`, `container.sh`) to a Rust
-  host program, `workcell-live-host` ([ADR-0039](adr/0039-live-bed-host-program.md), issue 34). It
-  is shell today, against the shell rule of [AGENTS.md](../AGENTS.md). The agreed requirements
-  and the slices are in [live-bed-host-program.md](live-bed-host-program.md). Slice 1 (crate,
-  settings, work dir, command runner, teardown, signals) is built; nothing calls it yet. The host
-  gets a Rust toolchain, and `run.sh` and `container.sh` stay as wrappers that start the program
-  with cargo. Container mode switches in slice 4c and pod mode in slice 6, each with one live run;
-  the pod run of 2026-12-24 is the known-good behaviour to match. The stub
-  tests in `scripts/live-e2e/test-drivers.sh` become unit and scenario tests. `purge` then also
-  removes the copy of the AppArmor profile text under `/run/workcell-e2e` once no mode uses the
-  profile, and the kubelet seccomp profiles directory when the program made it and it is empty.
+- Port the logic of the live bed's drivers (`lib.sh`, `run.sh`, `container.sh`) to a Rust host
+  program, `workcell-live-host` ([ADR-0039](adr/0039-live-bed-host-program.md), issue 34). Pod mode
+  is still shell, against the shell rule of [AGENTS.md](../AGENTS.md). The agreed requirements and
+  the slices are in [live-bed-host-program.md](live-bed-host-program.md). Container mode runs from
+  the program since slice 4c, and `container.sh` is a wrapper that starts it with cargo, so the host
+  needs a Rust toolchain. `run.sh` becomes a wrapper too when pod mode switches in slice 6. Each
+  switch gets one live run; the pod run of 2026-12-24 is the known-good behaviour to match. The stub
+  tests in `scripts/live-e2e/test-drivers.sh` become unit and scenario tests. `purge` also removes
+  (in pod mode from slice 6) the copy of the AppArmor profile text under `/run/workcell-e2e` once no
+  mode uses the profile, and the kubelet seccomp profiles directory when the program made it and it
+  is empty.
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):
   - REST authentication follow-ups
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher

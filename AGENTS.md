@@ -48,7 +48,7 @@ crates/workcell-live-host/ bin+lib: the live bed's host side (ADR-0039); so far 
                           and image, the throwaway containers with their archive reader, the
                           stage dir, the check run, the token copy, cluster access, the pod
                           manifest, the node's seccomp file, the image import into k3s and
-                          container mode's `up`, `check` and `down`; nothing calls it yet
+                          container mode's commands, which `scripts/live-e2e/container.sh` runs
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
 crates/workcell-testkit/  lib: temporary directories, port claims and the spawn lock for tests;
                           only ever a dev-dependency, depends on no workspace crate
@@ -60,10 +60,10 @@ docs/adr/README.md        index + how to add an ADR
 docs/adr/template.md
 docs/adr/NNNN-title.md
 spikes/<name>/            throwaway; each ends with a proposed ADR (eight done, see Spikes)
-scripts/live-e2e/         live end-to-end bed: shell drivers for a k3s pod (run.sh) or a plain
-                          Docker container (container.sh), their stub tests, one image, README,
-                          CHECKS.md. The drivers judge no check result, but hold host-side safety
-                          logic (moves to Rust next)
+scripts/live-e2e/         live end-to-end bed: a shell driver for a k3s pod (run.sh), a wrapper
+                          for a plain Docker container (container.sh), stub tests, one image,
+                          README, CHECKS.md. The drivers judge no check result; run.sh holds
+                          host-side safety logic (moves to Rust next)
 ```
 
 ## Build, test, lint
@@ -104,8 +104,9 @@ scripts in `scripts/` and `.githooks/`. Spikes are left out. It is not part of `
 shellcheck must be installed separately. Run it when you change one of those scripts. A
 `# shellcheck disable=` needs its reason on the same line.
 
-`just driver-test` runs the stub tests of the live bed's shell drivers. It needs Linux, but no
-root, docker or k3s. It is not part of `just check`. Run it when you change one of the drivers.
+`just driver-test` runs the stub tests of the live bed's pod mode shell driver. It needs Linux,
+but no root, docker or k3s. It is not part of `just check`. Run it when you change `run.sh` or
+`lib.sh`.
 
 `just leaks` runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git history. It is
 not part of `just check`, and gitleaks must be installed separately. Run `just leaks` before you
@@ -130,8 +131,8 @@ gitleaks is required. The hooks fail with an install hint if it is missing.
 - Rust for everything: the product, tests, tools, stub and fake servers, and spike code.
 - Shell only as thin glue that calls CLIs (such as kubectl, docker or git), with no logic of its
   own. `justfile` recipes count as glue.
-- Temporary exception: the live bed's drivers in `scripts/live-e2e/` (and their stub tests) hold
-  host-side safety logic in shell until it moves to a Rust host program, the next change.
+- Temporary exception: `run.sh`, `lib.sh` and their stub tests in `scripts/live-e2e/` hold
+  host-side safety logic in shell until pod mode moves to the Rust host program.
 - Any other language only when a library the work needs exists only in that language. State the
   reason in the README or the commit message.
 - Existing code in other languages in completed spikes stays as history. The rule applies to new
