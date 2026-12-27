@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use workcell_live_host::kube::{KubeError, Object, claim, create_secret, remove, wait_node_ready};
 use workcell_live_host::paths::Host;
 use workcell_live_host::runner::{Cmd, Done, RunError, Runner};
-use workcell_live_host::secrets::{Owners, Token};
+use workcell_live_host::secrets::{FORGE_BASIC, Owners, Token};
 use workcell_live_host::settings::{Bed, Settings};
 use workcell_live_host::signal::Stop::{self, Interrupt};
 use workcell_live_host::teardown::Outcome;
@@ -242,10 +242,8 @@ fn the_secret_is_made_anew_with_its_values_on_stdin_only() {
         assert_eq!(data.as_object().unwrap().len(), 2);
         let decoded = |key: &str| STANDARD.decode(data[key].as_str().unwrap()).unwrap();
         assert_eq!(decoded("token"), bytes);
-        assert_eq!(
-            decoded("forge-basic"),
-            b"x-access-token:sk-test-not-a-real-key"
-        );
+        // The file holds the pre-encoded value, as the token copy of container mode does.
+        assert_eq!(decoded("forge-basic"), FORGE_BASIC.as_bytes());
 
         for secret in [
             String::from_utf8_lossy(bytes),
