@@ -1,7 +1,8 @@
 # Reference workflow: scheduled monitor
 
 > **Status: target, not runnable today.** This is a second reference workflow. It tests the
-> design against a use case unlike [plan to pull request](reference-workflow.md): a short,
+> design against a use case unlike [plan to pull request](reference-workflow.md) and the
+> [coding-agent roster](reference-workflow-roster.md): a short,
 > mostly deterministic run that fires on a schedule or an event, usually finds nothing, and
 > sometimes acts on a home system. The engine refuses the sketch below: `call: http` is outside
 > the subset, `listen` is not executable yet, and `profile` on an HTTP step is a proposal. Beyond

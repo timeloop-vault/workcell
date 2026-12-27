@@ -321,6 +321,12 @@ Rule: the next live run records its commit here.
   - A second reference workflow, [`reference-workflow-monitor.md`](reference-workflow-monitor.md),
     tests the design against a timer-started, mostly-quiet scheduled monitor. Its gap analysis adds
     items for a launcher, run-to-run state and overlapping runs.
+  - A third, [`reference-workflow-roster.md`](reference-workflow-roster.md), runs a coding-agent
+    roster. Its Stage A uses only what is built and waits for a trial.
+  - Read-only working directory for agent steps. An agent step can always write its `cwd`, so only
+    the permission ceiling keeps a reviewer read-only.
+  - Time limit for agent steps. `timeout` is accepted on `run` steps only, so an agent that hangs
+    holds up the run.
   - **HTTP step (`call: http`) through a gateway route** (N2). A deterministic step where the engine
     makes an HTTP call to the forge through an agentgateway route that injects the token. Today
     the parser rejects any `call` other than `agent-session`.

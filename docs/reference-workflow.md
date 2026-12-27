@@ -14,7 +14,8 @@ the plan approved, implement it, test it, review it, and open a pull request tha
 merges. The launcher that starts the cell is generic (an IDE, a scheduler, a script). The
 workflow file holds all the forge knowledge, so the engine stays generic. The file also lists
 what the engine lacks today, step by step. A second reference workflow, the scheduled monitor, is
-in [reference-workflow-monitor.md](reference-workflow-monitor.md).
+in [reference-workflow-monitor.md](reference-workflow-monitor.md). A third, a coding-agent roster, is
+in [reference-workflow-roster.md](reference-workflow-roster.md).
 
 ## The pipeline
 
@@ -266,8 +267,12 @@ do:
               - commit:
                   run:
                     shell:
-                      # prints the new commit id; the export keeps it as `head`
-                      command: cd repo && git commit -q -a -m "cell change" && git rev-parse HEAD
+                      # new files too, and no failure when nothing changed; prints the commit
+                      # id, which the export keeps as `head`
+                      command: |
+                        cd repo && git add -A &&
+                        { git diff --cached --quiet || git commit -q -m "cell change"; } &&
+                        git rev-parse HEAD
                       environment:      # no user or system git config, so name the author here
                         GIT_AUTHOR_NAME: cell
                         GIT_AUTHOR_EMAIL: cell@example.com
@@ -473,7 +478,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | approve-plan | `listen` parses but is refused (`NotExecutableYet`). Outcomes are `Completed` and `Failed` only. | The `Waiting` outcome, an approval path, a restart-safe wait. | Approval API and the `Waiting` outcome, control flow (N3), A2A server (N7), durable waits (N11) |
 | create-issue | `call` other than agent-session is rejected. | An HTTP step, an API route with injected Bearer auth (neither is built). | HTTP step (N2), forge routes and profiles (N5) |
 | implement | Runs as an agent step. Data from earlier steps reaches the prompt through `$context` and `$workflow.input`. `if` gates it, and `for` with `while` loops it; each pass has its own step path. | A kept session, "needs input" versus "done", a pause for a human at the cap (today the run fails). | the `session` step field, approval API and the `Waiting` outcome; control flow (N3, done); run input and step results (N4, done) |
-| commit | Runs as a command step, hooks off. Agent steps cannot write `.git/config`, `.git/hooks` and the other protected paths (shown live in container mode on 2026-12-23, not in pod mode). A commit with nothing to commit, such as after an agent committed itself, exits non-zero and fails the step. | A pod-mode run of the `.git` protection. Command steps have no `.git` rule. | command step (N1, done), workspace and git hardening (N10, partly done) |
+| commit | Runs as a command step, hooks off. Agent steps cannot write `.git/config`, `.git/hooks` and the other protected paths (shown live in container mode on 2026-12-23, not in pod mode). `git commit` with nothing to commit, such as after an agent committed itself, exits non-zero, so the sketch commits only when something is staged. | A pod-mode run of the `.git` protection. Command steps have no `.git` rule. | command step (N1, done), workspace and git hardening (N10, partly done) |
 | test | Runs as a command step in the workspace profile with `nonZeroExit: result`; `if` and the `for` loop read `code`. No network unless `command_allowed_domains` lists the hosts, such as a package registry. It can write all of `.git`. | A pause for a human at the cap. | forge routes and profiles (N5, partly done), approval API and the `Waiting` outcome; command step (N1, done), control flow (N3, done), run input and step results (N4, done) |
 | review | Read-only `permissions` work (they may only narrow). Sessions are not reused. The reply text is the step result; `export.as` keeps it in `$context`. A `switch` can branch on the result, and `then: exit` ends a loop pass (N3, done). | Nothing for the control flow. | control flow (N3, done); run input and step results (N4, done) |
 | push | Runs as a command step with `profile: forge-git`; agentgateway injects the credential. Shown live with the generated config in container mode on 2026-12-23, not in pod mode (ADR-0037, "Live results"). | A pod-mode run; a real forge. | forge routes and profiles (N5, partly done); command step (N1, done), git-route spike (N6, done) |

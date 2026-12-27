@@ -43,7 +43,8 @@ one Workcell, a "cell", runs one task, started and removed by a generic launcher
 or a scheduler) that talks to it over REST, A2A and an event stream. Figure 11 shows it and
 [reference-workflow.md](reference-workflow.md) walks one workflow through it, and
 [reference-workflow-monitor.md](reference-workflow-monitor.md) walks a scheduled monitor that a
-timer starts.
+timer starts. [reference-workflow-roster.md](reference-workflow-roster.md) runs a coding-agent
+roster, with a first stage that uses only what is built.
 
 **Workflow engine.** A small in-process engine. It keeps step states in an SQLite event log, runs
 steps in order, runs loops and retries, and resumes after a restart by re-running incomplete
