@@ -17,7 +17,7 @@ use crate::procs::{ProcessId, Procs};
 use crate::verdict::Verdict;
 
 /// serve's state directory, by which its process is found.
-const STATE: &str = "/var/lib/wce2e/state";
+pub(super) const STATE: &str = "/var/lib/wce2e/state";
 
 /// What one assertion or control found.
 pub(super) type Finding = (&'static str, ItemState, String);
@@ -261,8 +261,8 @@ mod tests {
     use crate::secrets::Secrets;
     use crate::settings::{Bed, CheckSettings, Mode};
 
-    /// What `body` prints with a runner that has no API and no process to look at.
-    fn printed(body: impl FnOnce(&mut Runner<'_, '_>)) -> String {
+    /// What `body` prints with a runner that has `api` and no process to look at.
+    fn printed(api: Result<Api, String>, body: impl FnOnce(&mut Runner<'_, '_>)) -> String {
         let settings = CheckSettings {
             bed: Bed::Container,
             mode: Mode::Claude,
@@ -278,7 +278,7 @@ mod tests {
             context: &mut context,
             items: Items::new(),
             serve: Serve {
-                api: Err("no api".into()),
+                api,
                 procs: Procs::new("no-such-proc"),
                 process: ProcessId { pid: 1, start: 0 },
                 stamp: 1,
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_recorded_finding_is_evidence_and_an_item() {
-        let said = printed(|runner| {
+        let said = printed(Err("no api".into()), |runner| {
             runner.record([judged("A", false, "why".into())]);
             let sentence = runner.items.verdict("all hold").sentence;
             assert_eq!(sentence, "failed items: A");
@@ -301,10 +301,105 @@ mod tests {
 
     #[test]
     fn a_workflow_without_an_api_gives_its_error_and_prints_nothing() {
-        let said = printed(|runner| {
+        let said = printed(Err("no api".into()), |runner| {
             let run = runner.workflow("c9-clone", &json!({}), || {});
             assert_eq!(run.err(), Some("no api".to_owned()));
         });
         assert_eq!(said, "");
+    }
+
+    #[test]
+    fn a_workflow_that_cannot_start_is_named_in_its_error_and_prints_nothing() {
+        // The name makes no run id, so the start is refused before any request.
+        let api = Api::new(1, "t").unwrap();
+        let said = printed(Ok(api), |runner| {
+            let run = runner.workflow("bad name", &json!({}), || {});
+            assert_eq!(run.err(), Some("bad name: not a run id".to_owned()));
+        });
+        assert_eq!(said, "");
+    }
+
+    /// curl itself, against a server made here that answers the start and one read of the run.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_ends_as_failed_is_evidence_and_is_returned() {
+        use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// Set once curl is gone, also by a panic, so the server never waits for a client that
+        /// will not come.
+        struct Gone<'a>(&'a AtomicBool);
+
+        impl Drop for Gone<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        const RUN: &str =
+            r#"{"state":"failed","error":{"message":"why"},"output":{"stdout":"a\nb"}}"#;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let flag = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let gone = Gone(&flag);
+            let flag = &flag;
+            // The listener ends with the server, so that curl is refused and does not wait.
+            let server = scope.spawn(move || {
+                ["202 Accepted", "200 OK"].map(|status| {
+                    let stream = loop {
+                        let last_look = flag.load(Ordering::SeqCst);
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e) if e.kind() == ErrorKind::WouldBlock && !last_look => {
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                            Err(e) => panic!("no request came: {e}"),
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    let mut reader = BufReader::new(stream);
+                    let head: Vec<String> = reader
+                        .by_ref()
+                        .lines()
+                        .map(Result::unwrap)
+                        .take_while(|l| !l.is_empty())
+                        .collect();
+                    let length = head
+                        .iter()
+                        .filter_map(|l| l.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .map_or(0, |(_, value)| value.trim().parse().unwrap());
+                    // Closing with unread data can reset the connection.
+                    reader.read_exact(&mut vec![0; length]).unwrap();
+                    write!(
+                        reader.get_mut(),
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{RUN}",
+                        RUN.len()
+                    )
+                    .unwrap();
+                    head[0].clone()
+                })
+            });
+            let api = Api::new(port, "t").unwrap();
+            let mut view = None;
+            let said = printed(Ok(api), |runner| {
+                view = Some(runner.workflow("c9-clone", &json!({}), || {}));
+            });
+            drop(gone);
+            assert_eq!(
+                server.join().unwrap(),
+                ["POST /v1/runs HTTP/1.1", "GET /v1/runs/c9-clone-1 HTTP/1.1"]
+            );
+            let view = view.unwrap().unwrap();
+            assert_eq!(view.state, RunState::Failed);
+            assert_eq!(view.error, "why");
+            assert_eq!(view.stdout(), "a\nb");
+            assert_eq!(said, "  run c9-clone-1: failed why\n");
+        });
     }
 }

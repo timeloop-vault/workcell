@@ -30,9 +30,9 @@ pub(crate) use c10::{PROBE as C10_PROBE, probe_main as c10_probe};
 /// serve's API token file, readable by the serve uid only.
 pub const API_TOKEN_FILE: &str = "/var/lib/wce2e/state/serve/api-token";
 
-/// The run id of workflow `name` in checks 8, 9 and 10. It is kept short: srt puts a unix socket in
-/// the step's temp directory, `<sessions_root>/runs/<run id>/_command/tmp`, and a long id makes
-/// that path longer than a unix socket path may be.
+/// The run id of workflow `name` in checks 8, 9 and 10. Those of 9 and 10 are kept short: srt puts
+/// a unix socket in the step's temp directory, `<sessions_root>/runs/<run id>/_command/tmp`, and a
+/// long id makes that path longer than a unix socket path may be.
 fn run_id(name: &str, stamp: u128) -> String {
     let tag = match name {
         "c9-credential" => "c9-cred",
