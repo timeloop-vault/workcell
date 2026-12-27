@@ -181,7 +181,8 @@ forge:
       - { method: get,  path: "/pulls/{number}/reviews" }
 ```
 
-The generator checks the following, and the engine's loader checks it again:
+The generator checks the following. The engine's loader checks again the ones about what
+`engine.json` holds: the port, the paths and the operations. It sees no upstream and no secret:
 
 - the port differs from the model, git, egress, stats and readiness ports;
 - `base_path` and operation paths are `/`-led segments of `[A-Za-z0-9._-]`, with no `.` or `..`
@@ -465,7 +466,7 @@ Each slice stays within the "Change size" limits of [AGENTS.md](../../AGENTS.md)
 | # | Slice | Crates | Verified by | Live run |
 |---|---|---|---|---|
 | 1 | Model, parser and static checks for `call: http`; the engine refuses the kind at run start as not executable yet | workcell-workflow, workcell-engine | `just check`, `just wasm`, `just editor-check` | no |
-| 2 | `forge.api` config, the generated listener and routes, the `engine.json` fields, the `http_timeout_seconds` key and the checks of section 4 in both loaders, and measurements 1 to 6 of section 7 | workcell-config, workcell-engine | `just check`, `just outside-tests` with a real agentgateway, the same step in CI | no |
+| 2 | `forge.api` config, the generated listener and routes, the `engine.json` fields, the `http_timeout_seconds` key, the checks of section 4 in the generator and, in the engine's loader, the ones section 4 names, and measurements 1 to 6 of section 7 | workcell-config, workcell-engine | `just check`, `just outside-tests` with a real agentgateway, the same step in CI | no |
 | 3 | Engine: the run-start checks and the client as a module of its own, tested against a stub server, not yet wired to a step. The run-start checks are tested with a config given in the test, not yet wired in `serve` | workcell-engine | `just check`, `just stress` | no |
 | 4 | Engine: the step, its events, result, status, timeout, the resume and rerun rule, `interrupted` and `$error.status`, and the wiring in `serve` | workcell-engine, workcell | `just check`, `just stress` | no |
 | 5 | Live check with a stub forge in the bed; architecture figure and reference workflow sketches aligned | workcell-live-checks, docs | the live bed | yes |
