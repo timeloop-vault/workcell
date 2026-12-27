@@ -7,6 +7,8 @@
 pub mod apparmor;
 pub mod archive;
 pub mod check_run;
+pub mod commands;
+pub mod container;
 pub mod docker;
 mod files;
 pub mod image_run;

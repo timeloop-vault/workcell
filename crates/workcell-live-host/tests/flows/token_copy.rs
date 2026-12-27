@@ -179,7 +179,7 @@ fn a_failed_chown_leaves_no_record_and_is_recovered_from() {
                 assert_eq!(fs::read(inner.join("token")).unwrap(), KEY.as_bytes());
                 assert_eq!(read_state(&f.work), Some(TokenState::Real));
             } else {
-                let got = remove(&f.claimed());
+                let got = remove(&f.claimed(), f.work.path());
                 assert!(matches!(got, Outcome::Done(_)), "{got:?}");
                 assert!(!f.tree.exists());
             }
@@ -193,25 +193,47 @@ fn remove_answers_each_claim() {
     f.make(true);
     for (claim, expected) in [
         (Claim::Absent, "Nothing"),
-        (Claim::Foreign("why".into()), "LeftAlone"),
         (Claim::Unknown("why".into()), "Failed"),
     ] {
-        let got = format!("{:?}", remove(&claim));
+        let got = format!("{:?}", remove(&claim, f.work.path()));
         assert!(got.starts_with(expected), "{got}");
         assert!(f.tree.exists() && f.record.exists());
     }
-    let done = remove(&f.claimed());
+    let done = remove(&f.claimed(), f.work.path());
     assert!(matches!(done, Outcome::Done(_)), "{done:?}");
     assert!(!format!("{done:?}").contains(KEY), "{done:?}");
     assert!(!f.tree.exists() && !f.record.exists());
-    let again = remove(&f.claimed());
+    let again = remove(&f.claimed(), f.work.path());
     assert!(matches!(again, Outcome::Nothing(_)), "{again:?}");
 
     // A record alone is removed too.
     write_state(&f.work, TokenState::Real).unwrap();
-    let got = remove(&f.claimed());
+    let got = remove(&f.claimed(), f.work.path());
     assert!(matches!(got, Outcome::Done(_)), "{got:?}");
     assert!(!f.record.exists());
+}
+
+#[test]
+fn remove_in_a_foreign_work_dir_fails_only_if_a_copy_may_be_there() {
+    let f = Fixture::new();
+    let foreign = Claim::Foreign("why".into());
+    let got = remove(&foreign, f.work.path());
+    assert!(matches!(got, Outcome::LeftAlone(_)), "{got:?}");
+
+    f.make(true);
+    // The second path cannot be looked into, as its parent is a file.
+    for dir in [f.work.path().to_path_buf(), f.record.clone()] {
+        let got = remove(&foreign, &dir);
+        let Outcome::Failed(why) = got else {
+            panic!("{got:?}");
+        };
+        let loud = format!(
+            "why; COULD NOT REMOVE THE TOKEN COPY {}; remove it by hand",
+            dir.join("secret").display()
+        );
+        assert_eq!(why, loud);
+    }
+    assert!(f.tree.exists() && f.record.exists());
 }
 
 #[test]

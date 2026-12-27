@@ -69,18 +69,30 @@ pub fn make(
     Ok(inner)
 }
 
-/// Removes the copy and the state record, and tries both even if one fails.
+/// Removes the copy and the state record, and tries both even if one fails. In a work dir at
+/// `path` that is not ours it deletes nothing, and fails if a copy may be there.
 #[must_use]
-pub fn remove(work: &Claim<WorkDir>) -> Outcome {
-    remove_by(work, remove_tree)
+pub fn remove(work: &Claim<WorkDir>, path: &Path) -> Outcome {
+    remove_by(work, path, remove_tree)
 }
 
 /// [`remove`]; a test passes its own remover, as nothing else stops root from removing.
-fn remove_by(work: &Claim<WorkDir>, remover: impl Fn(&Path) -> io::Result<()>) -> Outcome {
+fn remove_by(
+    work: &Claim<WorkDir>,
+    path: &Path,
+    remover: impl Fn(&Path) -> io::Result<()>,
+) -> Outcome {
     let work = match work {
         Claim::Ours(work) => work,
         Claim::Absent => return Outcome::Nothing("no work dir, so no token copy".into()),
-        Claim::Foreign(why) => return Outcome::LeftAlone(format!("{why}; left alone")),
+        Claim::Foreign(why) => {
+            let tree = path.join(TREE);
+            return if is_gone(&tree) {
+                Outcome::LeftAlone(format!("{why}; left alone"))
+            } else {
+                Outcome::Failed(format!("{why}; {}", not_removed(&tree)))
+            };
+        }
         Claim::Unknown(why) => return Outcome::Failed(why.clone()),
     };
     let (tree, state) = (work.path().join(TREE), work.path().join(STATE));
@@ -92,10 +104,7 @@ fn remove_by(work: &Claim<WorkDir>, remover: impl Fn(&Path) -> io::Result<()>) -
     let state_removed = remover(&state);
     let mut failed = Vec::new();
     if let Err(e) = tree_removed {
-        failed.push(format!(
-            "COULD NOT REMOVE THE TOKEN COPY {}; remove it by hand: {e}",
-            tree.display()
-        ));
+        failed.push(format!("{}: {e}", not_removed(&tree)));
     }
     if let Err(e) = state_removed {
         failed.push(format!("cannot remove {}: {e}", state.display()));
@@ -105,6 +114,14 @@ fn remove_by(work: &Claim<WorkDir>, remover: impl Fn(&Path) -> io::Result<()>) -
     } else {
         Outcome::Failed(failed.join("; "))
     }
+}
+
+/// The loud line for a copy that stays.
+fn not_removed(tree: &Path) -> String {
+    format!(
+        "COULD NOT REMOVE THE TOKEN COPY {}; remove it by hand",
+        tree.display()
+    )
 }
 
 /// Whether there is surely nothing at `path`.
@@ -168,7 +185,7 @@ mod tests {
         let (tree, state) = (path.join(TREE), path.join(STATE));
         fs::create_dir(&tree).unwrap();
         write_state(&work, TokenState::Real).unwrap();
-        let got = remove_by(&Claim::Ours(work), |p| {
+        let got = remove_by(&Claim::Ours(work), &path, |p| {
             if p == tree {
                 Err(io::ErrorKind::PermissionDenied.into())
             } else {

@@ -5,6 +5,8 @@ mod aa_kernel;
 mod apparmor;
 mod check_run;
 mod cli;
+mod container;
+mod container_bed;
 mod docker;
 mod fake;
 mod image_run;

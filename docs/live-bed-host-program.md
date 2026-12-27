@@ -90,13 +90,13 @@ through one command runner.* Renders this document and ADR-0039; the text is aut
 | O7 | Image in k3s | Name and digest in `imported`. `importing` is written before an import, and what an interrupted import left is adopted only with that digest. | run:229-278 | keep |
 | O8 | Seccomp file on the node | A file equal to the repo's is used, not owned. Ours is the file whose sha256 the record beside it holds. | run:168-193 | keep |
 | O9 | AppArmor load, shared by both modes | It was not loaded before, and the kernel's policy directory and hash still equal the record. With `AA_REPLACE=1` it loads without owning. No hash: never ours. | lib:133-183 | keep |
-| O10 | Token copy (container mode) | It is under the work dir. No other proof is needed. | ctr:164-193, ctr:219-226 | keep |
+| O10 | Token copy (container mode) | It is under the work dir. No other proof is needed. | ctr:164-193, ctr:219-226 | keep; fix (owner, 2026-12-27): a copy in a foreign work dir stays and `down` fails |
 | O11 | Kubelet seccomp profiles directory | A record that the program made it. | run:188 | new |
 
 A claim has four answers. Absent: nothing to do. Ours: the proof holds. Foreign: the thing is
 there and no record or label proves it ours; it is left alone, the output says so, and that alone
-does not fail a command. Unknown: the tool gave no answer; it is left alone, the records are
-kept and the exit code is not zero. A work dir that fails the path rule of O1 counts as unknown:
+does not fail a command, except for a token copy (O10). Unknown: the tool gave no answer; it is
+left alone, the records are kept and the exit code is not zero. A work dir that fails the path rule of O1 counts as unknown:
 its marker proves nothing. Stale AppArmor records of a load that is no longer the
 bed's are dropped (lib:199-208).
 
@@ -172,14 +172,15 @@ unit. The tests of the real runner prove, with processes of their own, that a si
 child and its process group.
 
 Every scenario of `test-drivers.sh` (numbered by its line) moves to a named test. A slice deletes
-a scenario from the shell file only when its Rust test exists.
+a scenario from the shell file only when its Rust test exists. The container scenarios leave the
+shell file in slice 4c, also those whose Rust test came with 4b.
 
 | `test-drivers.sh` lines | Scenarios | New tests | Slice |
 |---|---|---|---|
 | 178-189 | usage, refused settings (line 189, the old stage name, is removed with R6) | unit: settings; `tests/flows/cli.rs` | 1a |
 | 190-199 | opencode settings, key file | unit: settings, secrets; `tests/flows/cli.rs` | 1a, 2a |
-| 203-221 | container flow, exit codes 0, 1, 3, `all` | scenario: container | 4b |
-| 223-239 | failed start removes the token copy; foreign container and image; token not in output | scenario: container | 4b |
+| 203-221 | container flow, exit codes 0, 1, 3, `probe`, `purge`, `all` | scenario: container | 4b; `probe`, `purge`, `all`: 4c |
+| 223-239 | failed start removes the token copy; foreign container and image; token not in output | scenario: container | 4b; foreign image at `purge`: 4c |
 | 244-266 | pod flow in opencode mode, stdin lines, manifest, `purge` | scenario: pod | 6 |
 | 270-303 | foreign pod and k3s image; seccomp cases; node not Ready; foreign stage dir | `tests/flows/kube.rs`; unit: seccomp, import; scenario: pod | 5a, 5b, 5c, 6 |
 | 307-322, 389-428, 544-554 | shared profile, whose load, replace, other name, no hash | `tests/flows/apparmor.rs`; `tests/flows/manifest.rs`; scenario: both modes | 2b, 5a, 6 |
@@ -187,7 +188,7 @@ a scenario from the shell file only when its Rust test exists.
 | 341-383 | builder: own, foreign, failed create, failed removal | unit: docker | 3a |
 | 432-443, 526-540 | interrupted import, foreign image under our name | unit: import; scenario: pod | 5c, 6 |
 | 446-482 | completed-`up` record, mode mismatch | unit: work dir; scenario: both modes | 1a, 4b, 6 |
-| 486-523 | docker or cluster gives no answer | scenario: container, pod | 4b, 6 |
+| 486-523 | docker or cluster gives no answer | scenario: container, pod | 4b, 6; `purge`, `all`: 4c |
 | 559-562 | containerd names | unit: import | 5c |
 | 567-572 | `all` exit codes | `tests/flows/teardown.rs` | 1b |
 
@@ -210,7 +211,8 @@ measured.
 | 3a | Builder and image (O3, O4, D8, the build context rule below table O, and the image and builder parts of D6 and D7) | `docker` | 383 / 640 / 6 (measured) | `just check` | no |
 | 3b | Throwaway containers with their flags, bubblewrap gate (R12), `generate` with the rendered opencode config, stage dir (O2) with its owners and modes | `image_run`, `archive`, `files`, `stage` | 809 / 1059 / 11 (measured, 10 of the code lines a review fix) | `just check` | no |
 | 4a | Check run (E4), token copy (O10, S4) and token state, a limit on captured output, output that is shown and saved (also the image build's) | `check_run`, `token_copy`, `runner`, `system`, `system/output`, `docker`, `image_run`, `settings`, and small parts of `files`, `secrets`, `stage`, `kube`, `lib` | 599 / 862 / 36 (measured) | `just check`, `just stress` | no |
-| 4b | Container mode: its commands with R8, R10, R11, the strict container, when `up` removes the token copy (E1), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `commands`, `main`, `container.sh`, `test-drivers.sh` | 550 / 700 / 100 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
+| 4b | Container mode, not wired: `up`, `check` and `down` with R8, R10, R11, D1-D4, the strict container and when `up` removes the token copy (E1) | `container`, `commands`, `token_copy`, `lib` | 669 / 857 / 35 (measured) | `just check` | no |
+| 4c | Container mode: `probe` (E6), `purge` and `all`, and the commands wired into `main`. `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `commands`, `container`, `main`, `container.sh`, `test-drivers.sh` | 300 / 400 / 150 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
 | 5a | Pod parts, not wired: this host's k3s only (R9), the Ready node query (R8), cluster ownership (O6), Secret (S5, E5), manifest | `kube`, `manifest` | 304 / 440 / 12 (measured) | `just check` | no |
 | 5b | Pod parts, not wired: seccomp (O8, O11, and D9's removal of the profiles directory), with the query whether a pod still uses the file in `kube` | `kube`, `seccomp` | 304 / 345 / 9 (measured) | `just check` | no |
 | 5c | Pod parts, not wired: import (O7) and its part of D6 and D7 | `import`, `archive` | 460 / 600 / 10 | `just check` | no |
@@ -218,26 +220,33 @@ measured.
 
 - **Order.** 1a, then 1b. Then 2a, 2b and 3a need only 1b and are independent of each other. 3b
   needs 2a (it renders the opencode config with 2a's stdin lines) and 3a (the image). Slice 4a needs
-  all of those, and 4b needs 4a. Slice 5 needs 1a to 3b and may run beside 4a and 4b. Slice 6
-  needs 4b and 5. Slices that run
-  beside each other all touch `lib.rs`, so the later one rebases.
+  all of those, 4b needs 4a, and 4c needs 4b. Slice 5 needs 1a to 3b and may run beside 4a, 4b and
+  4c. Slice 6 needs 4c and 5. Slices that run beside each other all touch `lib.rs`, so the later
+  one rebases.
 - **Slice 1 was split** on 2026-12-24, because the whole of it would pass the 800 line limit. 1b
   starts from `Claim` in `lib.rs` and `WorkDir` in `work.rs`.
 - **Slices 2 and 3 were split** on 2026-12-24, because 1a alone took 741 code lines against 450
   planned for all of slice 1.
 - **Slice 4 was split** on 2026-12-27: 4a is the parts that need no live run and are not wired in,
-  4b the commands with the wrapper and the live run.
+  4b the commands with the wrapper and the live run. 4b was split again on 2026-12-27: its
+  commands alone added 853 code lines, over the 800 line limit, before the wrapper and the contract
+  test. 4b is now `up`, `check` and `down`, and 4c is the rest.
 - **Likely splits.** These are proposals. The room that starts the slice settles it with the owner.
   Slice 6 probably fits, as much of it is deletion.
 - **Slice 5 was split** on 2026-12-27, because it was over the limit as guessed: 5a is `kube`, the
   Secret and the manifest, 5b is `seccomp` and `import`. 5b needs 5a. 5b was split again the same
   day, at 751 code lines for both modules: 5b is `seccomp`, 5c is `import` and needs 5b.
-- **For slice 4b:** `up` must clear its completed-`up` record between `Settings::read` and the later
-  refusals (R1, E2). The cleanup it gives to `or_clean_up` removes the token copy
-  (`token_copy::remove`) and that record, because a signal can still arrive after the record is
-  written. `token_copy::make` cleans up nothing after an error, so it must run inside that body.
-  The caller prints the placeholder warning (S6). Its live run is the first proof with real docker
-  of `--init` and `--log-driver none` on the throwaway containers.
+- **Done in slice 4b:** `up`, `check` and `down`, built and tested; `main` does not call them yet.
+  All three refuse a user who is not root before they run a command. `down` looks up the container
+  in a teardown of its own, and a second time if it cannot tell, so that a stop signal
+  does not leave the container running.
+- **For slice 4c:** add `probe` (it needs a completed `up` and a loaded profile, and makes
+  nothing), `purge` (it stops when `down` cannot tell whether the container is there, D4) and
+  `all`, and call the commands from `main`. Start from the wrapper: `container.sh` runs
+  `cargo run` with `/usr/sbin:/sbin` appended to `PATH`, because `apparmor_parser` is found
+  through `PATH`. Then cut `test-drivers.sh`, add the contract test, and do the live run. The live
+  run is the first proof with real docker of `--init` and `--log-driver none` on the throwaway
+  containers.
 - **Decided in slice 4a** (owner, 2026-12-27): captured output over the limit ends the command and is
   an error, never a shortened result: 16 MiB, and 512 MiB for a binary read out of the image. The
   image build is shown and saved in `<work>/build.log`. Throwaway containers run with `--init`, so
@@ -246,14 +255,14 @@ measured.
   Accepted: output that is shown and saved has no size limit, so an endless check run or build
   fills the disk until it is stopped; and while the terminal is paused, a stop signal ends the
   command, but the program waits until the terminal takes output again.
-- **The bed stays usable after every slice.** Until slice 4b the shell drives both modes and the
-  crate is built and tested but not called. After slice 4b container mode is Rust and pod mode is
+- **The bed stays usable after every slice.** Until slice 4c the shell drives both modes and the
+  crate is built and tested but not called. After slice 4c container mode is Rust and pod mode is
   shell; `lib.sh` stays for `run.sh`, and the stub tests cover pod mode only. After slice 6 no
   driver logic is shell.
-- **From slice 4b the host needs a Rust toolchain** for container mode, from slice 6 for both.
-  Slice 4b changes the prerequisites in `scripts/live-e2e/README.md`.
+- **From slice 4c the host needs a Rust toolchain** for container mode, from slice 6 for both.
+  Slice 4c changes the prerequisites in `scripts/live-e2e/README.md`.
 - **Shared state.** Labels, marker names and the files under the work dir and
   `/run/workcell-e2e` keep their names and formats until slice 6 has landed, so one mode in
   shell and one in Rust share the AppArmor profile correctly.
 - **Docs.** Each slice updates this document, slice 1a adds the crate to the layout in
-  `AGENTS.md`, and slices 4b and 6 record their live run in the bed's README.
+  `AGENTS.md`, and slices 4c and 6 record their live run in the bed's README.

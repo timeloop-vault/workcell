@@ -132,7 +132,7 @@ fn archive(entries: &[(&str, u8, &str)]) -> &'static str {
     String::from_utf8(bytes).unwrap().leak()
 }
 
-fn good() -> &'static str {
+pub fn good() -> &'static str {
     archive(&[
         ("./agentgateway/", b'5', ""),
         ("./agentgateway/config.yaml", b'0', "a: 1\n"),
