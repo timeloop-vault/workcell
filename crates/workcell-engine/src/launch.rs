@@ -6,6 +6,7 @@ pub(crate) mod error;
 pub(crate) mod process;
 pub(crate) mod session;
 pub(crate) mod spec;
+pub(crate) mod srt;
 #[cfg(test)]
 mod testing;
 pub(crate) mod workspace;

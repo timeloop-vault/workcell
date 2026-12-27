@@ -15,10 +15,10 @@ pub use crate::config::HarnessEnvironment;
 pub use crate::launch::env::{SESSION_BASE_ENV, owned_env, session_env};
 pub use crate::launch::error::{NameKind, SessionError};
 pub use crate::launch::session::{
-    AGENT_CWD_WRAPPER, SRT_SETTINGS_FILE, SessionDir, agent_launch, agent_srt_settings_json,
-    remove_run, srt_settings_json, wrap_command,
+    AGENT_CWD_WRAPPER, SRT_SETTINGS_FILE, SessionDir, agent_launch, remove_run, wrap_command,
 };
 pub use crate::launch::spec::{LaunchSpec, SessionFile};
+pub use crate::launch::srt::{agent_srt_settings_json, srt_settings_json};
 pub use agents::{AgentDefinition, AgentTable};
 pub use approver::{Approval, ApprovalFuture, ApprovalRequest, Approver};
 pub use env_rules::{

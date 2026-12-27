@@ -8,6 +8,18 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::config::SandboxConfig;
+
+pub(super) fn srt(domains: &[&str], deny: &[&str]) -> SandboxConfig {
+    SandboxConfig::Srt {
+        command: "srt".to_owned(),
+        weaker_nested: false,
+        allowed_domains: domains.iter().map(|s| (*s).to_owned()).collect(),
+        deny_read: deny.iter().map(|s| (*s).to_owned()).collect(),
+        model_loopback_port: None,
+    }
+}
+
 /// A unique temp directory, removed on drop, also when a test panics.
 pub(super) struct TempRoot(pub(super) PathBuf);
 
