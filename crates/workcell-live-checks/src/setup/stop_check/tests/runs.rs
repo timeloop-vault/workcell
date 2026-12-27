@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use super::super::serve::{Found, of_runs};
+use super::super::serve::{Found, HARNESS, of_runs};
 use super::*;
 use crate::check_record::Before;
 
@@ -103,6 +103,7 @@ fn stop(fake: &Fake, serve: &mut Answers<'_>) -> (Result<bool, String>, Vec<Stri
         state: fake.0.path(),
         own: 90,
         saved_as: None,
+        harness: HARNESS,
     };
     let (mut lines, mut killed) = (Vec::new(), Vec::new());
     let done = stop_check(
@@ -251,6 +252,7 @@ fn a_run_that_is_ended_while_it_still_goes_is_swept_after() {
         state: fake.0.path(),
         own: 90,
         saved_as: None,
+        harness: HARNESS,
     };
 
     let done = stop_check(
@@ -289,6 +291,7 @@ fn a_process_that_cannot_be_signalled_is_reported_and_the_record_stays() {
         state: fake.0.path(),
         own: 90,
         saved_as: None,
+        harness: HARNESS,
     };
     let mut lines = Vec::new();
 
@@ -314,7 +317,7 @@ fn a_zombie_of_the_run_is_not_selected() {
     let table = table(&procs).unwrap();
     let ids = ["new".to_owned()].into();
 
-    let chosen = of_runs(&procs, &table, None, &ids, &mut Found::default()).unwrap();
+    let chosen = of_runs(&procs, &table, None, &ids, &mut Found::default(), HARNESS).unwrap();
 
     assert_eq!(chosen.iter().map(|e| e.pid).collect::<Vec<_>>(), [71]);
 }

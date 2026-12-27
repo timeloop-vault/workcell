@@ -190,6 +190,7 @@ struct Unit<'a> {
     own: u32,
     /// `--saved-as`; without it, whichever run is recorded.
     saved_as: Option<&'a str>,
+    harness: serve::Harness,
 }
 
 fn alive(procs: &Procs, process: ProcessId) -> Result<bool, String> {
@@ -412,6 +413,7 @@ pub(crate) fn inner(saved_as: Option<&str>) -> u8 {
         state: Path::new(STATE),
         own: std::process::id(),
         saved_as,
+        harness: serve::HARNESS,
     };
     let done = std::env::current_exe()
         .map_err(|e| format!("cannot find this program: {e}"))

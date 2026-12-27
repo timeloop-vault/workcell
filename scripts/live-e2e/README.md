@@ -1778,7 +1778,8 @@ store; archives with several manifests.
 
 Live runs of `stop-check` and the stop signals in both modes. Test bed: a Linux VM with Debian 13,
 kernel 6.12.121, Docker 29.10.2 and k3s v1.35.0+k3s1. The code was the commit "End what serve runs
-for a stopped check run", before the review fixes that came after it (messages and one test only).
+for a stopped check run". After it came messages, tests, and parameters that let tests use another
+uid and reaper; what is ended in the bed did not change.
 
 Container mode, claude mode:
 

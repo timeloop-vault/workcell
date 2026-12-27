@@ -11,6 +11,7 @@ use workcell_testkit::TempDir;
 use super::*;
 use crate::api::RunState;
 
+mod real;
 mod runs;
 
 /// A process that every fake `/proc` has at start 100.
@@ -79,6 +80,7 @@ impl Fake {
             state: self.0.path(),
             own: 90,
             saved_as,
+            harness: serve::HARNESS,
         };
         let mut lines = Vec::new();
         let done = stop_check(&unit, &mut NoServe, signal, &mut |line| lines.push(line));
@@ -262,13 +264,15 @@ fn a_signal_reaches_only_the_very_process() {
 
 /// The run: a child in a session of its own with a child of its own, an orphaned grandchild, a
 /// stopped child, and a serve with a child, as a restart by a check leaves one. Each says its pid
-/// once it is set up.
+/// once it is set up. A stand-in closes its stdout once all it owes is said and started, so the
+/// stream ends when one that still owes a line dies.
 const RUN: &str = r"
-setsid sh -c 'sleep infinity & echo deep $!; wait' & echo own_session $!
-sh -c 'sleep infinity & echo orphan $!'
-sleep infinity & kill -STOP $!; echo stopped $!
-setsid sh -c 'printf workcell > /proc/$$/comm; echo $$ > workcell.pid; sleep infinity &
-    echo gateway $!; echo serve $$; wait' &
+setsid sh -c 'sleep infinity >/dev/null & echo deep $!; exec >/dev/null; wait' & echo own_session $!
+sh -c 'sleep infinity >/dev/null & echo orphan $!'
+sleep infinity >/dev/null & kill -STOP $!; echo stopped $!
+setsid sh -c 'printf workcell > /proc/$$/comm; echo $$ > workcell.pid; sleep infinity >/dev/null &
+    echo gateway $!; echo serve $$; exec >/dev/null; wait' &
+exec >/dev/null
 wait
 ";
 
@@ -290,8 +294,12 @@ impl Scratch {
 
     /// Starts `script` in a session of its own and reads `lines` of `name pid`.
     fn session(&mut self, script: &str, lines: usize) -> (ProcessId, BTreeMap<String, ProcessId>) {
+        self.start(&["sh", "-c", script], lines)
+    }
+
+    fn start(&mut self, argv: &[&str], lines: usize) -> (ProcessId, BTreeMap<String, ProcessId>) {
         let mut child = Command::new("setsid")
-            .args(["sh", "-c", script])
+            .args(argv)
             .current_dir(&self.dir)
             .stdout(Stdio::piped())
             .spawn()
@@ -300,7 +308,10 @@ impl Scratch {
         let mut reader = BufReader::new(child.stdout.take().unwrap()).lines();
         let pids = (0..lines)
             .map(|_| {
-                let line = reader.next().unwrap().unwrap();
+                let line = reader
+                    .next()
+                    .expect("a stand-in ended before its line")
+                    .unwrap();
                 let (name, pid) = line.split_once(' ').unwrap();
                 (name.to_owned(), identify(pid.parse().unwrap()))
             })
@@ -312,20 +323,30 @@ impl Scratch {
 
     /// A process in a session of its own, once it is there.
     fn idle(&mut self) -> ProcessId {
-        self.session("echo up $$; exec sleep infinity", 1).0
+        self.session("echo up $$; exec sleep infinity >/dev/null", 1)
+            .0
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         let procs = Procs::default();
-        for pid in procs.pids().unwrap_or_default() {
-            let cwd = std::fs::read_link(format!("/proc/{pid}/cwd"));
-            if cwd.is_ok_and(|cwd| cwd == self.dir)
-                && let Ok(Some(process)) = procs.identify(pid)
-            {
-                signal_process(&procs, process, Signal::KILL);
+        // Until none is found: one that is being killed may have started another.
+        loop {
+            let mut found = false;
+            for pid in procs.pids().unwrap_or_default() {
+                let cwd = std::fs::read_link(format!("/proc/{pid}/cwd"));
+                if cwd.is_ok_and(|cwd| cwd == self.dir)
+                    && let Ok(Some(process)) = procs.identify(pid)
+                {
+                    found = true;
+                    signal_process(&procs, process, Signal::KILL);
+                }
             }
+            if !found {
+                break;
+            }
+            thread::sleep(POLL);
         }
         for child in &mut self.children {
             let _ = child.wait();
@@ -350,6 +371,7 @@ fn the_run_and_its_members_are_ended_and_nothing_else() {
         state: &scratch.dir,
         own: own.pid,
         saved_as: None,
+        harness: serve::HARNESS,
     };
     let mut lines = Vec::new();
 

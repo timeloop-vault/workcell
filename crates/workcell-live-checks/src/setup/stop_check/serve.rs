@@ -34,7 +34,22 @@ use crate::verdict::ChildExit;
 pub(crate) const RUNS_GOING: &str = "runs-going";
 /// What its line starts with.
 const MARK: &str = "RUNS-GOING ";
-const HARNESS: u32 = 1000;
+/// What says which processes are the harness's. Only tests give other values than [`HARNESS`]:
+/// all their processes have one uid, and the reaper may not be 1.
+#[derive(Clone, Copy)]
+pub(super) struct Harness {
+    /// The uid the harness runs as.
+    pub uid: u32,
+    /// The pid that an orphan becomes a child of.
+    pub reaper: u32,
+    /// A pid whose children were started by hand; no walk up the parents passes it.
+    pub outside: u32,
+}
+pub(super) const HARNESS: Harness = Harness {
+    uid: 1000,
+    reaper: 1,
+    outside: 1,
+};
 const CONNECT_SECONDS: u32 = 5;
 const WAY_OUT: &str = "`down` and then `up` is the way out";
 const SERVE_ENDED: &str = "serve ended while it was asked for its runs: run `stop-check` again, \
@@ -169,20 +184,28 @@ pub(super) fn of_runs<'a>(
     serve: Option<ProcessId>,
     ids: &BTreeSet<String>,
     found: &mut Found,
+    harness: Harness,
 ) -> Result<Vec<&'a Entry>, String> {
+    let Harness {
+        uid,
+        reaper,
+        outside,
+    } = harness;
     let entry = |pid| table.iter().find(|e| e.pid == pid);
     let serve_group = serve.and_then(|s| entry(s.pid)).map(|e| e.stat.pgrp);
-    let may_be = |e: &Entry| e.pid > 1 && e.uid == HARNESS && Some(e.stat.pgrp) != serve_group;
+    let may_be = |e: &Entry| e.pid > 1 && e.uid == uid && Some(e.stat.pgrp) != serve_group;
+    // serve by pid too, as in tests it has the harness uid.
+    let stop = [0, 1, reaper, outside, serve.map_or(0, |s| s.pid)];
     let anchored = |start: &'a Entry| {
         let mut top = start;
         // Bounded, as a table read while processes end could hold a loop of parents.
         for _ in 0..table.len() {
             match entry(top.stat.ppid) {
-                Some(parent) if parent.pid > 1 && parent.uid == HARNESS => top = parent,
+                Some(parent) if parent.uid == uid && !stop.contains(&parent.pid) => top = parent,
                 _ => break,
             }
         }
-        top.stat.ppid == 1 || serve.is_some_and(|s| s.pid == top.stat.ppid)
+        top.stat.ppid == reaper || serve.is_some_and(|s| s.pid == top.stat.ppid)
     };
     let markers: Vec<String> = ids.iter().map(|id| format!("/runs/{id}/")).collect();
     let mut roots = Vec::new();
@@ -266,10 +289,16 @@ pub(super) fn end_runs(
             }
         }
         let table = table(&unit.procs).map_err(|e| e.to_string())?;
-        let (failed, left): (Vec<_>, Vec<_>) =
-            of_runs(&unit.procs, &table, running()?, &ids, &mut found)?
-                .into_iter()
-                .partition(|e| unreached.contains(&(e.pid, e.stat.start, e.uid)));
+        let (failed, left): (Vec<_>, Vec<_>) = of_runs(
+            &unit.procs,
+            &table,
+            running()?,
+            &ids,
+            &mut found,
+            unit.harness,
+        )?
+        .into_iter()
+        .partition(|e| unreached.contains(&(e.pid, e.stat.start, e.uid)));
         // A run with a process that cannot be signalled may never end.
         if left.is_empty() && (!active || !failed.is_empty()) {
             break failed.iter().map(|e| (e.pid, e.uid)).collect::<Vec<_>>();

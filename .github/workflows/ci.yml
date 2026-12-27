@@ -60,7 +60,9 @@ jobs:
             a_process_that_left_the_group_does_not_hold_up_the_step \
             a_command_step_makes_a_commit_in_a_new_workspace \
             a_real_submodule_stays_protected_with_a_config_planted_above_it \
-            setup::stop_check::tests::the_run_and_its_members_are_ended_and_nothing_else
+            setup::stop_check::tests::the_run_and_its_members_are_ended_and_nothing_else \
+            setup::stop_check::tests::real::what_serve_runs_for_the_run_is_ended_and_nothing_else \
+            setup::stop_check::tests::real::a_serve_that_is_down_is_started_and_an_orphan_of_the_run_is_ended
           do
             if ! grep -qxF "test $name ... ok" "$RUNNER_TEMP/outside-tests.log"; then
               echo "::error::test $name did not run and pass"
