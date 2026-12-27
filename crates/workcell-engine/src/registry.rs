@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::engine::{Engine, EngineError};
-use crate::event_log::{EventKind, EventLog, EventLogError, NewEvent};
-use crate::events::fold;
+use crate::event_log::{EventLog, EventLogError, NewEvent};
+use crate::events::{EventPayload, RunFailed, fold};
 use crate::model::Workflow;
 use crate::status::{RunPhase, RunStatus};
 
@@ -98,16 +98,26 @@ impl<E> Inner<E> {
 
     /// Write `run_failed`. If the log refuses, keep the message in memory.
     async fn record_failure(&self, run_id: &str, message: String) {
-        let event = NewEvent {
-            run_id: run_id.to_owned(),
+        let payload = RunFailed {
             step_path: None,
-            attempt: None,
-            kind: EventKind::RunFailed,
-            payload: json!({ "message": message }),
+            message: Some(message.clone()),
         };
-        let log = self.log.clone();
-        let written = tokio::task::spawn_blocking(move || log.append(&event)).await;
-        if !matches!(written, Ok(Ok(_))) {
+        let written = match payload.encode() {
+            Ok(payload) => {
+                let event = NewEvent {
+                    run_id: run_id.to_owned(),
+                    step_path: None,
+                    attempt: None,
+                    kind: RunFailed::KIND,
+                    payload,
+                };
+                let log = self.log.clone();
+                let appended = tokio::task::spawn_blocking(move || log.append(&event)).await;
+                matches!(appended, Ok(Ok(_)))
+            }
+            Err(_) => false,
+        };
+        if !written {
             self.shared().failures.insert(run_id.to_owned(), message);
         }
     }

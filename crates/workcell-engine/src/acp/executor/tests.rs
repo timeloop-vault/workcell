@@ -1,6 +1,10 @@
+use serde_json::json;
+
 use super::*;
 use crate::acp::harness::{ClaudeCode, OPENCODE_CONFIG_ENV, Opencode};
+use crate::acp::turn::Answer;
 use crate::model::{Document, SemVer};
+use crate::policy::SetBy;
 use crate::{Engine, EventLog, LocalEngine, RunOutcome};
 use PermissionAction::{Allow, Ask, Deny};
 use PermissionKind::{Edit, Execute, Read};
@@ -252,7 +256,9 @@ fn session_started_payload_has_names_only() {
         },
         Attach::Loaded,
         &["resume"],
-    );
+    )
+    .encode()
+    .unwrap();
     assert_eq!(payload["attach_failed"], json!(["resume"]));
     assert!(!payload.to_string().contains(value_marker));
     assert_eq!(payload["env_passthrough"], json!(["PASSED_NAME"]));
@@ -280,7 +286,9 @@ fn opencode_config_value_is_not_logged() {
         Capabilities::default(),
         Attach::New,
         &[],
-    );
+    )
+    .encode()
+    .unwrap();
     let text = payload.to_string();
     assert!(text.contains("OPENCODE_CONFIG_CONTENT"));
     assert!(!text.contains("effect"));
@@ -288,29 +296,37 @@ fn opencode_config_value_is_not_logged() {
 
 #[test]
 fn decision_payload_adds_ask_fields_only_for_ask() {
-    let plain = decision_payload(&DecisionRecord {
+    let plain = PermissionDecided {
         tool_call_id: "c1",
-        kind: Some(Read),
+        kind: Some(kind_name(Read)),
         title: "Read a",
         action: Allow,
         set_by: SetBy::Agent,
         answer: Answer::AllowOnce,
         ask: None,
-    });
+    }
+    .encode()
+    .unwrap();
     assert_eq!(
         plain,
         json!({"tool_call_id": "c1", "kind": "read", "title": "Read a", "action": "allow",
                "set_by": "agent", "answer": "allow_once"})
     );
-    let asked = decision_payload(&DecisionRecord {
+    let asked = PermissionDecided {
         tool_call_id: "c2",
         kind: None,
         title: "Odd",
         action: Ask,
         set_by: SetBy::Default,
         answer: Answer::Cancelled,
-        ask: Some((None, 12, true)),
-    });
+        ask: Some(AskOutcome {
+            approver: None,
+            waited_ms: 12,
+            timed_out: true,
+        }),
+    }
+    .encode()
+    .unwrap();
     assert_eq!(asked["kind"], Value::Null);
     assert_eq!(asked["approver"], Value::Null);
     assert_eq!(asked["waited_ms"], 12);

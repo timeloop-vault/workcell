@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::log::{Event, EventKind};
+use super::payload::{
+    ErrorCaught, RunCompleted, RunFailed, RunStarted, StepCompleted, StepFailed, StepSkipped, read,
+};
 use crate::engine::EngineError;
 
 /// A failure a `try` caught, as `error_caught` records it.
@@ -20,19 +23,11 @@ pub(crate) struct CaughtFailure {
 }
 
 /// What a `try` did with a caught failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum CatchAction {
     Retry,
     Catch,
-}
-
-impl CatchAction {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Retry => "retry",
-            Self::Catch => "catch",
-        }
-    }
 }
 
 /// What is derived from a run's events. The engine resumes from it and the status view reports it.
@@ -87,7 +82,7 @@ pub(crate) enum StepOutcome {
 
 /// Why a step was passed over without running. Stored as `snake_case` text in the `reason` field
 /// of `step_skipped`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
     /// The task's `if` condition was false.
@@ -125,60 +120,22 @@ impl SkipReason {
     }
 }
 
-fn message_of(event: &Event) -> String {
-    event
-        .payload
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
-fn field(event: &Event, name: &'static str) -> Result<Value, EngineError> {
-    event
-        .payload
-        .get(name)
-        .cloned()
-        .ok_or(EngineError::CorruptLog {
-            seq: event.seq,
-            kind: event.kind,
-            field: name,
-        })
-}
-
-/// The `reason` of a `step_skipped` event; a missing or unknown one is a corrupt log.
-fn skip_reason_of(event: &Event) -> Result<SkipReason, EngineError> {
-    field(event, "reason")?
-        .as_str()
-        .and_then(SkipReason::parse)
-        .ok_or(EngineError::CorruptLog {
-            seq: event.seq,
-            kind: event.kind,
-            field: "reason",
-        })
+/// The value of a field replay cannot do without; `None` is a corrupt log.
+fn required<T>(event: &Event, name: &'static str, value: Option<T>) -> Result<T, EngineError> {
+    value.ok_or(EngineError::CorruptLog {
+        seq: event.seq,
+        kind: event.kind,
+        field: name,
+    })
 }
 
 /// The failed step path and the record of an `error_caught` event.
 fn caught_failure(event: &Event) -> Result<(String, CaughtFailure), EngineError> {
-    let corrupt = |field| EngineError::CorruptLog {
-        seq: event.seq,
-        kind: event.kind,
-        field,
-    };
-    let failed = field(event, "step_path")?
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| corrupt("step_path"))?;
-    let action = match field(event, "action")?.as_str() {
-        Some("retry") => CatchAction::Retry,
-        Some("catch") => CatchAction::Catch,
-        _ => return Err(corrupt("action")),
-    };
-    let error = field(event, "error")?;
-    let try_path = event
-        .step_path
-        .clone()
-        .ok_or_else(|| corrupt("step_path"))?;
+    let recorded: ErrorCaught = read(&event.payload);
+    let failed = required(event, "step_path", recorded.step_path)?;
+    let action = required(event, "action", recorded.action)?;
+    let error = required(event, "error", recorded.error)?;
+    let try_path = required(event, "step_path", event.step_path.clone())?;
     Ok((
         failed,
         CaughtFailure {
@@ -194,30 +151,29 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
     for event in events {
         match event.kind {
             EventKind::RunStarted => {
-                let workflow = field(event, "workflow")?;
+                let recorded: RunStarted = read(&event.payload);
+                let workflow = required(event, "workflow", recorded.workflow)?;
                 state.workflow_name = workflow
                     .pointer("/document/name")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                state.started = Some((workflow, field(event, "input")?));
+                state.started = Some((workflow, required(event, "input", recorded.input)?));
                 state.started_at = Some(event.at.clone());
                 state.finished = None;
                 state.failure = None;
                 state.ended_at = None;
             }
             EventKind::RunCompleted => {
-                state.finished = Some(field(event, "output")?);
+                let recorded: RunCompleted = read(&event.payload);
+                state.finished = Some(required(event, "output", recorded.output)?);
                 state.failure = None;
                 state.ended_at = Some(event.at.clone());
             }
             EventKind::RunFailed => {
                 state.finished = None;
-                let step_path = event
-                    .payload
-                    .get("step_path")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                state.failure = Some((step_path, message_of(event)));
+                let recorded: RunFailed = read(&event.payload);
+                let message = recorded.message.unwrap_or_default();
+                state.failure = Some((recorded.step_path, message));
                 state.ended_at = Some(event.at.clone());
             }
             EventKind::StepStarted
@@ -259,10 +215,13 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                         trace.phase = StepOutcome::Completed;
                         trace.error = None;
                         trace.skip_reason = None;
-                        state.completed.insert(path, field(event, "output")?);
+                        let recorded: StepCompleted = read(&event.payload);
+                        let output = required(event, "output", recorded.output)?;
+                        state.completed.insert(path, output);
                     }
                     EventKind::StepSkipped => {
-                        let reason = skip_reason_of(event)?;
+                        let recorded: StepSkipped = read(&event.payload);
+                        let reason = required(event, "reason", recorded.reason)?;
                         trace.phase = StepOutcome::Skipped;
                         trace.error = None;
                         trace.skip_reason = Some(reason);
@@ -273,7 +232,8 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                     }
                     _ => {
                         trace.phase = StepOutcome::Failed;
-                        trace.error = Some(message_of(event));
+                        let recorded: StepFailed = read(&event.payload);
+                        trace.error = Some(recorded.message.unwrap_or_default());
                         trace.skip_reason = None;
                     }
                 }
@@ -396,5 +356,51 @@ mod tests {
         let state = fold(&events).unwrap();
         assert!(state.failure.is_none());
         assert!(state.ended_at.is_none());
+    }
+
+    #[test]
+    fn fold_names_the_required_field_that_is_missing_or_invalid() {
+        use EventKind::{ErrorCaught, RunCompleted, RunStarted, StepCompleted};
+
+        let step = Some("/do/0/a");
+        let caught = |payload| (step, ErrorCaught, payload);
+        let cases = [
+            ((None, RunStarted, json!({ "input": 1 })), "workflow"),
+            ((None, RunStarted, json!({ "workflow": {} })), "input"),
+            ((None, RunCompleted, json!({})), "output"),
+            ((step, StepCompleted, json!(["x"])), "output"),
+            (
+                caught(json!({ "action": "retry", "error": {} })),
+                "step_path",
+            ),
+            (
+                caught(json!({ "step_path": 1, "action": "retry", "error": {} })),
+                "step_path",
+            ),
+            (caught(json!({ "step_path": "/a", "error": {} })), "action"),
+            (
+                caught(json!({ "step_path": "/a", "action": "stop", "error": {} })),
+                "action",
+            ),
+            (
+                caught(json!({ "step_path": "/a", "action": "catch" })),
+                "error",
+            ),
+            (
+                (
+                    None,
+                    ErrorCaught,
+                    json!({ "step_path": "/a", "action": "catch", "error": {} }),
+                ),
+                "step_path",
+            ),
+        ];
+        for ((path, kind, payload), expected) in cases {
+            let events = [logged(1, path, kind, payload)];
+            let Err(EngineError::CorruptLog { field, .. }) = fold(&events) else {
+                panic!("no corrupt log for {expected}");
+            };
+            assert_eq!(field, expected);
+        }
     }
 }

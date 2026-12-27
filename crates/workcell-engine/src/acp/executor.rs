@@ -23,7 +23,7 @@ use agent_client_protocol::v1::schema::{
     TextContent,
 };
 use agent_client_protocol::{Agent, ByteStreams, Client};
-use serde_json::{Value, json};
+use serde_json::Value;
 use workcell_workflow::path::{
     ROOT_LIST, catch_list_path, for_pass_path, nested_list_path, task_path, try_attempt_path,
 };
@@ -36,18 +36,24 @@ use super::harness::{Harness, LaunchSpec};
 use super::process::{ChildEnv, Spawned, spawn};
 use super::session::{SessionDir, agent_launch, owned_env, remove_run_as, session_env};
 use super::turn::{
-    Answer, Attach, Capabilities, DeniedRequest, ResumePlan, ToolTracker, TurnOutcome, TurnRecord,
-    UnaskedCall, attach_order, extract_json, kind_name, permission_kind, resume_plan,
-    select_option, stop_reason_name,
+    Attach, Capabilities, DeniedRequest, ResumePlan, ToolTracker, TurnOutcome, TurnRecord,
+    attach_order, extract_json, kind_name, permission_kind, resume_plan, select_option,
+    stop_reason_name,
 };
 use crate::config::normalised;
 use crate::config::{HarnessEnvironment, HarnessUser, SandboxConfig};
-use crate::event_log::EventKind;
-use crate::executor::{StepError, StepEvents, StepExecutor, StepOutput, StepRequest};
+use crate::event_log::EventLogError;
+use crate::events::{
+    AskOutcome, EventPayload, PermissionDecided, PromptSent, SessionRef, SessionStarted,
+    ToolCallUnasked,
+};
+use crate::executor::{
+    StepError, StepEvents, StepEventsError, StepExecutor, StepOutput, StepRequest,
+};
 use crate::model::{
     AgentSession, PermissionAction, PermissionKind, ResultFormat, Task, TaskKind, Workflow,
 };
-use crate::policy::{SetBy, check_narrowing, effective};
+use crate::policy::{check_narrowing, effective};
 
 /// How long an `ask` waits for the approver before it becomes a deny.
 pub const DEFAULT_ASK_TIMEOUT: Duration = Duration::from_secs(300);
@@ -383,14 +389,17 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    async fn emit(&self, kind: EventKind, payload: Value) -> Result<(), AcpError> {
-        Ok(self.events.emit(kind, payload).await?)
+    async fn emit<P: EventPayload>(&self, payload: &P) -> Result<(), AcpError> {
+        let value = payload
+            .encode()
+            .map_err(|e| StepEventsError::from(EventLogError::Json(e)))?;
+        Ok(self.events.emit(P::KIND, value).await?)
     }
 
     /// Emit from a callback, which cannot return the error: keep the first one.
     /// Returns `Err` when the emit failed, after storing the failure.
-    async fn emit_or_note(&self, kind: EventKind, payload: Value) -> Result<(), ()> {
-        match self.emit(kind, payload).await {
+    async fn emit_or_note<P: EventPayload>(&self, payload: &P) -> Result<(), ()> {
+        match self.emit(payload).await {
             Ok(()) => Ok(()),
             Err(error) => {
                 self.state().failure.get_or_insert(error);
@@ -564,16 +573,19 @@ async fn drive(
     shared.state().collecting = true;
 
     shared
-        .emit(
-            EventKind::SessionStarted,
-            session_started_payload(plan, &session_id.0, caps, attach, &attach_failed),
-        )
+        .emit(&session_started_payload(
+            plan,
+            &session_id.0,
+            caps,
+            attach,
+            &attach_failed,
+        ))
         .await?;
     shared
-        .emit(
-            EventKind::PromptSent,
-            json!({"session_id": &*session_id.0, "prompt": plan.prompt}),
-        )
+        .emit(&PromptSent {
+            session: session_ref(&session_id.0),
+            prompt: &plan.prompt,
+        })
         .await?;
 
     let response = conn
@@ -609,7 +621,7 @@ async fn drive(
             denied: state.denied.clone(),
         }
     };
-    shared.emit(EventKind::TurnEnded, record.to_value()).await?;
+    shared.emit(&record).await?;
 
     if caps.close {
         // A failed close changes nothing: the turn is already recorded.
@@ -621,70 +633,35 @@ async fn drive(
     Ok(record)
 }
 
+fn session_ref(session_id: &str) -> SessionRef {
+    SessionRef {
+        session_id: Some(session_id.to_owned()),
+    }
+}
+
 /// The `session_started` payload. It names environment variables, never their values.
-fn session_started_payload(
-    plan: &Plan,
+fn session_started_payload<'a>(
+    plan: &'a Plan,
     session_id: &str,
     caps: Capabilities,
     attach: Attach,
-    attach_failed: &[&str],
-) -> Value {
+    attach_failed: &'a [&'a str],
+) -> SessionStarted<'a> {
     let spec = &plan.spec;
-    json!({
-        "harness": plan.harness,
-        "command": spec.command,
-        "args": spec.args,
-        "env_passthrough": spec.env_passthrough,
-        "env_fixed": spec.env_fixed.keys().collect::<Vec<_>>(),
-        "env_base": plan.env.base,
-        "sandbox": plan.sandbox,
-        "cwd": plan.cwd.to_string_lossy(),
-        "session_id": session_id,
-        "capabilities": caps,
-        "attach": attach,
-        "attach_failed": attach_failed,
-    })
-}
-
-/// The `tool_call_unasked` payload. No raw input.
-pub(crate) fn unasked_payload(call: &UnaskedCall) -> Value {
-    json!({
-        "tool_call_id": call.tool_call_id,
-        "kind": call.kind.map(kind_name),
-        "title": call.title,
-    })
-}
-
-/// What the policy and the approver decided about one request.
-pub(crate) struct DecisionRecord<'a> {
-    pub tool_call_id: &'a str,
-    pub kind: Option<PermissionKind>,
-    pub title: &'a str,
-    pub action: PermissionAction,
-    pub set_by: SetBy,
-    pub answer: Answer,
-    /// Present for `ask` only: approver name, ms waited, timed out.
-    pub ask: Option<(Option<&'a str>, u64, bool)>,
-}
-
-/// The `permission_decided` payload. No raw input.
-pub(crate) fn decision_payload(record: &DecisionRecord<'_>) -> Value {
-    let mut payload = json!({
-        "tool_call_id": record.tool_call_id,
-        "kind": record.kind.map(kind_name),
-        "title": record.title,
-        "action": record.action,
-        "set_by": record.set_by,
-        "answer": record.answer,
-    });
-    if let (Some((approver, waited_ms, timed_out)), Some(map)) =
-        (record.ask, payload.as_object_mut())
-    {
-        map.insert("approver".to_owned(), json!(approver));
-        map.insert("waited_ms".to_owned(), json!(waited_ms));
-        map.insert("timed_out".to_owned(), json!(timed_out));
+    SessionStarted {
+        harness: &plan.harness,
+        command: &spec.command,
+        args: &spec.args,
+        env_passthrough: &spec.env_passthrough,
+        env_fixed: spec.env_fixed.keys().map(String::as_str).collect(),
+        env_base: &plan.env.base,
+        sandbox: plan.sandbox,
+        cwd: plan.cwd.to_string_lossy(),
+        session: session_ref(session_id),
+        capabilities: caps,
+        attach,
+        attach_failed,
     }
-    payload
 }
 
 async fn handle_update(shared: &Shared, update: SessionUpdate) {
@@ -719,7 +696,11 @@ async fn handle_update(shared: &Shared, update: SessionUpdate) {
     if let Some(call) = unasked {
         // A failure is stored and ends the step once the turn returns.
         let _ = shared
-            .emit_or_note(EventKind::ToolCallUnasked, unasked_payload(&call))
+            .emit_or_note(&ToolCallUnasked {
+                tool_call_id: &call.tool_call_id,
+                kind: call.kind.map(kind_name),
+                title: &call.title,
+            })
             .await;
     }
 }
@@ -774,23 +755,21 @@ async fn handle_permission(
         }
     };
     let mut selection = select_option(&request.options, approve);
-    let payload = decision_payload(&DecisionRecord {
+    let payload = PermissionDecided {
         tool_call_id: &tool_call_id,
-        kind,
+        kind: kind.map(kind_name),
         title: &title,
         action: decision.action,
         set_by: decision.set_by,
         answer: selection.answer,
-        ask: ask
-            .as_ref()
-            .map(|a| (a.approver.as_deref(), a.waited_ms, a.timed_out)),
-    });
+        ask: ask.as_ref().map(|a| AskOutcome {
+            approver: a.approver.as_deref(),
+            waited_ms: a.waited_ms,
+            timed_out: a.timed_out,
+        }),
+    };
     // A decision that cannot be logged must not let a tool run: answer reject or cancelled.
-    if shared
-        .emit_or_note(EventKind::PermissionDecided, payload)
-        .await
-        .is_err()
-    {
+    if shared.emit_or_note(&payload).await.is_err() {
         selection = select_option(&request.options, false);
     }
     if selection.is_denied() {

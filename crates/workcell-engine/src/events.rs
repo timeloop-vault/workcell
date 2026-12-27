@@ -2,7 +2,13 @@
 //! into its state. Outside this crate the log is [`crate::event_log`].
 
 pub mod log;
+mod payload;
 mod replay;
 
+pub(crate) use payload::{
+    AskOutcome, ErrorCaught, ErrorObject, EventPayload, ForStarted, PermissionDecided, PromptSent,
+    RunCompleted, RunFailed, RunStarted, SessionRef, SessionStarted, StepCompleted, StepFailed,
+    StepSkipped, StepStarted, SwitchDecision, ToolCallUnasked, read,
+};
 pub use replay::SkipReason;
 pub(crate) use replay::{CatchAction, CaughtFailure, RunState, StepOutcome, fold};

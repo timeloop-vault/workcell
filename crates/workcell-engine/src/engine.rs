@@ -19,7 +19,11 @@ use crate::command::{CommandRequest, CommandRunner, is_reserved_env_name};
 use crate::config::SandboxConfig;
 use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
 pub use crate::events::SkipReason;
-use crate::events::{CatchAction, CaughtFailure, RunState, fold};
+use crate::events::{
+    CatchAction, CaughtFailure, ErrorCaught, ErrorObject, EventPayload, ForStarted, RunCompleted,
+    RunFailed, RunStarted, RunState, StepCompleted, StepFailed, StepSkipped, StepStarted,
+    SwitchDecision, fold, read,
+};
 use crate::executor::{
     EmitFuture, EventSink, StepError, StepErrorKind, StepEvents, StepEventsError, StepExecutor,
     StepRequest,
@@ -386,9 +390,11 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         let mut state = fold(&logged)?;
         match &state.started {
             None => {
-                let payload = json!({ "workflow": workflow_json, "input": input });
-                self.append(run_event(run_id, EventKind::RunStarted, payload))
-                    .await?;
+                let payload = RunStarted {
+                    workflow: Some(workflow_json),
+                    input: Some(input.clone()),
+                };
+                self.append(run_event(run_id, &payload)?).await?;
             }
             Some((stored_workflow, stored_input)) => {
                 if *stored_workflow != workflow_json {
@@ -453,9 +459,10 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
                 }
             }
         };
-        let payload = json!({ "output": last_output });
-        self.append(run_event(run_id, EventKind::RunCompleted, payload))
-            .await?;
+        let payload = RunCompleted {
+            output: Some(last_output.clone()),
+        };
+        self.append(run_event(run_id, &payload)?).await?;
         self.clean_up(run_id).await;
         Ok(RunOutcome::Completed {
             output: last_output,
@@ -788,20 +795,14 @@ impl<X: StepExecutor> LocalEngine<X> {
         failure: &Failure,
         action: CatchAction,
     ) -> Result<Value, EngineError> {
-        let error = error_object(failure);
-        let payload = json!({
-            "step_path": failure.path,
-            "error": error,
-            "action": action.as_str(),
-        });
-        self.append(step_event(
-            cx.run_id,
-            try_path,
-            attempt,
-            EventKind::ErrorCaught,
-            payload,
-        ))
-        .await?;
+        let error = serde_json::to_value(error_object(failure))?;
+        let payload = ErrorCaught {
+            step_path: Some(failure.path.clone()),
+            error: Some(error.clone()),
+            action: Some(action),
+        };
+        self.append(step_event(cx.run_id, try_path, attempt, &payload)?)
+            .await?;
         cx.state.caught.insert(
             failure.path.clone(),
             CaughtFailure {
@@ -899,15 +900,11 @@ impl<X: StepExecutor> LocalEngine<X> {
         path: &str,
         reason: SkipReason,
     ) -> Result<(), EngineError> {
-        let payload = json!({ "reason": reason.as_str() });
-        self.append(step_event(
-            cx.run_id,
-            path,
-            0,
-            EventKind::StepSkipped,
-            payload,
-        ))
-        .await?;
+        let payload = StepSkipped {
+            reason: Some(reason),
+        };
+        self.append(step_event(cx.run_id, path, 0, &payload)?)
+            .await?;
         cx.state.skipped.insert(path.to_owned(), reason);
         Ok(())
     }
@@ -940,11 +937,11 @@ impl<X: StepExecutor> LocalEngine<X> {
         {
             // A `try` caught this step's failure in an earlier call. Raise it again; the step
             // does not run a second time.
-            let message = caught.error["detail"].as_str().unwrap_or_default();
+            let error: ErrorObject = read(&caught.error);
             return Ok(Next::Failed(Failure {
                 path: path.to_owned(),
                 kind: StepErrorKind::Failed,
-                message: message.to_owned(),
+                message: error.detail.unwrap_or_default(),
             }));
         }
         match &task.kind {
@@ -989,14 +986,9 @@ impl<X: StepExecutor> LocalEngine<X> {
                 let message = format!("{path}: `if` {error}");
                 let attempt = next_attempt(cx, path);
                 if !cx.state.caught.contains_key(path) {
-                    self.append(step_event(
-                        cx.run_id,
-                        path,
-                        attempt,
-                        EventKind::StepStarted,
-                        json!({ "if": condition }),
-                    ))
-                    .await?;
+                    let started = StepStarted::Condition { condition };
+                    self.append(step_event(cx.run_id, path, attempt, &started)?)
+                        .await?;
                 }
                 let failure = StepError::expression(message);
                 Ok(Some(self.abort_step(cx, path, attempt, failure).await?))
@@ -1045,14 +1037,9 @@ impl<X: StepExecutor> LocalEngine<X> {
                 .collect();
             // A failed preparation logs the call as written.
             let logged_call = if prepared.is_ok() { &resolved } else { call };
-            self.append(step_event(
-                cx.run_id,
-                path,
-                attempt,
-                EventKind::StepStarted,
-                serde_json::to_value(logged_call)?,
-            ))
-            .await?;
+            let started = StepStarted::AgentSession(logged_call);
+            self.append(step_event(cx.run_id, path, attempt, &started)?)
+                .await?;
             if let Err(message) = prepared {
                 return self
                     .abort_step(cx, path, attempt, StepError::expression(message))
@@ -1135,14 +1122,9 @@ impl<X: StepExecutor> LocalEngine<X> {
             });
             // A failed preparation logs the step as written.
             let logged_run = prepared.as_ref().unwrap_or(run);
-            self.append(step_event(
-                cx.run_id,
-                path,
-                attempt,
-                EventKind::StepStarted,
-                serde_json::to_value(logged_run)?,
-            ))
-            .await?;
+            let started = StepStarted::Command(logged_run);
+            self.append(step_event(cx.run_id, path, attempt, &started)?)
+                .await?;
             let resolved = match prepared {
                 Ok(resolved) => resolved,
                 Err(message) => {
@@ -1226,8 +1208,8 @@ impl<X: StepExecutor> LocalEngine<X> {
         message: &str,
     ) -> Result<Failure, EngineError> {
         let failure = StepError::expression(format!("{path}: {message}"));
-        self.fail_with(cx, path, json!({ "do": what }), failure)
-            .await
+        let started = StepStarted::Container { what };
+        self.fail_with(cx, path, started, failure).await
     }
 
     /// Fail a container on its own path with the given started payload and failure. A failure a
@@ -1236,19 +1218,13 @@ impl<X: StepExecutor> LocalEngine<X> {
         &self,
         cx: &mut RunCtx<'_>,
         path: &str,
-        started: Value,
+        started: StepStarted<'_>,
         failure: StepError,
     ) -> Result<Failure, EngineError> {
         let attempt = next_attempt(cx, path);
         if !cx.state.caught.contains_key(path) {
-            self.append(step_event(
-                cx.run_id,
-                path,
-                attempt,
-                EventKind::StepStarted,
-                started,
-            ))
-            .await?;
+            self.append(step_event(cx.run_id, path, attempt, &started)?)
+                .await?;
         }
         self.fail_step(cx, path, attempt, failure).await
     }
@@ -1376,7 +1352,9 @@ impl<X: StepExecutor> LocalEngine<X> {
             let message =
                 format!("loop cap reached: {path} ran {at} passes and `while` is still true");
             let failure = StepError::loop_cap_reached(message);
-            let started = json!({ "for": for_payload(state.spec) });
+            let started = StepStarted::Loop {
+                for_: ForStarted::from(state.spec),
+            };
             let outcome = self.fail_with(cx, &path, started, failure).await?;
             return Ok(Next::Fatal(outcome));
         }
@@ -1414,7 +1392,9 @@ impl<X: StepExecutor> LocalEngine<X> {
         } else {
             format!("{path}: {message}")
         });
-        let started = json!({ "for": for_payload(spec) });
+        let started = StepStarted::Loop {
+            for_: ForStarted::from(spec),
+        };
         Ok(Next::Failed(
             self.fail_with(cx, path, started, failure).await?,
         ))
@@ -1454,14 +1434,11 @@ impl<X: StepExecutor> LocalEngine<X> {
                     source,
                 }
             })?;
-            self.append(step_event(
-                cx.run_id,
-                path,
-                attempt,
-                EventKind::StepStarted,
-                json!({ "wait": duration_as_written(duration) }),
-            ))
-            .await?;
+            let started = StepStarted::Wait {
+                wait: duration_as_written(duration),
+            };
+            self.append(step_event(cx.run_id, path, attempt, &started)?)
+                .await?;
             let input = match transformed {
                 Ok(input) => input,
                 Err(message) => {
@@ -1506,14 +1483,9 @@ impl<X: StepExecutor> LocalEngine<X> {
             }
             output
         } else {
-            self.append(step_event(
-                cx.run_id,
-                path,
-                attempt,
-                EventKind::StepStarted,
-                json!({ "set": value }),
-            ))
-            .await?;
+            let started = StepStarted::Set { set: value };
+            self.append(step_event(cx.run_id, path, attempt, &started)?)
+                .await?;
             let evaluated = transformed.and_then(|input| {
                 cx.scope.input = input;
                 resolve_field(
@@ -1554,14 +1526,9 @@ impl<X: StepExecutor> LocalEngine<X> {
             )?));
         }
         let attempt = next_attempt(cx, path);
-        self.append(step_event(
-            cx.run_id,
-            path,
-            attempt,
-            EventKind::StepStarted,
-            json!({ "switch": serde_json::to_value(cases)? }),
-        ))
-        .await?;
+        let started = StepStarted::Switch { switch: cases };
+        self.append(step_event(cx.run_id, path, attempt, &started)?)
+            .await?;
         let chosen = match pick_case(cx, cases) {
             Ok(chosen) => chosen,
             Err(message) => {
@@ -1574,10 +1541,10 @@ impl<X: StepExecutor> LocalEngine<X> {
             .map(|case| case.then.clone())
             .or_else(|| task.then.clone())
             .unwrap_or(FlowDirective::Continue);
-        let decision = json!({
-            "case": chosen.map(|case| case.name.as_str()),
-            "then": directive_text(&directive),
-        });
+        let decision = serde_json::to_value(SwitchDecision {
+            case: chosen.map(|case| Value::String(case.name.clone())),
+            then: Some(directive_text(&directive)),
+        })?;
         if let Some(failed) = self.store_result(cx, path, attempt, &decision).await? {
             return Ok(failed);
         }
@@ -1601,14 +1568,11 @@ impl<X: StepExecutor> LocalEngine<X> {
             let failure = StepError::failed(message);
             return Ok(Some(self.abort_step(cx, path, attempt, failure).await?));
         }
-        self.append(step_event(
-            cx.run_id,
-            path,
-            attempt,
-            EventKind::StepCompleted,
-            json!({ "output": output }),
-        ))
-        .await?;
+        let payload = StepCompleted {
+            output: Some(output.clone()),
+        };
+        self.append(step_event(cx.run_id, path, attempt, &payload)?)
+            .await?;
         cx.state.completed.insert(path.to_owned(), output.clone());
         Ok(None)
     }
@@ -1637,14 +1601,12 @@ impl<X: StepExecutor> LocalEngine<X> {
     ) -> Result<Failure, EngineError> {
         let StepError { kind, message } = failure;
         if !cx.state.caught.contains_key(path) {
-            self.append(step_event(
-                cx.run_id,
-                path,
-                attempt,
-                EventKind::StepFailed,
-                json!({ "kind": kind, "message": message }),
-            ))
-            .await?;
+            let payload = StepFailed {
+                kind: Some(kind),
+                message: Some(message.clone()),
+            };
+            self.append(step_event(cx.run_id, path, attempt, &payload)?)
+                .await?;
         }
         Ok(Failure {
             path: path.to_owned(),
@@ -1661,12 +1623,11 @@ impl<X: StepExecutor> LocalEngine<X> {
         path: Option<&str>,
         message: String,
     ) -> Result<RunOutcome, EngineError> {
-        let payload = match path {
-            Some(path) => json!({ "step_path": path, "message": message }),
-            None => json!({ "message": message }),
+        let payload = RunFailed {
+            step_path: path.map(str::to_owned),
+            message: Some(message.clone()),
         };
-        self.append(run_event(run_id, EventKind::RunFailed, payload))
-            .await?;
+        self.append(run_event(run_id, &payload)?).await?;
         Ok(RunOutcome::Failed {
             step_path: path.unwrap_or("/").to_owned(),
             message,
@@ -1721,7 +1682,7 @@ fn nearest_catching_try(stack: &[Frame<'_>]) -> Option<(usize, CatchAction)> {
 
 /// The `$error` object of a failure: a Serverless Workflow error with a standard type URI where the
 /// engine can tell the failure apart, and the failed step as the instance.
-fn error_object(failure: &Failure) -> Value {
+fn error_object(failure: &Failure) -> ErrorObject {
     let (kind, title) = match failure.kind {
         StepErrorKind::PermissionDenied => ("authorization", "Authorization Error"),
         StepErrorKind::Expression => ("expression", "Expression Error"),
@@ -1730,21 +1691,14 @@ fn error_object(failure: &Failure) -> Value {
             ("runtime", "Runtime Error")
         }
     };
-    json!({
-        "type": format!("https://serverlessworkflow.io/spec/1.0.0/errors/{kind}"),
-        "title": title,
-        "detail": failure.message,
-        "instance": failure.path,
-    })
-}
-
-/// What a `for` step records when it starts: its `for` mapping and its `while`, as written.
-fn for_payload(spec: &ForTask) -> Value {
-    let mut payload = json!({ "each": spec.each, "in": spec.in_, "at": spec.at_name() });
-    if let (Some(text), Some(map)) = (&spec.while_, payload.as_object_mut()) {
-        map.insert("while".to_owned(), Value::String(text.clone()));
+    ErrorObject {
+        type_: Some(format!(
+            "https://serverlessworkflow.io/spec/1.0.0/errors/{kind}"
+        )),
+        title: Some(title.to_owned()),
+        detail: Some(failure.message.clone()),
+        instance: Some(failure.path.clone()),
     }
-    payload
 }
 
 /// The next attempt number of a step that runs now.
@@ -1828,12 +1782,12 @@ fn replayed_directive(
         path: path.to_owned(),
         case,
     };
-    let case = match recorded.get("case") {
+    let case = match read::<SwitchDecision>(recorded).case {
         None | Some(Value::Null) => None,
         Some(Value::String(name)) => Some(
             cases
                 .iter()
-                .find(|case| case.name == *name)
+                .find(|case| case.name == name)
                 .ok_or_else(|| unknown(name.clone()))?,
         ),
         Some(other) => return Err(unknown(other.to_string())),
@@ -1990,7 +1944,13 @@ struct LogSink {
 impl EventSink for LogSink {
     fn emit(&self, kind: EventKind, payload: Value) -> EmitFuture {
         let log = self.log.clone();
-        let event = step_event(&self.run_id, &self.step_path, self.attempt, kind, payload);
+        let event = NewEvent {
+            run_id: self.run_id.clone(),
+            step_path: Some(self.step_path.clone()),
+            attempt: Some(self.attempt),
+            kind,
+            payload,
+        };
         Box::pin(async move {
             // EventLog is blocking rusqlite, so keep it off the async threads.
             tokio::task::spawn_blocking(move || log.append(&event)).await??;
@@ -1999,24 +1959,29 @@ impl EventSink for LogSink {
     }
 }
 
-fn run_event(run_id: &str, kind: EventKind, payload: Value) -> NewEvent {
-    NewEvent {
+fn run_event<P: EventPayload>(run_id: &str, payload: &P) -> Result<NewEvent, serde_json::Error> {
+    Ok(NewEvent {
         run_id: run_id.to_owned(),
         step_path: None,
         attempt: None,
-        kind,
-        payload,
-    }
+        kind: P::KIND,
+        payload: payload.encode()?,
+    })
 }
 
-fn step_event(run_id: &str, path: &str, attempt: u32, kind: EventKind, payload: Value) -> NewEvent {
-    NewEvent {
+fn step_event<P: EventPayload>(
+    run_id: &str,
+    path: &str,
+    attempt: u32,
+    payload: &P,
+) -> Result<NewEvent, serde_json::Error> {
+    Ok(NewEvent {
         run_id: run_id.to_owned(),
         step_path: Some(path.to_owned()),
         attempt: Some(attempt),
-        kind,
-        payload,
-    }
+        kind: P::KIND,
+        payload: payload.encode()?,
+    })
 }
 
 #[cfg(test)]

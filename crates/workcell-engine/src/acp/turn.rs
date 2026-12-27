@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::error::AcpError;
 use crate::event_log::{Event, EventKind};
+use crate::events::{SessionRef, read};
 use crate::model::PermissionKind;
 
 /// The lower-case name of a permission kind, as logged.
@@ -234,8 +235,8 @@ pub fn resume_plan(prior: &[Event]) -> Result<ResumePlan, AcpError> {
     for event in prior {
         match event.kind {
             EventKind::SessionStarted => {
-                if let Some(id) = event.payload.get("session_id").and_then(Value::as_str) {
-                    session_id = Some(id.to_owned());
+                if let Some(id) = read::<SessionRef>(&event.payload).session_id {
+                    session_id = Some(id);
                 }
             }
             EventKind::TurnEnded => {
