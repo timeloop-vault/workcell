@@ -87,7 +87,7 @@ through one command runner.* Renders this document and ADR-0039; the text is aut
 | O4 | buildx builder, one per mode | Its node name, recorded in the work dir before the builder is made. | lib:262-296 | keep |
 | O5 | Container | The label. The list of containers tells "absent" from "cannot tell". | ctr:123-131 | keep |
 | O6 | Pod and Secret | The label. A Secret that cannot be labelled is deleted at once. | run:139-164, run:357-359 | keep; fix: the Secret is sent as one manifest that already carries the label (E5) |
-| O7 | Image in k3s | Name and digest in `imported`. `importing` is written before an import, and what an interrupted import left is adopted only with that digest. | run:229-278 | keep |
+| O7 | Image in k3s | Name and digest in `imported`. `importing` is written before an import, and what an interrupted import left is adopted only with that digest. | run:229-278 | keep, plus: after an import, the digest k3s lists is recorded only if it is the one the archive names. If no single digest can be read from the archive, the listed one is recorded |
 | O8 | Seccomp file on the node | A file equal to the repo's is used, not owned. Ours is the file whose sha256 the record beside it holds. | run:168-193 | keep |
 | O9 | AppArmor load, shared by both modes | It was not loaded before, and the kernel's policy directory and hash still equal the record. With `AA_REPLACE=1` it loads without owning. No hash: never ours. | lib:133-183 | keep |
 | O10 | Token copy (container mode) | It is under the work dir. No other proof is needed. | ctr:164-193, ctr:219-226 | keep; fix (owner, 2026-12-27): a copy in a foreign work dir stays and `down` fails |
@@ -134,7 +134,7 @@ owners in the stream and sets its own, so container output cannot write outside 
 | E2 | The completed-`up` record is cleared when `up` starts and written only when it ends. | lib:231-240 | keep |
 | E3 | `all` always runs `down`. Its exit code is the first failure of `up` or `check`, else `down`'s. A failing probe is only reported. | lib:511-528 | keep |
 | E4 | A check run is saved under `results/`. It is never a pass when the stream was cut off, or when its settings or its saved file failed. The exit code 0, 1 or 3 is the program's. | lib:486-509 | keep |
-| E5 | After a kill, the next `up`, `down` or `purge` recovers: a change writes its record first. | run:232-245 (import), lib:288-290 (builder) | keep, extended to every change that can record first. One window stays: a kill between the kernel's load of the profile and the record of that load. The next `up` then refuses and prints the two ways out (`WORKCELL_E2E_AA_REPLACE=1`, or unload by hand) |
+| E5 | After a kill, the next `up`, `down` or `purge` recovers: a change writes its record first. | run:232-245 (import), lib:288-290 (builder) | keep, extended to every change that can record first. Two windows stay. The first: a kill between the kernel's load of the profile and the record of that load. The next `up` then refuses and prints the two ways out (`WORKCELL_E2E_AA_REPLACE=1`, or unload by hand). The second: the program is killed outright (SIGKILL) during an import, `k3s ctr` finishes later, and the next run looked before that. The image then counts as foreign: `up` refuses it, `purge` leaves it, and the way out is to remove it from k3s by hand |
 | E7 | In pod mode an old pod of the bed is deleted before its stage dir is replaced, and `up` stops if that fails. | run:401-403 | keep |
 | E6 | `container.sh probe` runs the full preflight and makes a builder. | ctr:262-279 | simplify: it needs a completed `up` (R11's record) and makes nothing |
 
@@ -215,7 +215,7 @@ measured.
 | 4c | Container mode: `probe` (E6), `purge` and `all`, and the commands wired into `main`. `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `commands`, `container`, `main`, `container.sh`, `test-drivers.sh` | 300 / 400 / 150 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
 | 5a | Pod parts, not wired: this host's k3s only (R9), the Ready node query (R8), cluster ownership (O6), Secret (S5, E5), manifest | `kube`, `manifest` | 304 / 440 / 12 (measured) | `just check` | no |
 | 5b | Pod parts, not wired: seccomp (O8, O11, and D9's removal of the profiles directory), with the query whether a pod still uses the file in `kube` | `kube`, `seccomp` | 304 / 345 / 9 (measured) | `just check` | no |
-| 5c | Pod parts, not wired: import (O7) and its part of D6 and D7 | `import`, `archive` | 450 / 575 / 3 (measured) | `just check` | no |
+| 5c | Pod parts, not wired: import (O7) and its part of D6 and D7 | `import`, `archive` | 563 / 750 / 9 (measured) | `just check` | no |
 | 6 | Pod mode: its commands with R8, R10, R11, E7. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `pod`, `commands`, `run.sh`, `justfile`, `ci.yml` | 550 / 700 / 120 | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
 
 - **Order.** 1a, then 1b. Then 2a, 2b and 3a need only 1b and are independent of each other. 3b
@@ -255,6 +255,10 @@ measured.
   Accepted: output that is shown and saved has no size limit, so an endless check run or build
   fills the disk until it is stopped; and while the terminal is paused, a stop signal ends the
   command, but the program waits until the terminal takes output again.
+- **For slice 6:** its live run is the first proof that k3s lists the digest that the `index.json`
+  of `docker save` names. If they differ, the first `up` fails at the import, the next drops
+  `importing` with a warning, and each `up` refuses the image as foreign until it is removed from
+  k3s by hand.
 - **The bed stays usable after every slice.** Until slice 4c the shell drives both modes and the
   crate is built and tested but not called. After slice 4c container mode is Rust and pod mode is
   shell; `lib.sh` stays for `run.sh`, and the stub tests cover pod mode only. After slice 6 no

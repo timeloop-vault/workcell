@@ -458,7 +458,14 @@ fn removing_what_was_imported() {
     let stuck_first = [all, stuck, all, other, ids, id2];
     let stuck_id = [all, gone, ids, lost];
     let held = "another name in k3s holds the content";
-    let cases: [Purge; 9] = [
+    // A purge that stopped after the name, and a name that was imported twice.
+    let again = one.clone() + &line(NAME, B);
+    let (left_id, newer) = (ls(&[("sha256:id1", A)]), ls(&[("sha256:id2", B)]));
+    let resumed = [left_id, left_id, id1];
+    let second = [new, new, new, gone, newer, id2];
+    let cases: [Purge; 11] = [
+        (&one, &resumed, "done", "removed sha256:id1"),
+        (&again, &second, "done", "removed sha256:id2"),
         ("", &[], "nothing", ""),
         (&one, &[ls(&[]), ls(&[])], "nothing", ""),
         (&one, &[all, gone, ids, id1], "done", "removed sha256:id1"),
@@ -496,4 +503,93 @@ fn records_in_the_format_of_the_shell_driver() {
     let up = tree.up(None, &[ls(&[(NAME, A)])]);
     assert!(matches!(up.got, Err(ImportError::Foreign(_))));
     assert_eq!(tree.purge(&[]).0, "nothing");
+}
+
+#[test]
+fn an_odd_list_of_images_is_no_answer() {
+    let row = format!("{NAME} kind {A}\n");
+    let short = format!("REF TYPE DIGEST SIZE\n{NAME} kind\n");
+    for text in ["", row.leak(), short.leak()] {
+        let answer = Answer::Exit(0, text);
+        let tree = Tree::new();
+        tree.write("imported", &line(NAME, A));
+        assert_eq!(tree.claim(answer), "unknown", "{text:?}");
+        let before = tree.records();
+        assert_eq!(tree.purge(&[(LS, answer)]).0, "failed", "{text:?}");
+        assert_eq!(tree.records(), before, "{text:?}");
+
+        tree.write("importing", &line(NAME, B));
+        let before = tree.records();
+        let up = tree.up(None, &[(LS, answer)]);
+        assert!(matches!(up.got, Err(ImportError::Unknown(_))), "{text:?}");
+        assert_eq!(tree.records(), before, "{text:?}");
+    }
+}
+
+#[test]
+fn a_tar_that_cannot_be_removed_does_not_hide_the_import() {
+    // `remove_file` fails on a directory, for root too.
+    let tree = Tree::new();
+    fs::create_dir(tree.work.path().join("image.tar")).unwrap();
+    let up = tree.up(None, &tree.clean(ls(&[]), A));
+    assert!(
+        matches!(up.got, Err(ImportError::Io { .. })),
+        "{:?}",
+        up.got
+    );
+    assert_eq!(tree.records(), [Some(line(NAME, A)), None]);
+
+    // The error of a failed import wins.
+    let script = [ls(&[(NAME, A)]), (tree.save, OK), (tree.import, FAIL)];
+    let up = tree.up(None, &script);
+    assert!(matches!(up.got, Err(ImportError::Run(_))), "{:?}", up.got);
+}
+
+#[test]
+fn the_same_line_in_both_records_is_noted_once() {
+    let tree = Tree::new();
+    tree.write("imported", &line(NAME, A));
+    tree.write("importing", &line(NAME, A));
+    let there = ls(&[(NAME, A)]);
+    let [before, save, import, after] = tree.clean(there, A);
+    let script = [there, before, save, import, after];
+    tree.up(image(A), &script).got.unwrap();
+    assert_eq!(tree.records(), [Some(line(NAME, A)), None]);
+}
+
+#[test]
+fn another_digest_than_the_archive_names_is_not_recorded() {
+    let tree = Tree::new();
+    let up = tree.up(image(A), &tree.clean(ls(&[]), B));
+    assert!(
+        matches!(&up.got, Err(ImportError::OtherDigest(name, listed, in_tar))
+            if name == NAME && listed == B && in_tar == A),
+        "{:?}",
+        up.got
+    );
+    assert_eq!(tree.records(), [None, Some(line(NAME, A))]);
+    let (kind, why) = tree.purge(&[ls(&[(NAME, B)])]);
+    let warning = "not what the interrupted import was bringing";
+    assert!(kind == "left alone" && why.contains(warning), "{why}");
+}
+
+#[test]
+fn an_archive_without_one_digest_takes_the_listed_one() {
+    let tree = Tree::new();
+    let saved = tar(&[("index.json", &index(&[A, B]))]);
+    tree.up(saved, &tree.clean(ls(&[]), B)).got.unwrap();
+    assert_eq!(tree.records(), [Some(line(NAME, B)), None]);
+}
+
+#[test]
+fn no_answer_after_the_import_keeps_the_intent() {
+    for answer in [FAIL, Answer::Exit(0, "")] {
+        let tree = Tree::new();
+        tree.write("imported", &line(NAME, B));
+        let script = [ls(&[]), (tree.save, OK), (tree.import, OK), (LS, answer)];
+        let up = tree.up(image(A), &script);
+        assert!(up.got.is_err(), "{answer:?}");
+        let want = [Some(line(NAME, B)), Some(line(NAME, A))];
+        assert_eq!(tree.records(), want, "{answer:?}");
+    }
 }

@@ -45,6 +45,8 @@ pub enum ImportError {
     Io { path: PathBuf, source: io::Error },
     #[error("the import did not make {0}")]
     NotImported(String),
+    #[error("image {0} is {1} in k3s, but its archive names {2}; not taken as this bed's")]
+    OtherDigest(String, String, String),
 }
 
 fn at<T>(path: &Path, result: io::Result<T>) -> Result<T, ImportError> {
@@ -76,16 +78,26 @@ fn ctr<const N: usize>(args: [&OsStr; N]) -> Cmd {
 }
 
 /// The name and digest of every image in k3s. An error is no answer, never "not there".
-fn list(runner: &mut dyn Runner) -> Result<Vec<(String, String)>, RunError> {
+fn list(runner: &mut dyn Runner) -> Result<Vec<(String, String)>, ImportError> {
     let stdout = runner.check(&ctr([OsStr::new("ls")]).capture())?;
-    Ok(String::from_utf8_lossy(&stdout)
-        .lines()
-        .filter_map(|line| {
+    let text = String::from_utf8_lossy(&stdout);
+    let odd = || ImportError::Unknown("k3s gave no readable list of images".to_owned());
+    // `ctr` prints the header even when there is no image.
+    let mut lines = text.lines();
+    let header = lines.next().unwrap_or_default().split_whitespace();
+    if !header.take(3).eq(["REF", "TYPE", "DIGEST"]) {
+        return Err(odd());
+    }
+    lines
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
             let mut words = line.split_whitespace();
-            let (name, _, digest) = (words.next()?, words.next()?, words.next()?);
-            Some((name.to_owned(), digest.to_owned()))
+            match (words.next(), words.next(), words.next()) {
+                (Some(name), Some(_), Some(digest)) => Ok((name.to_owned(), digest.to_owned())),
+                _ => Err(odd()),
+            }
         })
-        .collect())
+        .collect()
 }
 
 fn digest_of<'a>(images: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -222,24 +234,26 @@ fn archive_digest(tar: &Path) -> Option<String> {
     (hex.len() == 64 && hex.bytes().all(lower)).then(|| digest.to_owned())
 }
 
-/// Saves `image` to `tar`, records what is about to be imported and imports it.
+/// Saves `image` to `tar`, records what is about to be imported and imports it. Gives the digest
+/// that the archive names, if it names one.
 fn load(
     image: &str,
     name: &str,
     tar: &Path,
     work: &WorkDir,
     runner: &mut dyn Runner,
-) -> Result<(), ImportError> {
+) -> Result<Option<String>, ImportError> {
     runner.check(
         &Cmd::new("docker")
             .args(["save", "-o"])
             .args([tar])
             .args([image]),
     )?;
-    let digest = archive_digest(tar).unwrap_or_default();
-    write_record(work, IMPORTING, &format!("{name} {digest}\n"))?;
+    let digest = archive_digest(tar);
+    let given = digest.as_deref().unwrap_or_default();
+    write_record(work, IMPORTING, &format!("{name} {given}\n"))?;
     runner.check(&ctr([OsStr::new("import"), tar.as_os_str()]))?;
-    Ok(())
+    Ok(digest)
 }
 
 /// Imports the Docker image `image` into k3s. A name that someone else imported is not
@@ -248,7 +262,8 @@ fn load(
 /// # Errors
 ///
 /// The name is not ours or that cannot be told, a record or the archive cannot be written, or the
-/// image cannot be saved or imported. After a failed import `importing` stays.
+/// image cannot be saved or imported, or k3s then lists another digest than the archive names.
+/// After a failed import `importing` stays.
 pub fn import_image(
     image: &str,
     work: &WorkDir,
@@ -267,16 +282,19 @@ pub fn import_image(
     let tar = work.path().join(TAR);
     let loaded = load(image, &name, &tar, work, runner);
     let removed = remove_if_there(&tar);
-    loaded?;
-    removed?;
+    let in_tar = loaded?;
     let images = list(runner)?;
     let Some(digest) = digest_of(&images, &name) else {
         return Err(ImportError::NotImported(name));
     };
+    if let Some(in_tar) = in_tar.filter(|in_tar| in_tar != digest) {
+        return Err(ImportError::OtherDigest(name, digest.to_owned(), in_tar));
+    }
     note(work, &name, digest)?;
     remove_if_there(&work.path().join(IMPORTING))?;
     say(out, format_args!("imported {name}"));
-    Ok(())
+    // Only now: a tar that stays must not lose track of what was imported.
+    removed
 }
 
 /// What `remove_imported` did, for its one outcome.
@@ -311,7 +329,7 @@ impl Removal {
         (name, digest): (&str, &str),
         record: &str,
         runner: &mut dyn Runner,
-    ) -> Result<(), RunError> {
+    ) -> Result<(), ImportError> {
         let images = list(runner)?;
         match digest_of(&images, name) {
             Some(now) if now == digest => {
