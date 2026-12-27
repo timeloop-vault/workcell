@@ -13,6 +13,7 @@ pub(crate) mod session;
 mod turn;
 
 pub use crate::config::HarnessEnvironment;
+pub use crate::launch::spec::{LaunchSpec, SessionFile};
 pub use agents::{AgentDefinition, AgentTable};
 pub use approver::{Approval, ApprovalFuture, ApprovalRequest, Approver};
 pub use env_rules::{
@@ -23,7 +24,7 @@ pub use error::AcpError;
 pub use executor::{AcpExecutor, DEFAULT_ASK_TIMEOUT};
 pub use harness::{
     CLAUDE_ASK_ALL_JSON, CLAUDE_CONFIG_DIR_ENV, CLAUDE_EXECUTABLE_ENV, ClaudeCode, Harness,
-    LaunchSpec, OPENCODE_CONFIG_ENV, Opencode, SessionFile,
+    OPENCODE_CONFIG_ENV, Opencode,
 };
 pub use session::{
     AGENT_CWD_WRAPPER, NameKind, SESSION_BASE_ENV, SRT_SETTINGS_FILE, SessionDir, SessionError,

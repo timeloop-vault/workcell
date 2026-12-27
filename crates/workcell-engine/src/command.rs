@@ -23,12 +23,11 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use crate::acp::session::{harness_user_command, owned_path_env, safe_directory_env};
-use crate::acp::{
-    LaunchSpec, SessionDir, SessionError, is_engine_owned_name, session_env, wrap_command,
-};
+use crate::acp::{SessionDir, SessionError, is_engine_owned_name, session_env, wrap_command};
 use crate::config::{GitRouteConfig, HarnessEnvironment, SandboxConfig};
 use crate::executor::StepError;
 use crate::launch::process::{Ended, spawn_group};
+use crate::launch::spec::LaunchSpec;
 use crate::model::{NonZeroExit, SandboxProfile};
 use crate::profile::Profile;
 

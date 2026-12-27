@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::harness::{Harness, LaunchSpec, SessionFile};
+use super::{Harness, LaunchSpec, SessionFile};
 use crate::config::{HarnessUser, SandboxConfig};
 use crate::launch::process::ChildEnv;
 use crate::profile::Profile;
