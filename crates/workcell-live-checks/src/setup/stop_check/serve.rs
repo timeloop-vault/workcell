@@ -36,6 +36,9 @@ pub(crate) const RUNS_GOING: &str = "runs-going";
 const MARK: &str = "RUNS-GOING ";
 const HARNESS: u32 = 1000;
 const CONNECT_SECONDS: u32 = 5;
+const WAY_OUT: &str = "`down` and then `up` is the way out";
+const SERVE_ENDED: &str = "serve ended while it was asked for its runs: run `stop-check` again, \
+                           which starts it again";
 
 /// What is asked of `serve`.
 pub(super) trait Serve {
@@ -154,13 +157,13 @@ fn looked(exit: &io::Result<ChildExit>, before: Before) -> Result<Before, String
 
 /// What was found of the runs so far, so that an orphan is still found when its parent is gone.
 #[derive(Default)]
-struct Found {
+pub(super) struct Found {
     processes: HashSet<(u32, u64)>,
     groups: BTreeSet<i32>,
 }
 
 /// The running processes of the runs `ids`, by the rule at the top of this file.
-fn of_runs<'a>(
+pub(super) fn of_runs<'a>(
     procs: &Procs,
     table: &'a [Entry],
     serve: Option<ProcessId>,
@@ -240,9 +243,7 @@ pub(super) fn end_runs(
     let running = || live_serve(&unit.procs, unit.state);
     if running()?.is_none() {
         say("stop-check: serve is not running; starting it again".to_owned());
-        serve
-            .restart(&gone.mode, say)
-            .map_err(|why| format!("{why}: `down` and then `up` is the way out"))?;
+        serve.restart(&gone.mode, say)?;
     }
     let mut ids = BTreeSet::new();
     let mut found = Found::default();
@@ -252,7 +253,7 @@ pub(super) fn end_runs(
         // Asked anew each time: the end of a step can make its workflow start the next one.
         let Some(runs) = serve.runs()? else {
             if running()?.is_none() {
-                return Err("serve ended while it was asked for its runs".to_owned());
+                return Err(SERVE_ENDED.to_owned());
             }
             thread::sleep(POLL);
             continue;
@@ -297,12 +298,29 @@ pub(super) fn end_runs(
             ended.len()
         ));
     }
+    if !still.is_empty() {
+        say(format!("stop-check: {WAY_OUT}"));
+    }
     Ok(still.is_empty())
+}
+
+/// Adds the way out to a failure of [`end_runs`], unless `stop-check` again may help.
+pub(super) fn way_out(why: String) -> String {
+    if why == SERVE_ENDED {
+        return why;
+    }
+    format!("{why}: {WAY_OUT}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_names_the_way_out_and_an_ended_serve_a_second_try() {
+        assert_eq!(way_out("no".to_owned()), format!("no: {WAY_OUT}"));
+        assert_eq!(way_out(SERVE_ENDED.to_owned()), SERVE_ENDED);
+    }
 
     #[test]
     fn the_end_of_the_look_at_the_runs() {

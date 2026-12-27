@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use super::super::serve::{Found, of_runs};
 use super::*;
 use crate::check_record::Before;
 
@@ -297,6 +298,23 @@ fn a_process_that_cannot_be_signalled_is_reported_and_the_record_stays() {
 
     assert_eq!(done, Ok(false), "{lines:?}");
     let report = "stop-check: pid 70 (uid 1000) could not be signalled and still runs";
-    assert_eq!(lines.last().unwrap(), report);
+    let hint = "stop-check: `down` and then `up` is the way out";
+    assert_eq!(lines[lines.len() - 2..], [report, hint]);
     assert!(!fake.cleared());
+}
+
+#[test]
+fn a_zombie_of_the_run_is_not_selected() {
+    let fake = Fake::new("runs-zombie-step");
+    step(&fake, 70, 1, "new");
+    step(&fake, 71, 1, "new");
+    let stat = format!("70 (node) Z 1 70 70{} 100 0\n", " 0".repeat(15));
+    std::fs::write(fake.0.join("70/stat"), stat).unwrap();
+    let procs = Procs::new(fake.0.path());
+    let table = table(&procs).unwrap();
+    let ids = ["new".to_owned()].into();
+
+    let chosen = of_runs(&procs, &table, None, &ids, &mut Found::default()).unwrap();
+
+    assert_eq!(chosen.iter().map(|e| e.pid).collect::<Vec<_>>(), [71]);
 }

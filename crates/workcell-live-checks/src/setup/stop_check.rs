@@ -396,7 +396,7 @@ fn after(
     signal: &mut Signaller<'_>,
     say: &mut dyn FnMut(String),
 ) -> Result<bool, String> {
-    let clean = serve::end_runs(unit, gone, serve, signal, say)?;
+    let clean = serve::end_runs(unit, gone, serve, signal, say).map_err(serve::way_out)?;
     if clean {
         file.set_len(0)
             .map_err(|e| format!("cannot clear {}: {e}", unit.record.display()))?;

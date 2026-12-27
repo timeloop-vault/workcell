@@ -407,7 +407,8 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
 
 ### Stopping a check, in both modes
 
-This is for `check`, also inside `all`. It is not proven live yet.
+This is for `check`, also inside `all`. What was run live is under
+[Result of stopping a check run](#result-of-stopping-a-check-run-2026-12-27).
 
 - After SIGHUP, SIGINT or SIGTERM during the check run, the host program runs
   `workcell-live-checks stop-check --saved-as <path>` in the unit. A failure is a `WARNING`. The
@@ -433,8 +434,8 @@ Limits of `stop-check`:
 
 - A workflow run that somebody starts by hand while a check run is going is ended with it.
 - An orphan process that names no run and has no relative left is not found.
-- If it is not known which runs were active before, no process of a workflow run is signalled.
-  `down`, then `up` is the way out.
+- If it is not known which runs were active before, `stop-check` gives up before it starts
+  `serve` again, and signals no process of a workflow run. `down`, then `up` is the way out.
 - A run that `serve` lists as active with no process is waited for until the hang guard (30
   minutes). A second stop signal to the host program ends its wait.
 
@@ -707,7 +708,8 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
   ([2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27)) and in pod mode
   with Claude Code and opencode ([2026-12-27](#result-of-pod-mode-from-the-rust-host-program-2026-12-27)).
   No deliberate break was made in pod mode.
-- What `stop-check` does is not proven live yet. Its own limits are under
+- What `stop-check` does was run live ([2026-12-27](#result-of-stopping-a-check-run-2026-12-27)),
+  but not every case. Its own limits are under
   [Stopping a check](#stopping-a-check-in-both-modes) (issue 77).
 - Pod mode: `purge` leaves the empty directory `/var/lib/kubelet/seccomp` when the program made it.
 - A killed or cut-off `docker exec` client, with no stop signal to the host program, does not end
@@ -1771,3 +1773,47 @@ Also seen. The first four points were measured in the first run, before the fix:
 
 Not verified: an `up` that looks before a `ctr` left by SIGKILL has finished; Docker's classic image
 store; archives with several manifests.
+
+## Result of stopping a check run, 2026-12-27
+
+Live runs of `stop-check` and the stop signals in both modes. Test bed: a Linux VM with Debian 13,
+kernel 6.12.121, Docker 29.10.2 and k3s v1.35.0+k3s1. The code was the commit "End what serve runs
+for a stopped check run", before the review fixes that came after it (messages and one test only).
+
+Container mode, claude mode:
+
+| Step | Result |
+| --- | --- |
+| SIGINT in check 4, with a harness running | Exit 130 |
+| A new full `check` straight after | Exit 0. Nine checks PASS, check 5 NOT RUN |
+| SIGTERM in check 8, with a git repository in `/work/command` | Exit 143. The repository stays. In the next run, checks 1, 4, 2 and 3 PASS |
+| SIGTERM in check 7, while `serve` was down | Exit 143, `serve` started again. The next `check` exited 0 |
+| A second `check` beside a running one | The second exits 1. The first finished undisturbed |
+| SIGKILL of the host program in check 8 | The run goes on. A new `check` exits 1. The printed command ends the run, exit 0 |
+| `down`, `purge` | Exit 0 each |
+
+Pod mode. In the check 9 and check 7 cases a test aid held the window open: it stopped the check
+process with SIGSTOP.
+
+| Step | Result |
+| --- | --- |
+| claude: SIGINT in check 4 | Exit 130. A full `check` after it: nine PASS, check 5 NOT RUN |
+| claude: SIGTERM in check 9, with repositories | Exit 143 |
+| claude: SIGTERM in check 7, while `serve` was down | Exit 143, `serve` started again. Third try: in the first two the signal came too late |
+| claude: SIGHUP in check 7, with ten processes of uid 1000 frozen | Exit 129, none left frozen. Second try |
+| claude: SIGKILL of the host program in check 4 | A new `check` exits 1. The printed command ends the run, exit 0. A full `check` after it: nine PASS |
+| opencode: SIGTERM in check 4 | Exit 143. A full `check` after it: ten PASS |
+| opencode: `all`, stopped by SIGINT | Exit 130. `down` ran: pod, Secret, stage dir and profile gone |
+
+After every stop that left the unit up, in both modes: no process of uid 1000, no check process,
+nothing in state T, and the record of the check run empty. `serve` and agentgateway had the same
+pid and start time, unless `serve` had been down.
+
+Checks 8, 9 and 10 ran after their split into more files. Verdicts and items were as in the earlier
+results. This file has no evidence lines of them, so evidence lines were compared only between the
+runs of this day, with no difference.
+
+Not verified: a second stop signal during `stop-check`; a stop in checks other than 4, 7, 8 and 9;
+the refusal for a run that was cut off and is gone, and the one for processes left of a gone run;
+the end of a harness that still runs after SIGKILL in the pod (it had ended by itself; container
+mode showed it); a `serve` that stays a zombie (in the pod it was seen once and was then reaped).

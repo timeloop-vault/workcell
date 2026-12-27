@@ -902,8 +902,9 @@ are in `forge/tests.rs` and the test module of `setup/forge.rs`.
 
 ### A stopped check run
 
-New rows: the old scripts did not end a run in the unit. Not proven live yet. Unit tests are in
-`setup/stop_check/tests.rs`, `setup/stop_check/tests/runs.rs`, `setup/stop_check/serve.rs`,
+New rows: the old scripts did not end a run in the unit. What was run live is in the README,
+[Result of stopping a check run](README.md#result-of-stopping-a-check-run-2026-12-27). Unit tests
+are in `setup/stop_check/tests.rs`, `setup/stop_check/tests/runs.rs`, `setup/stop_check/serve.rs`,
 `run.rs`, `check_record.rs`, `cli/contract.rs` and the host crate's `tests/flows/stop_check.rs`.
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
