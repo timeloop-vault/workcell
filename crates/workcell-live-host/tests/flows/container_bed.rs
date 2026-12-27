@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use workcell_live_host::commands::{self, Ctx};
+use workcell_live_host::docker::label_value;
 use workcell_live_host::image_run::BINARIES;
 use workcell_live_host::runner::{Cmd, Done, RunError, Runner};
 use workcell_live_host::settings::{Bed, Settings};
@@ -37,7 +38,7 @@ pub const EGRESS: &str = "docker exec -i wce2e-container /stage/bin/workcell-liv
 pub const RM: &str = "docker rm -f cid1";
 const THROWAWAY: &str = "docker run --rm --init --log-driver none --user 1000:1000 \
      --cap-drop ALL --security-opt no-new-privileges --network none --read-only \
-     --label workcell-e2e.managed-by=container.sh";
+     --label workcell-e2e.managed-by={label}";
 /// The one long-running container, every flag of it.
 const RUN: &str = "docker run -d --name wce2e-container --init --user 0:0 --cap-drop ALL \
      --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
@@ -89,23 +90,27 @@ pub fn preflight(container: Vec<Line>) -> Vec<Line> {
     script
 }
 
-/// The builder, made anew or found.
+/// The container bed's builder, made anew or found.
 pub fn builder(listed: bool) -> Vec<Line> {
+    builder_of("container", listed)
+}
+
+/// The builder of the bed `bed`.
+pub fn builder_of(bed: &str, listed: bool) -> Vec<Line> {
+    let line = |text: String| -> &'static str { text.replace("{bed}", bed).leak() };
     let boot = (
-        "docker buildx inspect --bootstrap workcell-e2e-container",
+        line("docker buildx inspect --bootstrap workcell-e2e-{bed}".into()),
         OK,
     );
     if listed {
-        let nodes = "Nodes:\nName: workcell-e2e-container-0a1b2c3d\n";
-        return vec![
-            (BLS, says("workcell-e2e-container docker-container\n")),
-            ("docker buildx inspect workcell-e2e-container", says(nodes)),
-            boot,
-        ];
+        let nodes = line("Nodes:\nName: workcell-e2e-{bed}-0a1b2c3d\n".into());
+        let list = line("workcell-e2e-{bed} docker-container\n".into());
+        let inspect = line("docker buildx inspect workcell-e2e-{bed}".into());
+        return vec![(BLS, says(list)), (inspect, says(nodes)), boot];
     }
-    let create = "docker buildx create --name workcell-e2e-container --node \
-         workcell-e2e-container-0a1b2c3d --driver docker-container";
-    vec![(BLS, OK), (create, OK), boot]
+    let create = "docker buildx create --name workcell-e2e-{bed} --node \
+         workcell-e2e-{bed}-0a1b2c3d --driver docker-container";
+    vec![(BLS, OK), (line(create.into()), OK), boot]
 }
 
 fn text(path: &Path) -> String {
@@ -116,10 +121,13 @@ fn text(path: &Path) -> String {
 struct Rig<'a> {
     fake: Fake,
     kernel: &'a mut Kernel,
+    /// Sees every command before it runs.
+    before: &'a mut dyn FnMut(&Cmd),
 }
 
 impl Runner for Rig<'_> {
     fn run(&mut self, cmd: &Cmd) -> Result<Done, RunError> {
+        (self.before)(cmd);
         let done = self.fake.run(cmd)?;
         let flag = cmd.get_args().first().and_then(|a| a.to_str());
         if cmd.get_program() == "apparmor_parser"
@@ -143,7 +151,9 @@ pub struct Ran {
     pub fake: Fake,
 }
 
+/// One bed on a temporary host. [`Unit::switch`] gives the other bed of the same host.
 pub struct Unit {
+    pub bed: Bed,
     pub world: World,
     pub work: PathBuf,
     pub repo: PathBuf,
@@ -155,7 +165,11 @@ pub struct Unit {
 
 impl Unit {
     pub fn new() -> Self {
-        let world = World::new();
+        Self::on(World::new())
+    }
+
+    /// A container bed on `world`.
+    pub fn on(world: World) -> Self {
         let (work, repo) = (world.tmp.join("workcell-e2e"), world.tmp.join("repo"));
         for (name, text) in [
             ("spikes/sandbox-in-pod/apparmor/workcell-srt", SOURCE),
@@ -170,6 +184,7 @@ impl Unit {
             fs::write(file, text).unwrap();
         }
         Self {
+            bed: Bed::Container,
             world,
             work,
             repo,
@@ -178,18 +193,32 @@ impl Unit {
         }
     }
 
+    /// Makes this the other bed, with a work dir of its own. Kernel, records and repo are shared.
+    pub fn switch(&mut self, bed: Bed) {
+        let work = match bed {
+            Bed::Container => "workcell-e2e",
+            Bed::Pod => "workcell-e2e-pod",
+        };
+        (self.bed, self.work) = (bed, self.world.tmp.join(work));
+    }
+
     pub fn ctx(&self) -> Ctx {
         let fixed = [
             ("HOME", "/home/user".to_owned()),
             ("WORKCELL_E2E_WORK", text(&self.work)),
             ("WORKCELL_E2E_TOKEN_FILE", text(&self.world.tmp.join("key"))),
+            // The container bed does not read it.
+            (
+                "WORKCELL_E2E_STAGE",
+                text(&self.world.host.var_tmp.join("wce2e")),
+            ),
         ];
         let get = |name: &str| {
             let mut all = self.env.iter().chain(&fixed);
             all.find(|(n, _)| *n == name).map(|(_, v)| v.into())
         };
         let host = self.world.host.clone();
-        let settings = Settings::read(Bed::Container, &host, get).ok().unwrap();
+        let settings = Settings::read(self.bed, &host, get).ok().unwrap();
         let mut ctx = Ctx::new(host, settings, self.repo.clone());
         ctx.env = Box::new(|_| None);
         ctx.chown = Box::new(|_, _, _| Ok(()));
@@ -198,12 +227,14 @@ impl Unit {
         ctx
     }
 
-    /// `line` with `{work}`, `{repo}` and `{records}` filled in.
+    /// `line` with `{work}`, `{repo}`, `{records}`, `{bed}` and `{label}` filled in.
     pub fn line(&self, line: &str) -> &'static str {
         let records = text(&self.world.host.aa_records.join(NAME));
         line.replace("{work}", &text(&self.work))
             .replace("{repo}", &text(&self.repo))
             .replace("{records}", &records)
+            .replace("{bed}", self.bed.as_str())
+            .replace("{label}", label_value(self.bed))
             .leak()
     }
 
@@ -215,9 +246,21 @@ impl Unit {
     }
 
     pub fn run_in(&mut self, ctx: &mut Ctx, part: Part<Ctx>, script: &[Line]) -> Ran {
+        self.run_with(ctx, part, script, &mut |_| {})
+    }
+
+    /// As [`Unit::run_in`], and `before` sees every command before it runs.
+    pub fn run_with(
+        &mut self,
+        ctx: &mut Ctx,
+        part: Part<Ctx>,
+        script: &[Line],
+        before: &mut dyn FnMut(&Cmd),
+    ) -> Ran {
         let mut rig = Rig {
             fake: Fake::new(script),
             kernel: &mut self.world.kernel,
+            before,
         };
         if let Some(stop) = self.pending.take() {
             rig.fake.signal(stop);
@@ -243,7 +286,7 @@ impl Unit {
         self.line(&RUN.replace("{systempaths}", systempaths))
     }
 
-    fn throwaway(&self, rest: &str) -> &'static str {
+    pub fn throwaway(&self, rest: &str) -> &'static str {
         self.line(&format!("{THROWAWAY} {rest}"))
     }
 
@@ -255,38 +298,62 @@ impl Unit {
         script
     }
 
-    /// From the image to the stage dir; `made` says that the tag is there already.
-    pub fn image_and_stage(&self, made: bool) -> Vec<Line> {
+    /// `docker image inspect` of the bed's tag, which gives `shown`.
+    pub fn inspect(&self, shown: &'static str) -> Line {
+        let line = self.line(&INSPECT_I.replace("e2e-container", "e2e-{bed}"));
+        (line, says(shown))
+    }
+
+    /// The bed's image, built by it.
+    pub fn built(&self) -> Line {
+        self.inspect(self.line("sha256:01 {label}\n"))
+    }
+
+    /// The build and the gate; `made` says that the tag is there already.
+    pub fn build_lines(&self, made: bool) -> Vec<Line> {
         let mut script = if made {
-            vec![our_image()]
+            vec![self.built()]
         } else {
-            vec![
-                (INSPECT_I, FAIL),
-                ("docker image ls --quiet workcell-e2e-container:dev", OK),
-            ]
+            let list = self.line("docker image ls --quiet workcell-e2e-{bed}:dev");
+            vec![(self.inspect("").0, FAIL), (list, OK)]
         };
-        let build = "docker buildx build --builder workcell-e2e-container --load \
-             --provenance=false --progress=plain -t workcell-e2e-container:dev \
-             -f {work}/Dockerfile --label workcell-e2e.managed-by=container.sh \
+        let build = "docker buildx build --builder workcell-e2e-{bed} --load \
+             --provenance=false --progress=plain -t workcell-e2e-{bed}:dev \
+             -f {work}/Dockerfile --label workcell-e2e.managed-by={label} \
              --build-arg RUST_IMAGE=rust:1-bookworm \
              --build-arg NODE_IMAGE=node:22-bookworm-slim {work}/ctx";
         let gate = "-v {work}/measured-versions:/measured-versions:ro --entrypoint \
              /opt/workcell/bin/workcell-live-checks sha256:01 bwrap-gate --measured-versions \
-             /measured-versions --image workcell-e2e-container:dev";
-        let generate = "--tmpfs /tmp:rw,nosuid,nodev,uid=1000,gid=1000 -v {work}/config:/cfg:ro \
-             --entrypoint bash sha256:01 -c set -e; /opt/workcell/bin/workcell generate \
-             --harness \"$1\" /cfg /tmp/gen >&2; tar --format=ustar -cf - -C /tmp/gen . sh \
-             claude-code";
+             /measured-versions --image workcell-e2e-{bed}:dev";
         script.extend([
             (self.line(build), OK),
-            our_image(),
+            self.built(),
             (self.throwaway(gate), OK),
-            (self.throwaway(generate), says(good())),
         ]);
-        for name in BINARIES {
-            let cat = format!("--entrypoint cat sha256:01 /opt/workcell/bin/{name}");
-            script.push((self.throwaway(&cat), says("ELF")));
-        }
+        script
+    }
+
+    /// `workcell generate` for `harness`.
+    pub fn generate_line(&self, harness: &str) -> Line {
+        let generate = "--tmpfs /tmp:rw,nosuid,nodev,uid=1000,gid=1000 -v {work}/config:/cfg:ro \
+             --entrypoint bash sha256:01 -c set -e; /opt/workcell/bin/workcell generate \
+             --harness \"$1\" /cfg /tmp/gen >&2; tar --format=ustar -cf - -C /tmp/gen . sh";
+        let line = format!("{generate} {harness}");
+        (self.throwaway(&line), says(good()))
+    }
+
+    /// The reading of the binaries, for the stage dir.
+    pub fn cat_lines(&self) -> Vec<Line> {
+        let cat = |name| format!("--entrypoint cat sha256:01 /opt/workcell/bin/{name}");
+        let line = |name| (self.throwaway(&cat(name)), says("ELF"));
+        BINARIES.into_iter().map(line).collect()
+    }
+
+    /// From the image to the stage dir.
+    pub fn image_and_stage(&self, made: bool) -> Vec<Line> {
+        let mut script = self.build_lines(made);
+        script.push(self.generate_line("claude-code"));
+        script.extend(self.cat_lines());
         script
     }
 

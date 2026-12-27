@@ -47,8 +47,9 @@ crates/workcell-live-host/ bin+lib: the live bed's host side (ADR-0039); so far 
                           teardown steps, the secret checks, the AppArmor profile, the builder
                           and image, the throwaway containers with their archive reader, the
                           stage dir, the check run, the token copy, cluster access, the pod
-                          manifest, the node's seccomp file, the image import into k3s and
-                          container mode's commands, which `scripts/live-e2e/container.sh` runs
+                          manifest, the node's seccomp file, the image import into k3s,
+                          container mode's commands, which `scripts/live-e2e/container.sh` runs,
+                          and pod mode's commands, which nothing calls yet
 crates/workcell-stress/   bin: runs every test binary many at a time; behind `just stress`
 crates/workcell-testkit/  lib: temporary directories, port claims and the spawn lock for tests;
                           only ever a dev-dependency, depends on no workspace crate

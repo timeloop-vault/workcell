@@ -15,8 +15,8 @@ use crate::teardown::say;
 /// The name of the container.
 pub const NAME: &str = "wce2e-container";
 
-/// The unit's program, as the stage dir holds it.
-const PROGRAM: &str = "/stage/bin/workcell-live-checks";
+/// The unit's program, as the stage dir holds it, in both modes.
+pub(crate) const PROGRAM: &str = "/stage/bin/workcell-live-checks";
 
 /// The program as the image holds it, for the probe.
 const IMAGE_PROGRAM: &str = "/opt/workcell/bin/workcell-live-checks";

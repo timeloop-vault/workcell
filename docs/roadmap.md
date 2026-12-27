@@ -214,10 +214,10 @@ Rule: the next live run records its commit here.
   is still shell, against the shell rule of [AGENTS.md](../AGENTS.md). The agreed requirements and
   the slices are in [live-bed-host-program.md](live-bed-host-program.md). Container mode runs from
   the program since slice 4c, and `container.sh` is a wrapper that starts it with cargo, so the host
-  needs a Rust toolchain. `run.sh` becomes a wrapper too when pod mode switches in slice 6. Each
+  needs a Rust toolchain. `run.sh` becomes a wrapper too when pod mode switches in slice 6b. Each
   switch gets one live run; the pod run of 2026-12-24 is the known-good behaviour to match. The stub
   tests in `scripts/live-e2e/test-drivers.sh` become unit and scenario tests. `purge` also removes
-  (in pod mode from slice 6) the copy of the AppArmor profile text under `/run/workcell-e2e` once no
+  (in pod mode from slice 6b) the copy of the AppArmor profile text under `/run/workcell-e2e` once no
   mode uses the profile, and the kubelet seccomp profiles directory when the program made it and it
   is empty.
 - Control plane follow-ups ([ADR-0019](adr/0019-control-plane-rest-api.md)):

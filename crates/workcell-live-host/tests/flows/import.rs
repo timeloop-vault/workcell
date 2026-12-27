@@ -20,15 +20,15 @@ use crate::fake::{Answer, FAIL, Fake, OK};
 type Line = (&'static str, Answer);
 
 const IMG: &str = "workcell-e2e-pod:dev";
-const NAME: &str = "docker.io/library/workcell-e2e-pod:dev";
+pub const NAME: &str = "docker.io/library/workcell-e2e-pod:dev";
 const OTHER: &str = "docker.io/library/other:1";
-const A: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const A: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const LS: &str = "k3s ctr -n k8s.io images ls";
 const STOPPED: Answer = Answer::Interrupted(Interrupt);
 
 /// `ls`, which shows these names and digests.
-fn ls(images: &[(&str, &str)]) -> Line {
+pub fn ls(images: &[(&str, &str)]) -> Line {
     let mut text = "REF TYPE DIGEST SIZE PLATFORMS LABELS\n".to_owned();
     for (name, digest) in images {
         let rest = "1.2 GiB linux/amd64 io.cri-containerd.image=managed";
@@ -75,7 +75,7 @@ fn index(digests: &[&str]) -> String {
 }
 
 /// The archive of an image with this digest.
-fn image(digest: &str) -> Vec<u8> {
+pub fn image(digest: &str) -> Vec<u8> {
     tar(&[("oci-layout", "{}"), ("index.json", &index(&[digest]))])
 }
 

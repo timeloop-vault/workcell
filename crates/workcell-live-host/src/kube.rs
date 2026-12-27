@@ -189,6 +189,27 @@ pub fn create_secret(
     Ok(())
 }
 
+/// Shows the last `count` lines of `describe` of `what`. A failure other than a stop is ignored,
+/// as the caller has its own.
+pub(crate) fn describe_tail(
+    what: &[&str],
+    count: usize,
+    runner: &mut dyn Runner,
+    out: &mut dyn Write,
+) -> Result<(), RunError> {
+    match read(runner, &kubectl(["describe"]).args(what).capture()) {
+        Ok(text) => {
+            let lines: Vec<&str> = text.lines().collect();
+            for line in &lines[lines.len().saturating_sub(count)..] {
+                say(out, line);
+            }
+        }
+        Err(e @ RunError::Interrupted(_)) => return Err(e),
+        Err(_) => {}
+    }
+    Ok(())
+}
+
 /// Waits until every node is Ready. If one does not get there, the end of `describe nodes` goes
 /// to `out`.
 ///
@@ -208,15 +229,6 @@ pub fn wait_node_ready(runner: &mut dyn Runner, out: &mut dyn Write) -> Result<(
         Err(RunError::Failed { .. }) => {}
         Err(e) => return Err(e.into()),
     }
-    match read(runner, &kubectl(["describe", "nodes"]).capture()) {
-        Ok(text) => {
-            let lines: Vec<&str> = text.lines().collect();
-            for line in &lines[lines.len().saturating_sub(40)..] {
-                say(out, line);
-            }
-        }
-        Err(e @ RunError::Interrupted(_)) => return Err(e.into()),
-        Err(_) => {}
-    }
+    describe_tail(&["nodes"], 40, runner, out)?;
     Err(KubeError::NotReady)
 }

@@ -30,19 +30,20 @@ macro_rules! k {
         )
     };
 }
+pub(crate) use k;
 
-const GET_POD: &str = k!("get pod wce2e --ignore-not-found -o \
+pub const GET_POD: &str = k!("get pod wce2e --ignore-not-found -o \
      jsonpath={.metadata.uid} {.metadata.labels.workcell-e2e\\.managed-by}");
-const GET_SECRET: &str = k!("get secret wce2e-model-token --ignore-not-found -o \
+pub const GET_SECRET: &str = k!("get secret wce2e-model-token --ignore-not-found -o \
      jsonpath={.metadata.uid} {.metadata.labels.workcell-e2e\\.managed-by}");
-const RM_POD: &str = k!("delete pod wce2e --ignore-not-found --wait=true");
-const RM_SECRET: &str = k!("delete secret wce2e-model-token --ignore-not-found --wait=true");
-const CREATE: &str = k!("create --save-config=false -f -");
-const WAIT: &str = k!("wait --for=condition=Ready node --all --timeout=180s");
-const DESCRIBE: &str = k!("describe nodes");
+pub const RM_POD: &str = k!("delete pod wce2e --ignore-not-found --wait=true");
+pub const RM_SECRET: &str = k!("delete secret wce2e-model-token --ignore-not-found --wait=true");
+pub const CREATE: &str = k!("create --save-config=false -f -");
+pub const WAIT: &str = k!("wait --for=condition=Ready node --all --timeout=180s");
+pub const DESCRIBE: &str = k!("describe nodes");
 
-const OURS: Answer = Answer::Exit(0, "uid-1 run.sh");
-const FOREIGN: Answer = Answer::Exit(0, "uid-1 someone");
+pub const OURS: Answer = Answer::Exit(0, "uid-1 run.sh");
+pub const FOREIGN: Answer = Answer::Exit(0, "uid-1 someone");
 const STOPPED: Answer = Answer::Interrupted(Interrupt);
 
 /// Every call is `k3s kubectl` with the three flags that pick the cluster (R9). They beat

@@ -1,37 +1,31 @@
-//! The commands of container mode, each a [`Part`](crate::teardown::Part) over [`Ctx`]. All that
-//! is external goes through the [`Runner`].
+//! The commands of container mode, each a [`Part`](crate::teardown::Part) over [`Ctx`], and the
+//! context that those of pod mode use too. All that is external goes through the [`Runner`].
 
 use std::ffi::OsString;
-use std::fmt::Display;
-use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rustix::process::geteuid;
-
 use crate::Claim;
 use crate::apparmor::AppArmor;
-use crate::check_run::{CheckRun, check_run};
 use crate::container::{self, Container, NAME};
-use crate::docker::{self, Image, claim_image};
-use crate::image_run::{bwrap_gate, generate};
+use crate::docker::{self, Image};
+use crate::image_run::generate;
+use crate::kube;
 use crate::paths::Host;
 use crate::runner::{Cmd, RunError, Runner};
-use crate::secrets::{Owners, Token, TokenState};
-use crate::settings::{Bed, Settings, SystemPaths};
-use crate::stage::{self, Chown, Stage};
+use crate::secrets::Owners;
+use crate::settings::{Settings, SystemPaths};
+use crate::shared::{
+    RECORD, SECCOMP_FILE, acquire_profile, build_gated, check_unit, clear_record, completed,
+    down_failed, ended, forget_completed, heading, make_stage, other_names, preflight_host,
+    purge_notes, read_token, remove_builder, remove_image, remove_records, remove_stage,
+    remove_work, require_root, step, text, work_and_builder,
+};
+use crate::stage::{self, Chown};
 use crate::teardown::{All, Outcome, Step, or_clean_up, run_part, say, tear_down};
 use crate::token_copy;
 use crate::work::{WorkDir, WorkError};
-
-const PROFILE_FILE: &str = "spikes/sandbox-in-pod/apparmor/workcell-srt";
-const SECCOMP_FILE: &str = "spikes/sandbox-in-pod/seccomp/spike-bwrap.json";
-/// The other files of the repo that `up` needs.
-const REPO_FILES: [&str; 2] = [
-    "scripts/live-e2e/Dockerfile",
-    "scripts/live-e2e/measured-versions",
-];
 
 /// Reads an environment variable.
 pub type Env = Box<dyn Fn(&str) -> Option<OsString>>;
@@ -47,11 +41,15 @@ pub struct Ctx {
     pub now: fn() -> SystemTime,
     pub nonce: fn() -> io::Result<String>,
     /// The image that this `up` built.
-    built: Option<Image>,
+    pub(crate) built: Option<Image>,
     /// What the running `down` found, once.
     container: Claim<Container>,
-    /// The last `down` could not tell whether the container is there, so `purge` stops (D4).
-    unsure: bool,
+    /// The last `down` could not tell whether the unit is there, so `purge` stops (D4).
+    pub(crate) unsure: bool,
+    /// What the running `down` of pod mode found, once.
+    pub(crate) pod: Claim<kube::Owned>,
+    /// That `down` left a pod or a stage dir, so `purge` keeps the work dir.
+    pub(crate) keep_work: bool,
 }
 
 impl Ctx {
@@ -69,14 +67,16 @@ impl Ctx {
             built: None,
             container: Claim::Absent,
             unsure: false,
+            pod: Claim::Absent,
+            keep_work: false,
         }
     }
 
-    fn work(&self) -> Claim<WorkDir> {
-        WorkDir::claim(&self.host, Bed::Container, &self.settings.work)
+    pub(crate) fn work(&self) -> Claim<WorkDir> {
+        WorkDir::claim(&self.host, self.settings.bed, &self.settings.work)
     }
 
-    fn our_work(&self) -> Result<WorkDir, String> {
+    pub(crate) fn our_work(&self) -> Result<WorkDir, String> {
         match self.work() {
             Claim::Ours(work) => Ok(work),
             Claim::Absent => Err(text(WorkError::NotCompleted(self.settings.work.clone()))),
@@ -84,39 +84,12 @@ impl Ctx {
         }
     }
 
-    fn owners(&self) -> Result<Owners, String> {
+    pub(crate) fn owners(&self) -> Result<Owners, String> {
         Owners::new(&self.host, &self.env).map_err(text)
     }
 
-    fn apparmor(&self) -> AppArmor<'_> {
-        AppArmor::new(&self.host, Bed::Container, &self.settings.aa_name)
-    }
-}
-
-fn text(error: impl Display) -> String {
-    error.to_string()
-}
-
-fn heading(out: &mut dyn Write, what: &str) {
-    say(out, format_args!("\n== {what}"));
-}
-
-fn require_root(ctx: &Ctx) -> Result<(), String> {
-    if geteuid().as_raw() == ctx.host.root_uid {
-        Ok(())
-    } else {
-        Err("run as root on the Docker host".to_owned())
-    }
-}
-
-/// The exit code of a command, after the line that says why it failed.
-fn ended(result: Result<(), String>, out: &mut dyn Write) -> u8 {
-    match result {
-        Ok(()) => 0,
-        Err(why) => {
-            say(out, format_args!("workcell-live-host: {why}"));
-            1
-        }
+    pub(crate) fn apparmor(&self) -> AppArmor<'_> {
+        AppArmor::new(&self.host, self.settings.bed, &self.settings.aa_name)
     }
 }
 
@@ -139,63 +112,25 @@ fn try_prepare(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> R
     ctx.built = None;
     // Before the work dir is claimed: its claim would tell another user something else.
     require_root(ctx)?;
-    // First, so that no later refusal or failure leaves the record of an earlier `up` (R1, E2).
-    match ctx.work() {
-        Claim::Ours(work) => work.clear_completed().map_err(text)?,
-        Claim::Unknown(why) => return Err(why),
-        Claim::Absent | Claim::Foreign(_) => {}
-    }
+    forget_completed(ctx)?;
     ctx.settings.egress_wait().map_err(text)?;
     heading(out, "preflight");
     preflight(ctx, runner)?;
     let owners = ctx.owners()?;
-    let settings = &ctx.settings;
-    let work = WorkDir::prepare(&ctx.host, Bed::Container, &settings.work).map_err(text)?;
-    say(out, format_args!("work dir {}", work.path().display()));
-    let nonce = (ctx.nonce)().map_err(text)?;
-    let builder =
-        docker::ensure_builder(Bed::Container, &work, &nonce, runner).map_err(|e| text(&e))?;
-    heading(out, "apparmor profile");
-    let profile = ctx.repo.join(PROFILE_FILE);
-    ctx.apparmor()
-        .acquire(&profile, settings.aa_replace, runner, out)
-        .map_err(text)?;
-    heading(out, "image");
-    let image = docker::build_image(&builder, settings, &ctx.repo, &work, runner).map_err(text)?;
-    bwrap_gate(settings, &image, &ctx.repo, &work, runner).map_err(text)?;
+    let (work, builder) = work_and_builder(ctx, runner, out)?;
+    acquire_profile(ctx, runner, out)?;
+    let image = build_gated(ctx, &builder, &work, runner, out)?;
     heading(out, "generate and stage");
+    let settings = &ctx.settings;
     let tree = generate(settings, &owners, &image, &ctx.repo, &work, runner).map_err(text)?;
-    let inputs = stage::Inputs {
-        host: &ctx.host,
-        settings,
-        work: &work,
-        image: &image,
-        repo: &ctx.repo,
-        tree: &tree,
-    };
-    Stage::make(&inputs, runner, &mut *ctx.chown).map_err(text)?;
+    make_stage(ctx, &work, &image, &tree, runner)?;
     ctx.built = Some(image);
     Ok(())
 }
 
 /// R8 and R10: what `up` needs of the host, before it makes anything.
 fn preflight(ctx: &Ctx, runner: &mut dyn Runner) -> Result<(), String> {
-    for (program, args) in [
-        ("docker", &["info"][..]),
-        ("docker", &["buildx", "version"]),
-        ("apparmor_parser", &["--version"]),
-    ] {
-        let cmd = Cmd::new(program).args(args).capture();
-        runner.check(&cmd).map_err(text)?;
-    }
-    fs::read(&ctx.host.aa_profiles)
-        .map_err(|e| format!("AppArmor is not enabled on this host: {e}"))?;
-    for name in [PROFILE_FILE, SECCOMP_FILE].iter().chain(&REPO_FILES) {
-        let file = ctx.repo.join(name);
-        if !file.is_file() {
-            return Err(format!("missing {}", file.display()));
-        }
-    }
+    preflight_host(ctx, runner)?;
     match container::claim(runner) {
         Claim::Absent | Claim::Ours(_) => Ok(()),
         Claim::Foreign(why) => Err(format!("{why}; it is left alone")),
@@ -216,19 +151,7 @@ fn try_bring_up(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> 
     let settings = &ctx.settings;
     let seconds = settings.egress_wait().map_err(text)?;
 
-    heading(out, "token");
-    let token = Token::read(settings, &owners).map_err(text)?;
-    if token.state == TokenState::Placeholder {
-        let file = settings.token_file.display();
-        say(
-            out,
-            format_args!("WARNING: no token file at {file}; using a placeholder value."),
-        );
-        say(
-            out,
-            "WARNING: token-dependent checks will be reported as \"not run\".",
-        );
-    }
+    let token = read_token(settings, &owners, out)?;
     let copy = token_copy::make(&work, &token, &mut *ctx.chown).map_err(text)?;
     say(out, format_args!("token state: {}", token.state.as_str()));
 
@@ -257,22 +180,6 @@ fn undo_up(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 {
     tear_down(&steps, ctx, runner, out).code()
 }
 
-/// The record of the `up` that made the running container, and the image it completed with.
-fn completed(ctx: &Ctx, runner: &mut dyn Runner) -> Result<(WorkDir, Image), String> {
-    let settings = &ctx.settings;
-    let work = ctx.our_work()?;
-    let done = work
-        .require_completed(settings.mode, &settings.image)
-        .map_err(text)?;
-    let image = match claim_image(Bed::Container, &settings.image, runner) {
-        Claim::Ours(image) => image,
-        Claim::Absent => return Err(format!("no image {}; run up", settings.image)),
-        Claim::Foreign(why) | Claim::Unknown(why) => return Err(why),
-    };
-    done.require_id(&image.id).map_err(text)?;
-    Ok((work, image))
-}
-
 /// `check`: the exit code is that of the checks.
 pub fn check(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 {
     match try_check(ctx, runner, out) {
@@ -289,25 +196,7 @@ fn try_check(ctx: &Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> Result<
         Claim::Absent => return Err(format!("container {NAME} does not exist; run up")),
         Claim::Foreign(why) | Claim::Unknown(why) => return Err(why),
     }
-    let (work, _) = completed(ctx, runner)?;
-    let owners = ctx.owners()?;
-    let settings = &ctx.settings;
-    match Stage::claim(&ctx.host, settings, &ctx.work()) {
-        Claim::Ours(stage) => stage.restage(&ctx.repo).map_err(text)?,
-        Claim::Absent => {
-            let stage = settings.stage.display();
-            return Err(format!("no stage dir at {stage}; run up"));
-        }
-        Claim::Foreign(why) | Claim::Unknown(why) => return Err(why),
-    }
-    let inputs = CheckRun {
-        settings,
-        owners: &owners,
-        work: &work,
-        unit: NAME,
-        exec: container::exec(),
-    };
-    Ok(check_run(inputs, (ctx.now)(), runner, out))
+    check_unit(ctx, NAME, container::exec(), runner, out)
 }
 
 /// `probe`: needs a completed `up` and makes nothing (E6). A probe that fails is only reported.
@@ -394,16 +283,7 @@ fn is_audit_line(line: &str) -> bool {
             .is_some_and(|(_, rest)| rest.contains("seccomp"))
 }
 
-const RECORD: &str = "completed record";
 const CONTAINER: &str = "container";
-
-fn step(name: &'static str, act: fn(&mut Ctx, &mut dyn Runner) -> Outcome) -> Step<Ctx> {
-    Step {
-        name,
-        needs: &[],
-        act,
-    }
-}
 
 /// `down` (D1-D4).
 pub fn down(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 {
@@ -457,18 +337,6 @@ fn look_up(ctx: &mut Ctx, runner: &mut dyn Runner) -> Outcome {
     }
 }
 
-fn clear_record(ctx: &mut Ctx, _: &mut dyn Runner) -> Outcome {
-    match ctx.work() {
-        Claim::Ours(work) => match work.clear_completed() {
-            Ok(()) => Outcome::Done("cleared".to_owned()),
-            Err(e) => Outcome::Failed(e.to_string()),
-        },
-        Claim::Absent => Outcome::Nothing("no work dir".to_owned()),
-        Claim::Foreign(why) => Outcome::LeftAlone(why),
-        Claim::Unknown(why) => Outcome::Failed(why),
-    }
-}
-
 /// Stops the processes and removes the container that `down` claimed.
 fn remove_container(ctx: &mut Ctx, runner: &mut dyn Runner) -> Outcome {
     let ours = match &ctx.container {
@@ -494,10 +362,6 @@ fn remove_token(ctx: &mut Ctx, _: &mut dyn Runner) -> Outcome {
     token_copy::remove(&ctx.work(), &ctx.settings.work)
 }
 
-fn remove_stage(ctx: &mut Ctx, _: &mut dyn Runner) -> Outcome {
-    stage::remove(&ctx.host, &ctx.settings, &ctx.work())
-}
-
 /// `purge` (D6-D9): `down`, then what the bed made to last.
 pub fn purge(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 {
     if let Err(why) = require_root(ctx) {
@@ -509,23 +373,14 @@ pub fn purge(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 
         return 1;
     }
     if down_code != 0 {
-        say(
-            out,
-            "WARNING: down failed; purge goes on and exits non-zero",
-        );
+        down_failed(out);
     }
     heading(out, "purge");
     let steps = [
-        step("image", |ctx, runner| {
-            docker::remove_image(Bed::Container, &ctx.settings.image, runner)
-        }),
-        step("builder", |ctx, runner| {
-            docker::remove_builder(Bed::Container, &ctx.work(), runner)
-        }),
-        step("other AppArmor names", |ctx, _| {
-            ctx.apparmor().other_names()
-        }),
-        step("AppArmor records", |ctx, _| ctx.apparmor().remove_records()),
+        step("image", remove_image),
+        step("builder", remove_builder),
+        step("other AppArmor names", other_names),
+        step("AppArmor records", remove_records),
         Step {
             name: "work dir",
             needs: &["image", "builder", "other AppArmor names"],
@@ -533,33 +388,9 @@ pub fn purge(ctx: &mut Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> u8 
         },
     ];
     let report = tear_down(&steps, ctx, runner, out);
-    if matches!(report.outcomes.last(), Some((_, Outcome::Skipped(_)))) {
-        let work = ctx.settings.work.display();
-        say(
-            out,
-            format_args!("work dir {work} kept: it holds the records, so purge can be run again"),
-        );
-    }
-    say(
-        out,
-        "May remain in Docker: the BuildKit image the builder ran from (moby/buildkit), which \
-         others may use. No base image of the host was removed and no machine-wide prune was run.",
-    );
+    let skipped = matches!(report.outcomes.last(), Some((_, Outcome::Skipped(_))));
+    purge_notes(ctx, skipped, out);
     u8::from(down_code != 0 || report.code() != 0)
-}
-
-fn remove_work(work: Claim<WorkDir>) -> Outcome {
-    let work = match work {
-        Claim::Ours(work) => work,
-        Claim::Absent => return Outcome::Nothing("no work dir".to_owned()),
-        Claim::Foreign(why) => return Outcome::LeftAlone(why),
-        Claim::Unknown(why) => return Outcome::Failed(why),
-    };
-    let shown = work.path().display().to_string();
-    match work.remove() {
-        Ok(()) => Outcome::Done(format!("removed {shown}")),
-        Err(e) => Outcome::Failed(e.to_string()),
-    }
 }
 
 /// `all`: `up`, the probe, `check`, and `down` in any case (E3).
