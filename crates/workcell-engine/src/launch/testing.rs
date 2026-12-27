@@ -9,6 +9,29 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::config::{HarnessUser, SandboxConfig};
+#[cfg(unix)]
+use crate::launch::spec::SessionFile;
+
+#[cfg(unix)]
+pub(super) fn user_with(gid: u32) -> HarnessUser {
+    HarnessUser { uid: 4242, gid }
+}
+
+#[cfg(unix)]
+pub(super) fn nested_file() -> Vec<SessionFile> {
+    vec![SessionFile {
+        path: ".config/app/settings.json".to_owned(),
+        contents: "inside".to_owned(),
+    }]
+}
+
+#[cfg(unix)]
+pub(super) fn outside(tmp: &TempRoot) -> PathBuf {
+    let outside = tmp.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("settings.json"), "outside").unwrap();
+    outside
+}
 
 pub(super) const USER: HarnessUser = HarnessUser {
     uid: 4242,
