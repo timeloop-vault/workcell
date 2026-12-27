@@ -2,3 +2,4 @@ crates/workcell-config/tests/fixtures/** text eol=lf
 crates/workcell-engine/tests/fixtures/** text eol=lf
 scripts/** text eol=lf
 .githooks/* text eol=lf
+*.rs text eol=lf
