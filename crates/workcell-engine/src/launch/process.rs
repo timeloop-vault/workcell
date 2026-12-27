@@ -4,7 +4,7 @@
 //! crate's launcher can add environment variables but cannot clear the inherited ones. Anything
 //! in the engine's own environment would reach the harness (docs/adr/0003-no-secrets-in-the-
 //! sandbox.md). Here the child starts with a cleared environment and gets only what the caller
-//! passes: [`crate::launch::session`] builds that environment (base names, the harness's own names, and
+//! passes: [`crate::launch::env`] builds that environment (base names, the harness's own names, and
 //! the engine-owned session variables) and the final command line, and [`spawn`] only runs them,
 //! in the step's working directory.
 //!
@@ -64,7 +64,7 @@ pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
 /// How long to wait for the stderr reader after the child is gone.
 const DRAIN_WAIT: Duration = Duration::from_millis(500);
 
-/// The environment a child starts with. [`crate::launch::session::session_env`] builds it.
+/// The environment a child starts with. [`crate::launch::env::session_env`] builds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildEnv {
     /// Everything the child gets. Values are never logged.

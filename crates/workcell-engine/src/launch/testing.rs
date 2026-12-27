@@ -31,6 +31,20 @@ impl Drop for TempRoot {
     }
 }
 
+pub(super) const CANARY: &str = "canary-secret-value-do-not-leak";
+
+pub(super) fn lookup(name: &str) -> Option<String> {
+    match name {
+        "PATH" => Some("/bin".to_owned()),
+        "LANG" => Some("C".to_owned()),
+        "SystemRoot" => Some("C:\\Windows".to_owned()),
+        "HOME" | "TMPDIR" | "TEMP" | "TMP" | "USERPROFILE" => Some("from-engine".to_owned()),
+        "PASSED" | "CLASH" => Some("passed".to_owned()),
+        "UNLISTED_SECRET" => Some(CANARY.to_owned()),
+        _ => None,
+    }
+}
+
 #[cfg(unix)]
 pub(super) fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o7777

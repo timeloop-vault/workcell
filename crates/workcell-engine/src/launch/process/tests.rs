@@ -55,7 +55,7 @@ async fn the_stderr_tail_of_an_abnormal_exit_is_kept() {
     #[cfg(unix)]
     let (command, args) = ("sh", ["-c", "echo marker >&2; exit 3"]);
     let args = args.map(str::to_owned);
-    let vars = crate::acp::SESSION_BASE_ENV
+    let vars = crate::launch::env::SESSION_BASE_ENV
         .iter()
         .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
         .collect();
@@ -84,7 +84,7 @@ async fn the_stderr_tail_of_an_abnormal_exit_is_kept() {
 
 #[cfg(unix)]
 fn unix_env() -> ChildEnv {
-    let vars = crate::acp::SESSION_BASE_ENV
+    let vars = crate::launch::env::SESSION_BASE_ENV
         .iter()
         .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
         .collect();
