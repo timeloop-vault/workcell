@@ -321,7 +321,7 @@ mod time_limit {
         let err = run.await.unwrap_err();
         // Both ignore TERM, so the KILL came only after the grace.
         let elapsed = started.elapsed();
-        assert!(elapsed >= crate::acp::process::TERM_GRACE, "{elapsed:?}");
+        assert!(elapsed >= crate::launch::process::TERM_GRACE, "{elapsed:?}");
         assert_eq!(err.kind, StepErrorKind::TimedOut);
         assert_eq!(
             err.message,

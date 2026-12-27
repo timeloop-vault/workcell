@@ -22,13 +22,13 @@ use futures_lite::{AsyncRead, AsyncReadExt};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use crate::acp::process::{Ended, spawn_group};
 use crate::acp::session::{harness_user_command, owned_path_env, safe_directory_env};
 use crate::acp::{
     LaunchSpec, SessionDir, SessionError, is_engine_owned_name, session_env, wrap_command,
 };
 use crate::config::{GitRouteConfig, HarnessEnvironment, SandboxConfig};
 use crate::executor::StepError;
+use crate::launch::process::{Ended, spawn_group};
 use crate::model::{NonZeroExit, SandboxProfile};
 use crate::profile::Profile;
 
@@ -165,7 +165,7 @@ struct TestSeam {
 
 #[cfg(all(test, unix))]
 impl TestSeam {
-    fn apply(&self, process: &mut crate::acp::process::HarnessProcess) {
+    fn apply(&self, process: &mut crate::launch::process::HarnessProcess) {
         if let Some(expired) = &self.limit_expiry {
             process.set_limit_expiry(Arc::clone(expired));
         }

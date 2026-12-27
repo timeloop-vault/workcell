@@ -9,7 +9,6 @@ mod error;
 mod executor;
 mod guard;
 mod harness;
-pub(crate) mod process;
 pub(crate) mod session;
 mod turn;
 

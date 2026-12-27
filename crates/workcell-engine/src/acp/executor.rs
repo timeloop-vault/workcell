@@ -33,7 +33,6 @@ use super::approver::{ApprovalRequest, Approver, resolve_ask};
 use super::error::AcpError;
 use super::guard;
 use super::harness::{Harness, LaunchSpec};
-use super::process::{ChildEnv, Spawned, spawn};
 use super::session::{SessionDir, agent_launch, owned_env, remove_run_as, session_env};
 use super::turn::{
     Attach, Capabilities, DeniedRequest, ResumePlan, ToolTracker, TurnOutcome, TurnRecord,
@@ -50,6 +49,7 @@ use crate::events::{
 use crate::executor::{
     StepError, StepEvents, StepEventsError, StepExecutor, StepOutput, StepRequest,
 };
+use crate::launch::process::{ChildEnv, Spawned, spawn};
 use crate::model::{
     AgentSession, PermissionAction, PermissionKind, ResultFormat, Task, TaskKind, Workflow,
 };

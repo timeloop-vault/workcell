@@ -7,7 +7,7 @@
 //! is not part of it and is never written to.
 //!
 //! This module only builds values and touches the session directory. Starting the child is
-//! [`super::process`]'s job. Everything that becomes a path component is checked, never rewritten:
+//! [`crate::launch::process`]'s job. Everything that becomes a path component is checked, never rewritten:
 //! a name that is not plain is refused.
 
 use std::collections::BTreeMap;
@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::harness::{Harness, LaunchSpec, SessionFile};
-use super::process::ChildEnv;
 use crate::config::{HarnessUser, SandboxConfig};
+use crate::launch::process::ChildEnv;
 use crate::profile::Profile;
 
 /// Variables a process needs in order to start, copied by name from the engine's environment

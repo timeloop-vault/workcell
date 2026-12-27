@@ -16,6 +16,7 @@ pub mod engine;
 mod events;
 pub mod executor;
 pub mod git_guard;
+mod launch;
 pub mod policy;
 mod profile;
 pub mod registry;

@@ -295,7 +295,7 @@ fn expected_call(signal: &str, pgid: i32) -> String {
 #[test]
 fn stopping_a_harness_with_a_user_signals_term_then_kill_through_setpriv() {
     run_inner_with_stub(
-        "acp::process::tests::inner_term_then_kill_through_the_stub",
+        "launch::process::tests::inner_term_then_kill_through_the_stub",
         STUB_PASS,
     );
 }
@@ -326,7 +326,7 @@ async fn inner_term_then_kill_through_the_stub() {
 #[test]
 fn a_failing_setpriv_is_not_a_delivered_signal_and_finish_does_not_hang() {
     run_inner_with_stub(
-        "acp::process::tests::inner_failing_stub_is_bounded_and_not_delivered",
+        "launch::process::tests::inner_failing_stub_is_bounded_and_not_delivered",
         STUB_FAIL,
     );
 }
@@ -403,7 +403,7 @@ async fn finish_a_stuck_harness(dir: &Path) -> (Exit, Vec<String>, i32) {
 #[test]
 fn a_harness_that_survives_a_failing_kill_helper_is_reported_stuck_and_bounded() {
     run_inner_with_stub(
-        "acp::process::tests::inner_stuck_with_a_failing_helper",
+        "launch::process::tests::inner_stuck_with_a_failing_helper",
         STUB_FAIL,
     );
 }
@@ -428,7 +428,7 @@ async fn inner_stuck_with_a_failing_helper() {
 #[test]
 fn a_harness_that_survives_a_delivered_kill_is_reported_stuck_without_a_failed_signal() {
     run_inner_with_stub(
-        "acp::process::tests::inner_stuck_with_a_delivering_helper",
+        "launch::process::tests::inner_stuck_with_a_delivering_helper",
         STUB_NOOP,
     );
 }
@@ -451,7 +451,7 @@ async fn inner_stuck_with_a_delivering_helper() {
 #[test]
 fn a_passing_setpriv_counts_as_delivered() {
     run_inner_with_stub(
-        "acp::process::tests::inner_passing_stub_is_delivered",
+        "launch::process::tests::inner_passing_stub_is_delivered",
         STUB_PASS,
     );
 }
@@ -481,7 +481,7 @@ fn a_missing_setpriv_is_not_a_delivered_signal() {
     let output = StdCommand::new(std::env::current_exe().expect("test binary path"))
         .args([
             "--exact",
-            "acp::process::tests::inner_missing_helper_is_not_delivered",
+            "launch::process::tests::inner_missing_helper_is_not_delivered",
             "--nocapture",
         ])
         .env("PATH", "/nonexistent-workcell-dir")
