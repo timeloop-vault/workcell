@@ -14,7 +14,6 @@
 1220 crates/workcell-live-checks/src/checks/c6.rs
 1415 crates/workcell-live-checks/src/checks/c7/fixed.rs
 1520 crates/workcell-live-checks/src/checks/c7/watch.rs
-1336 crates/workcell-live-checks/src/checks/c9.rs
 1179 crates/workcell-workflow/src/edit/tests.rs
 1278 crates/workcell-workflow/src/parse.rs
 1505 crates/workcell-workflow/src/parse/tests.rs

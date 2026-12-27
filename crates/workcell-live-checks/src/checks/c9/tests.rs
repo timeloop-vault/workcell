@@ -1,4 +1,14 @@
+use super::super::c3::Http;
+#[cfg(unix)]
+use super::super::c3::direct_connect;
+use super::super::shared::Finding;
+use super::doors::{Door, GIT_DOORS, MODEL_DOORS, REACH, Seen};
+use super::judge::{CLEAN_FACTS, LOOPBACK_HEX, judge_listed, other_doors};
+#[cfg(unix)]
+use super::probe::direct_door;
+use super::probe::{list_entries, probe_main, proxied};
 use super::*;
+use crate::api::RunState;
 use crate::items::Items;
 use crate::verdict::Status;
 

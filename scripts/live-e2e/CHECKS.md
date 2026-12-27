@@ -630,9 +630,10 @@ after restoring.
 **Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24.** The verdict logic is
 in pure functions, with unit tests in `checks/c9/tests.rs`.
 
-Code: `checks/c9.rs`, `checks/shared.rs`, workflows `c9-*.yaml`. The check runs as root; the event
-log's API token and the step's settings are read as uid 1002, the forge's log and repository as uid
-1003, the secret file as uid 1001.
+Code: `checks/c9.rs`, `checks/c9/doors.rs`, `checks/c9/judge.rs`, `checks/c9/probe.rs`,
+`checks/shared.rs`, workflows `c9-*.yaml`. The check runs as root; the event log's API token and the
+step's settings are read as uid 1002, the forge's log and repository as uid 1003, the secret file as
+uid 1001.
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
 | --- | --- | --- | --- | --- |
