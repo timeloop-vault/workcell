@@ -71,6 +71,35 @@ impl Identity {
     }
 }
 
+/// The argument vector that runs `command` as serve with `SETUID` and `SETGID`, inheritable and
+/// ambient. serve itself is started so, and a reader of serve's `/proc/<pid>/environ` needs every
+/// capability of the target, or the kernel refuses even the same uid.
+#[must_use]
+pub fn serve_with_caps<I>(command: I) -> Vec<OsString>
+where
+    I: IntoIterator,
+    I::Item: Into<OsString>,
+{
+    let mut argv: Vec<OsString> = [
+        "setpriv",
+        "--reuid",
+        "1002",
+        "--regid",
+        "1002",
+        "--groups",
+        "1000",
+        "--inh-caps",
+        "+setuid,+setgid",
+        "--ambient-caps",
+        "+setuid,+setgid",
+        "--",
+    ]
+    .map(OsString::from)
+    .to_vec();
+    argv.extend(command.into_iter().map(Into::into));
+    argv
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +128,28 @@ mod tests {
             line(Identity::Serve),
             "setpriv --reuid 1002 --regid 1002 --groups 1000 --inh-caps=-all -- cmd arg"
         );
+    }
+
+    #[test]
+    fn serve_with_caps_gives_the_full_line_argument_by_argument() {
+        let expected = [
+            "setpriv",
+            "--reuid",
+            "1002",
+            "--regid",
+            "1002",
+            "--groups",
+            "1000",
+            "--inh-caps",
+            "+setuid,+setgid",
+            "--ambient-caps",
+            "+setuid,+setgid",
+            "--",
+            "cmd",
+            "arg",
+        ]
+        .map(OsString::from);
+        assert_eq!(serve_with_caps(["cmd", "arg"]), expected);
     }
 
     #[test]

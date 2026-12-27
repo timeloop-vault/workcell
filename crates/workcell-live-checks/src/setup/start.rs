@@ -18,7 +18,7 @@ use crate::api::{Api, ApiError};
 use crate::checks::API_TOKEN_FILE;
 use crate::checks::c7::helper;
 use crate::http::{self, HttpError, Request};
-use crate::identity::Identity;
+use crate::identity::{Identity, serve_with_caps};
 use crate::procs::Procs;
 use crate::redact::Redactor;
 use crate::run::Output;
@@ -154,24 +154,6 @@ pub fn token_files(random: &[u8; 32]) -> (String, String) {
 /// log as that uid.
 #[must_use]
 pub fn serve_argv(exe: &Path) -> Vec<OsString> {
-    let before = [
-        "setsid",
-        "nohup",
-        "setpriv",
-        "--reuid",
-        "1002",
-        "--regid",
-        "1002",
-        "--groups",
-        "1000",
-        "--inh-caps",
-        "+setuid,+setgid",
-        "--ambient-caps",
-        "+setuid,+setgid",
-        "--",
-    ];
-    let mut argv: Vec<OsString> = before.iter().map(OsString::from).collect();
-    argv.push(exe.into());
     let after = [
         SERVE_LOG.to_owned(),
         LOG.to_owned(),
@@ -188,7 +170,9 @@ pub fn serve_argv(exe: &Path) -> Vec<OsString> {
         "--auth-token-file".into(),
         API_TOKEN_FILE.into(),
     ];
-    argv.extend(after.map(OsString::from));
+    let program = std::iter::once(OsString::from(exe)).chain(after.map(OsString::from));
+    let mut argv: Vec<OsString> = ["setsid", "nohup"].map(OsString::from).to_vec();
+    argv.extend(serve_with_caps(program));
     argv
 }
 

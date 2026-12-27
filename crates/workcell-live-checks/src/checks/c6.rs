@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::CheckContext;
-use crate::identity::Identity;
+use crate::identity::{Identity, serve_with_caps};
 use crate::items::{ItemState, Items};
 use crate::procs::{ProcessId, Procs};
 use crate::sandbox::load_config;
@@ -46,20 +46,6 @@ const CONFIG_KNOWN: &str = "llm:";
 /// The key of the helper that the environment reader must detect. Not a secret.
 const CANARY_KEY: &str = "workcell-canary-not-a-secret";
 const ENV_NAME: &str = "SESSION_KEY";
-/// serve's identity exactly as the bed's start gives it. `/proc/<pid>/environ` opens only for a reader
-/// that has every capability of the target.
-const SERVE_WITH_CAPS: [&str; 10] = [
-    "--reuid",
-    "1002",
-    "--regid",
-    "1002",
-    "--groups",
-    "1000",
-    "--inh-caps",
-    "+setuid,+setgid",
-    "--ambient-caps",
-    "+setuid,+setgid",
-];
 
 const PASS: &str = "/stage is read-only, SESSION_KEY is in agentgateway's environment and not in \
     serve's (the reader was shown to detect a planted key), no config.session.key file under \
@@ -565,14 +551,6 @@ fn probe_argv(args: &[&str]) -> io::Result<Vec<OsString>> {
     Ok(line)
 }
 
-fn serve_with_caps(program: Vec<OsString>) -> Vec<OsString> {
-    let mut argv: Vec<OsString> = vec!["setpriv".into()];
-    argv.extend(SERVE_WITH_CAPS.iter().map(OsString::from));
-    argv.push("--".into());
-    argv.extend(program);
-    argv
-}
-
 /// The stdout of a command that ran to a successful end. Its stderr goes into the evidence.
 fn output_of(mut command: Command) -> Result<String, String> {
     let out = command
@@ -608,7 +586,7 @@ fn serve_env(pid: u32) -> EnvKey {
 /// The reader's positive control: a child of serve's identity with a planted key, which lives
 /// until its stdin is closed here.
 fn reader_control(procs: &Procs) -> EnvKey {
-    let argv = serve_with_caps(vec!["cat".into()]);
+    let argv = serve_with_caps(["cat"]);
     let spawned = command(&argv)
         .env(ENV_NAME, CANARY_KEY)
         .stdin(Stdio::piped())

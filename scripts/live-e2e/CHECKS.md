@@ -577,7 +577,7 @@ F, H), `stop.rs` (G), `mod.rs`.
 | C8-10 | setpriv drop | setup | `Identity::argv`; `identity::tests` | equal |
 | C8-11 | uid lines | assert A | `judge_uid`; `uid_and_values` | equal |
 | C8-12 | values unchanged | assert B | `values_input`, `judge_values`; `uid_and_values` | equal |
-| C8-13 | serve env names; pid file unreadable FAIL | setup | `serve_with_its_caps`, `c8-probe env-names`; `environment_names` | stricter: values never leave the probe |
+| C8-13 | serve env names; pid file unreadable FAIL | setup | `identity::serve_with_caps`, `c8-probe env-names`; `environment_names` | stricter: values never leave the probe |
 | C8-14 | no canary: control C, c8-env not run | control C | `canaries`, `Bed::environment`; `environment_names` | equal |
 | C8-15 | PATH and no leak | assert C | `judge_environment`; `environment_names` | equal |
 | C8-16 | workspace 1002:1000 2770 | assert D | `judge_workspace`; `workspace_git_and_owner` | equal |

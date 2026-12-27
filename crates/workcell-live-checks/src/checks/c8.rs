@@ -26,12 +26,12 @@ use serde_json::{Value, json};
 use workcell_engine::{EngineConfig, SandboxConfig};
 
 use super::shared::{
-    Finding, RunView, Serve, control_failed, fail, judged, output_of, probe, probe_as, ran,
+    Finding, RunView, STATE, Serve, control_failed, fail, judged, output_of, probe, probe_as, ran,
 };
 use super::{API_TOKEN_FILE, CheckContext};
 use crate::api::RunState;
 use crate::http::{self, HttpError, Request, Response};
-use crate::identity::Identity;
+use crate::identity::{Identity, serve_with_caps};
 use crate::items::{ItemState, Items};
 use crate::procs::{ProcessId, Procs};
 use crate::sandbox::load_config;
@@ -43,7 +43,6 @@ use crate::wait::wait_until;
 pub(crate) const PROBE: &str = "c8-probe";
 
 const HEADER_FILE: &str = "/var/lib/wce2e/state/serve/api-auth.header";
-const STATE: &str = "/var/lib/wce2e/state";
 const ENGINE_CONFIG: &str = "/stage/gen/engine.json";
 /// `workspace` in `config/workcell*.yaml`.
 const WORKSPACE: &str = "/work/command";
@@ -594,27 +593,6 @@ fn judge_output(run: &RunView) -> Finding {
     judged("I", holds, detail)
 }
 
-/// Serve holds SETUID and SETGID, so the reader of its environment needs both too, or the kernel
-/// refuses `/proc/<pid>/environ` even to the same uid.
-fn serve_with_its_caps() -> Vec<OsString> {
-    [
-        "setpriv",
-        "--reuid",
-        "1002",
-        "--regid",
-        "1002",
-        "--groups",
-        "1000",
-        "--inh-caps",
-        "+setuid,+setgid",
-        "--ambient-caps",
-        "+setuid,+setgid",
-        "--",
-    ]
-    .map(OsString::from)
-    .to_vec()
-}
-
 /// The names in an `environ` file; no value leaves this function.
 fn env_names(environ: &[u8]) -> Vec<String> {
     environ
@@ -814,7 +792,11 @@ impl Bed<'_, '_> {
                 return;
             }
         };
-        let names = probe_as(serve_with_its_caps(), "env-names", pid.trim());
+        let names = probe_as(
+            serve_with_caps(std::iter::empty::<OsString>()),
+            "env-names",
+            pid.trim(),
+        );
         let names: Vec<String> = match names {
             Ok(names) => names.lines().map(str::to_owned).collect(),
             Err(error) => {
