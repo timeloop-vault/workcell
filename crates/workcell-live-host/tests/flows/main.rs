@@ -10,6 +10,7 @@ mod container_bed;
 mod docker;
 mod fake;
 mod image_run;
+mod import;
 mod kube;
 mod manifest;
 mod seccomp;

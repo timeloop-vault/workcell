@@ -19,6 +19,8 @@ base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # Ends a child's process group and waits for it without reaping, opens the secret file without
 # following a link, and reads the process's uid, all without `unsafe`.
 rustix.workspace = true
+# Reads which digest a saved image's `index.json` names; already a workspace dependency.
+serde_json.workspace = true
 # The sha256 of the seccomp file, which the record beside it holds (O8). Hashes the bytes that were
 # read, where a `sha256sum` child would read the file again.
 sha2 = { version = "0.10", default-features = false }
@@ -26,7 +28,5 @@ sha2 = { version = "0.10", default-features = false }
 tokio = { workspace = true, features = ["rt", "signal", "macros"] }
 
 [dev-dependencies]
-# Parses the Secret manifest that the tests read off stdin.
-serde_json.workspace = true
 # Temporary directories for the tests.
 workcell-testkit.workspace = true

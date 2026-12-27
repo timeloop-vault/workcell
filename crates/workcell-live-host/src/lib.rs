@@ -12,6 +12,7 @@ pub mod container;
 pub mod docker;
 mod files;
 pub mod image_run;
+pub mod import;
 pub mod kube;
 pub mod manifest;
 pub mod paths;

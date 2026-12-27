@@ -215,7 +215,7 @@ measured.
 | 4c | Container mode: `probe` (E6), `purge` and `all`, and the commands wired into `main`. `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `commands`, `container`, `main`, `container.sh`, `test-drivers.sh` | 300 / 400 / 150 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
 | 5a | Pod parts, not wired: this host's k3s only (R9), the Ready node query (R8), cluster ownership (O6), Secret (S5, E5), manifest | `kube`, `manifest` | 304 / 440 / 12 (measured) | `just check` | no |
 | 5b | Pod parts, not wired: seccomp (O8, O11, and D9's removal of the profiles directory), with the query whether a pod still uses the file in `kube` | `kube`, `seccomp` | 304 / 345 / 9 (measured) | `just check` | no |
-| 5c | Pod parts, not wired: import (O7) and its part of D6 and D7 | `import`, `archive` | 460 / 600 / 10 | `just check` | no |
+| 5c | Pod parts, not wired: import (O7) and its part of D6 and D7 | `import`, `archive` | 450 / 575 / 3 (measured) | `just check` | no |
 | 6 | Pod mode: its commands with R8, R10, R11, E7. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `pod`, `commands`, `run.sh`, `justfile`, `ci.yml` | 550 / 700 / 120 | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
 
 - **Order.** 1a, then 1b. Then 2a, 2b and 3a need only 1b and are independent of each other. 3b

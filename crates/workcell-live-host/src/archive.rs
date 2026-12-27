@@ -3,6 +3,7 @@
 //! its type, name, size and content is used.
 
 use std::collections::BTreeMap;
+use std::io::{self, Read, Seek, SeekFrom};
 
 const BLOCK: usize = 512;
 
@@ -122,6 +123,72 @@ impl Tree {
     #[must_use]
     pub fn file(&self, path: &str) -> Option<&[u8]> {
         self.nodes.get(path)?.as_deref()
+    }
+}
+
+/// Why [`find_file`] gives no content.
+#[derive(Debug, thiserror::Error)]
+pub enum FindError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+    #[error("archive entry {0:?} is too large")]
+    TooLarge(String),
+}
+
+/// The content of the one regular file `name` in an archive on disk, such as a saved image. It is
+/// not held to what [`Tree::parse`] allows: other entries are passed over unread, as they can be
+/// gigabytes and of kinds that `docker save` chooses.
+///
+/// # Errors
+///
+/// The archive cannot be read, is cut off or has a bad header, or the name is there twice or with
+/// more than `max` bytes.
+pub fn find_file(
+    archive: &mut (impl Read + Seek),
+    name: &str,
+    max: u64,
+) -> Result<Option<Vec<u8>>, FindError> {
+    let (mut seen, mut found) = (false, None);
+    loop {
+        let mut header = [0; BLOCK];
+        // A seek past the end succeeds, so this read is what finds a cut-off archive.
+        archive
+            .read_exact(&mut header)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::UnexpectedEof => FindError::Archive(ArchiveError::Truncated),
+                _ => FindError::Io(e),
+            })?;
+        if header.iter().all(|&b| b == 0) {
+            return Ok(found);
+        }
+        check_header(&header)?;
+        let size = octal(&header[124..136])?;
+        let mut left = size
+            .checked_next_multiple_of(BLOCK as u64)
+            .and_then(|padded| i64::try_from(padded).ok())
+            .ok_or(ArchiveError::Truncated)?;
+        if full_name(&header) == name.as_bytes() {
+            if seen {
+                return Err(ArchiveError::Duplicate(name.to_owned()).into());
+            }
+            seen = true;
+            if matches!(header[156], b'0' | 0) {
+                if size > max {
+                    return Err(FindError::TooLarge(name.to_owned()));
+                }
+                let mut content = Vec::new();
+                let read = archive.by_ref().take(size).read_to_end(&mut content)?;
+                if read as u64 != size {
+                    return Err(ArchiveError::Truncated.into());
+                }
+                // `size` is at most the padded size, which fits.
+                left -= i64::try_from(size).map_err(|_| ArchiveError::Truncated)?;
+                found = Some(content);
+            }
+        }
+        archive.seek(SeekFrom::Current(left))?;
     }
 }
 
@@ -346,6 +413,81 @@ mod tests {
         assert!(Tree::parse(&bytes).is_ok());
         for len in 0..bytes.len() {
             refused(&bytes[..len], "Truncated", &len.to_string());
+        }
+    }
+
+    /// Counts the bytes that are read, not the ones that are sought over.
+    struct Counting(io::Cursor<Vec<u8>>, usize);
+
+    impl Read for Counting {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let read = self.0.read(buf)?;
+            self.1 += read;
+            Ok(read)
+        }
+    }
+
+    impl Seek for Counting {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    fn find(bytes: &[u8], max: u64) -> Result<Option<Vec<u8>>, String> {
+        find_file(&mut io::Cursor::new(bytes), "x", max).map_err(|e| format!("{e:?}"))
+    }
+
+    #[test]
+    fn one_file_is_found_and_the_rest_is_not_read() {
+        let large = entry(b"large", b'0', &vec![b'l'; 1 << 20]);
+        let bytes = archive(&[
+            entry(b"d/", b'5', b""),
+            entry(b"hard", b'1', b""),
+            entry(b"soft", b'2', b""),
+            large,
+            entry(b"x", b'0', b"found"),
+            entry(b"../unsafe", b'0', b"u"),
+        ]);
+        let mut counting = Counting(io::Cursor::new(bytes), 0);
+        let found = find_file(&mut counting, "x", 5).unwrap();
+        assert_eq!(found.as_deref(), Some(&b"found"[..]));
+        // Seven headers and the content that was asked for.
+        assert_eq!(counting.1, 7 * BLOCK + 5);
+    }
+
+    #[test]
+    fn what_find_file_does_not_give() {
+        let x = entry(b"x", b'0', b"12");
+        let link = entry(b"x", b'2', b"");
+        assert_eq!(find(&archive(&[entry(b"y", b'0', b"1")]), 9), Ok(None));
+        assert_eq!(find(&archive(std::slice::from_ref(&link)), 9), Ok(None));
+        let mut wrong_sum = archive(std::slice::from_ref(&x));
+        wrong_sum[0] = b'y';
+        let magic = archive(&[patched(x.clone(), 257, b"posix")]);
+        let cases = [
+            ("Archive(Duplicate", archive(&[x.clone(), x.clone()]), 9),
+            ("Archive(Duplicate", archive(&[link, x.clone()]), 9),
+            ("TooLarge", archive(std::slice::from_ref(&x)), 1),
+            ("Archive(Checksum", wrong_sum, 9),
+            ("Archive(Magic", magic, 9),
+        ];
+        for (want, bytes, max) in cases {
+            let error = find(&bytes, max).unwrap_err();
+            assert!(error.starts_with(want), "{want}: {error}");
+        }
+    }
+
+    #[test]
+    fn every_cut_before_the_end_is_refused_by_find_file() {
+        let skipped = entry(b"y", b'0', &[b'y'; 513]);
+        let bytes = archive(&[skipped, entry(b"x", b'0', &[b'x'; 513])]);
+        // The first zero block ends the search.
+        for len in 0..bytes.len() - BLOCK {
+            assert_eq!(
+                find(&bytes[..len], 999),
+                Err("Archive(Truncated)".to_owned()),
+                "{len}"
+            );
         }
     }
 }
