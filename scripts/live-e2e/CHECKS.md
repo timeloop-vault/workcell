@@ -561,7 +561,8 @@ F, H), `stop.rs` (G), `mod.rs`.
 
 ## Check 8: command step
 
-43 inventory rows. Code: `checks/c8.rs`, `checks/shared.rs`.
+43 inventory rows. Code: `checks/c8.rs`, `checks/c8/judge.rs`, `checks/c8/probe.rs`,
+`checks/shared.rs`. Unit tests: `checks/c8/tests.rs`.
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
 | --- | --- | --- | --- | --- |
