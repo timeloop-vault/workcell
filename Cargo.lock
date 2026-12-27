@@ -2035,6 +2035,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "workcell-engine",
+ "workcell-live-host",
  "workcell-testkit",
 ]
 

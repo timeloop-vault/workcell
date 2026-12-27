@@ -32,6 +32,7 @@ rustix = { version = "1", default-features = false, features = ["std", "process"
 workcell-engine = { path = "crates/workcell-engine" }
 workcell-workflow = { path = "crates/workcell-workflow" }
 workcell-testkit = { path = "crates/workcell-testkit" }
+workcell-live-host = { path = "crates/workcell-live-host" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 utoipa = "6"

@@ -27,3 +27,7 @@ workcell-testkit.workspace = true
 # already a workspace dependency. The checks only run on Linux.
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# The contract test reads what the host program writes (docs/live-bed-host-program.md).
+workcell-live-host.workspace = true

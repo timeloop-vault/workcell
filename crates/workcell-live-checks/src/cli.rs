@@ -243,8 +243,12 @@ fn start_serve(args: &[String]) -> Result<u8, Failure> {
     ))
 }
 
+fn stop_arguments(args: &[String]) -> Result<(), Failure> {
+    Flags::parse(args, &[]).map(|_| ())
+}
+
 fn stop_serve(args: &[String]) -> Result<u8, Failure> {
-    Flags::parse(args, &[])?;
+    stop_arguments(args)?;
     Ok(stop::run(&mut io::stdout().lock()))
 }
 
@@ -275,9 +279,13 @@ fn wait_egress(args: &[String]) -> Result<u8, Failure> {
     ))
 }
 
+/// The model of `render-config`.
+fn render_arguments(args: &[String]) -> Result<&str, Failure> {
+    Flags::parse(args, &["--model"])?.require("--model")
+}
+
 fn render_config(args: &[String]) -> Result<u8, Failure> {
-    let flags = Flags::parse(args, &["--model"])?;
-    let model = flags.require("--model")?;
+    let model = render_arguments(args)?;
     let mut input = String::new();
     io::stdin()
         .read_to_string(&mut input)
@@ -379,12 +387,18 @@ fn check(args: &[String]) -> Result<u8, Failure> {
     Ok(verdict.status.exit_code())
 }
 
-fn bwrap_gate(args: &[String]) -> Result<u8, Failure> {
+/// The measured versions file and the image of `bwrap-gate`.
+fn gate_arguments(args: &[String]) -> Result<(&str, &str), Failure> {
     let flags = Flags::parse(args, &["--measured-versions", "--image"])?;
-    let line = gate(
+    Ok((
         flags.require("--measured-versions")?,
         flags.require("--image")?,
-    )?;
+    ))
+}
+
+fn bwrap_gate(args: &[String]) -> Result<u8, Failure> {
+    let (measured, image) = gate_arguments(args)?;
+    let line = gate(measured, image)?;
     println!("{line}");
     Ok(0)
 }
@@ -460,6 +474,10 @@ pub fn main(args: &[String]) -> u8 {
         failure.code
     })
 }
+
+// Against the arguments and stdin that `workcell-live-host` writes, which is unix only.
+#[cfg(all(test, unix))]
+mod contract;
 
 #[cfg(test)]
 mod tests {
