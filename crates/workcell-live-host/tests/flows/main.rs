@@ -6,6 +6,8 @@ mod apparmor;
 mod cli;
 mod docker;
 mod fake;
+mod image_run;
 mod secrets;
 mod signals;
+mod stage;
 mod teardown;

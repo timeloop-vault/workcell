@@ -82,7 +82,7 @@ through one command runner.* Renders this document and ADR-0039; the text is aut
 | # | Thing | Proof that it is ours | Today | Decision |
 |---|---|---|---|---|
 | O1 | Work dir (mode 0700) | Marker file in a real directory that root owns and that group and others cannot write, and the same for each parent. A directory without the marker is taken only when empty. | lib:74-95 | keep |
-| O2 | Stage dir | Not a link, a directory, owned by the caller, marker file. The program makes it itself, under a parent that root owns. | lib:404-436 | keep |
+| O2 | Stage dir | Not a link, a directory, owned by the caller, marker file. The program makes it itself, under a parent that root owns. An empty one without the marker, as a kill can leave it, is ours only if the record `staging` in the work dir names it. | lib:404-436 | keep |
 | O3 | Image tag | Label `workcell-e2e.managed-by` with this mode's value. | lib:256-260, lib:298-304 | keep |
 | O4 | buildx builder, one per mode | Its node name, recorded in the work dir before the builder is made. | lib:262-296 | keep |
 | O5 | Container | The label. The list of containers tells "absent" from "cannot tell". | ctr:123-131 | keep |
@@ -107,6 +107,10 @@ its three substitutions that must each hit once (run:366-379), and the owners an
 stage dir, where the gateway's config is for uid 1001 alone (lib:428-459). The build context
 holds only the cargo inputs and `crates/` (lib:308-312), and the rendered opencode config is
 written only inside the work dir (lib:381-387).
+
+The generated files come out of their container as a tar stream. The program reads it in memory
+and takes only regular files and directories with plain relative names. It ignores the modes and
+owners in the stream and sets its own, so container output cannot write outside the stage dir.
 
 ### D. What it deletes
 
@@ -204,7 +208,7 @@ measured.
 | 2a | Secrets (S1, S2, S3, S6) | `secrets` | 245 / 337 / 1 (measured) | `just check` | no |
 | 2b | AppArmor (O9, D5, R13, and its halves of D7, a profile loaded under another name, and D9, the record directory with its profile copy) | `apparmor`, `paths` | 594 / 744 / 4 (measured) | `just check` | no |
 | 3a | Builder and image (O3, O4, D8, the build context rule below table O, and the image and builder parts of D6 and D7) | `docker` | 383 / 640 / 6 (measured) | `just check` | no |
-| 3b | Throwaway containers with their flags, bubblewrap gate (R12), `generate` with the rendered opencode config, stage dir (O2) with its owners and modes | `image_run`, `stage` | 450 / 550 / 30 | `just check` | no |
+| 3b | Throwaway containers with their flags, bubblewrap gate (R12), `generate` with the rendered opencode config, stage dir (O2) with its owners and modes | `image_run`, `archive`, `files`, `stage` | 809 / 1059 / 11 (measured, 10 of the code lines a review fix) | `just check` | no |
 | 4 | Container mode: its commands with R8, R10, R11, the check run (E4), token copy (O10, S4), probe (E6). `container.sh` becomes a wrapper, and `test-drivers.sh` loses its container scenarios and its rewrite of `container.sh`. Contract test in `workcell-live-checks` | `container`, `check_run`, `commands`, `container.sh`, `test-drivers.sh` | 700 / 900 / 100 | `just check`, `just shellcheck`, remaining stub tests | container mode, with an interrupted `up` |
 | 5 | Pod parts, not wired: this host's k3s only (R9), cluster ownership (O6), Secret (S5), seccomp (O8, O11, and D9's removal of the profiles directory), import (O7), manifest | `kube`, `seccomp`, `import`, `manifest` | 850 / 950 / 30 | `just check` | no |
 | 6 | Pod mode: its commands with R8, R10, R11, E7. `run.sh` becomes a wrapper. Delete `lib.sh`, `test-drivers.sh`, `just driver-test`, its CI step and the shell exception in `AGENTS.md` | `pod`, `commands`, `run.sh`, `justfile`, `ci.yml` | 550 / 700 / 120 | `just check`, `just shellcheck` | pod mode, with an interrupted import, a foreign pod or Secret and a failing `down` |
@@ -229,6 +233,8 @@ measured.
   Decide there too whether the image build is saved: the shell keeps `build.log` and prints its
   tail, while `docker::build_image` shows all output and saves none, because docker writes it to
   stderr, which the runner does not capture (owner, 2026-12-27).
+  Captured output has no size limit yet: give the runner one, so that a container that prints
+  without end cannot use up the host's memory (owner, 2026-12-27).
 - **The bed stays usable after every slice.** Until slice 4 the shell drives both modes and the
   crate is built and tested but not called. After slice 4 container mode is Rust and pod mode is
   shell; `lib.sh` stays for `run.sh`, and the stub tests cover pod mode only. After slice 6 no

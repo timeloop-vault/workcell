@@ -5,12 +5,16 @@
 #![cfg(unix)]
 
 pub mod apparmor;
+pub mod archive;
 pub mod docker;
+mod files;
+pub mod image_run;
 pub mod paths;
 pub mod runner;
 pub mod secrets;
 pub mod settings;
 pub mod signal;
+pub mod stage;
 pub mod system;
 pub mod teardown;
 pub mod work;

@@ -6,6 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::Claim;
+use crate::files::remove_marked;
 use crate::paths::{Host, PathError, check_safe_dir};
 use crate::settings::{Bed, Mode};
 
@@ -48,7 +49,7 @@ fn at<T>(path: &Path, result: io::Result<T>) -> Result<T, WorkError> {
     })
 }
 
-fn marker(bed: Bed) -> &'static str {
+pub(crate) fn marker(bed: Bed) -> &'static str {
     match bed {
         Bed::Pod => ".created-by-wce2e-run-sh",
         Bed::Container => ".created-by-wce2e-container-sh",
@@ -197,21 +198,8 @@ impl WorkDir {
     ///
     /// Something cannot be removed.
     pub fn remove(self) -> Result<(), WorkError> {
-        for entry in at(&self.path, fs::read_dir(&self.path))? {
-            let entry = at(&self.path, entry)?;
-            if entry.file_name() == self.mark {
-                continue;
-            }
-            let path = entry.path();
-            if at(&path, entry.file_type())?.is_dir() {
-                at(&path, fs::remove_dir_all(&path))?;
-            } else {
-                at(&path, fs::remove_file(&path))?;
-            }
-        }
-        let file = self.path.join(self.mark);
-        at(&file, fs::remove_file(&file))?;
-        at(&self.path, fs::remove_dir(&self.path))
+        remove_marked(&self.path, self.mark)
+            .map_err(|(path, source)| WorkError::Io { path, source })
     }
 }
 

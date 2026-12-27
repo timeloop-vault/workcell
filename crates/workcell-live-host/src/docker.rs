@@ -10,6 +10,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::Claim;
+use crate::files::read_repo_file;
 use crate::runner::{Cmd, RunError, Runner};
 use crate::settings::{Bed, Settings};
 use crate::teardown::Outcome;
@@ -276,8 +277,7 @@ pub fn build_image(
     let context = work.path().join("ctx");
     stage_context(repo, &context)?;
     let source = repo.join("scripts/live-e2e/Dockerfile");
-    let mut text = at(&source, fs::read(&source))?;
-    text.retain(|&byte| byte != b'\r');
+    let text = at(&source, read_repo_file(&source))?;
     let dockerfile = work.path().join("Dockerfile");
     at(&dockerfile, fs::write(&dockerfile, text))?;
 
