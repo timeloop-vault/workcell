@@ -7,6 +7,7 @@
 pub mod apparmor;
 pub mod paths;
 pub mod runner;
+pub mod secrets;
 pub mod settings;
 pub mod signal;
 pub mod system;

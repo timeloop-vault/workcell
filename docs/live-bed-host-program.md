@@ -201,7 +201,7 @@ measured.
 |---|---|---|---|---|---|
 | 1a | Crate, settings and guards (R1-R6), work dir and completed-`up` record (O1, E2) | `Cargo.toml`, `main`, `lib`, `settings`, `paths`, `work` | 741 / 519 / 24 (measured) | `just check` | no |
 | 1b | Command runner and fake, step list, `all` and signals (D2, E1, E3) | `runner`, `system`, `signal`, `teardown` | 740 / 1043 / 41 (measured) | `just check`, `just stress` | no |
-| 2a | Secrets (S1, S2, S3, S6) | `secrets` | 350 / 400 / 30 | `just check` | no |
+| 2a | Secrets (S1, S2, S3, S6) | `secrets` | 245 / 337 / 1 (measured) | `just check` | no |
 | 2b | AppArmor (O9, D5, R13, and its halves of D7, a profile loaded under another name, and D9, the record directory with its profile copy) | `apparmor`, `paths` | 594 / 744 / 4 (measured) | `just check` | no |
 | 3a | Builder and image (O3, O4, D8, the build context rule below table O, and the image and builder parts of D6 and D7) | `docker` | 450 / 550 / 30 | `just check` | no |
 | 3b | Throwaway containers with their flags, bubblewrap gate (R12), `generate` with the rendered opencode config, stage dir (O2) with its owners and modes | `image_run`, `stage` | 450 / 550 / 30 | `just check` | no |
