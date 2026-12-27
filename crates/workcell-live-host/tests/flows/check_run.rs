@@ -16,7 +16,7 @@ use workcell_live_host::token_copy::write_state;
 use workcell_live_host::work::WorkDir;
 use workcell_testkit::TempDir;
 
-use crate::fake::{Answer, Fake};
+use crate::fake::{Answer, Fake, OK};
 
 const KEY: &str = "sk-test-not-a-real-key";
 const URL: &str = "http://models.example.com/v1";
@@ -85,7 +85,7 @@ impl Fixture {
             owners: &owners,
             work: &self.work,
             unit: "wce2e",
-            exec: Cmd::new("tool").args(["exec", "unit"]),
+            exec: || Cmd::new("tool").args(["exec", "unit"]),
         };
         let mut out = Vec::new();
         let code = check_run(inputs, now(), fake, &mut out);
@@ -168,9 +168,15 @@ fn a_run_that_cannot_start_or_is_stopped_is_1() {
             "interrupted by SIGTERM",
         ),
     ] {
-        let (code, out) = Fixture::new().answered(answer);
+        let f = Fixture::new();
+        let mut script = vec![(f.line("unknown"), answer)];
+        if matches!(answer, Answer::Interrupted(_)) {
+            let line = format!("tool exec unit stop-check --saved-as {}", f.file.display());
+            script.push((line.leak(), OK));
+        }
+        let (code, out) = f.run(Bed::Container, &[], &mut Fake::new(&script));
         assert_eq!(code, 1);
-        assert!(out.starts_with(part), "{out}");
+        assert!(out.contains(part), "{out}");
     }
 }
 

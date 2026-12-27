@@ -148,6 +148,7 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 | `bwrap-gate --measured-versions --image` | The bubblewrap version gate alone |
 | `start --mode [--restart]` | Starts the git forge (not with `--restart`) and `workcell serve`, waits until they and the gateway answer |
 | `stop` | Stops `serve`, waits until it and the gateway are gone, then removes the git forge and its files |
+| `stop-check [--saved-as <path>]` | Ends a `run` that is still going, see [Stopping a check](#stopping-a-check-in-both-modes) |
 | `egress --mode --limit <seconds>` | Waits for the unit to reach the model host, outside srt |
 | `render-config --model <id>` | Fills the opencode config template |
 | `isolation-probe --systempaths unconfined\|masked` | What bwrap and srt can do as uid 1000 in this container |
@@ -403,6 +404,22 @@ are saved under `$WORKCELL_E2E_WORK/results/`. A wrong command line is exit 2.
   `workcell-e2e-container`, the AppArmor record directory when no mode uses the profile, and the
   work dir.
 - `container.sh all`: `up`, `probe`, `check`, `down`. The probe only reports.
+
+### Stopping a check, in both modes
+
+This is for `check`, also inside `all`. It is not proven live yet.
+
+- After SIGHUP, SIGINT or SIGTERM during the check run, the host program runs
+  `workcell-live-checks stop-check --saved-as <path>` in the unit. A failure is a `WARNING`. The
+  exit code stays 129, 130 or 143. A second signal interrupts `stop-check` itself.
+- `stop-check` ends the recorded run and what the checks started themselves, under every uid of
+  the bed. It proves the run by pid and start time. It never signals `serve`, agentgateway or the
+  git forge. With `--saved-as` it acts only on that very run. Without it, on whichever is going.
+- A new `check` refuses with exit 1 while a run is still going, for example after a SIGKILL of the
+  host program, or from another terminal. It prints the command that ends the run. So a check in
+  another terminal is never ended by accident.
+- If the run is gone but processes of its session are left, `stop-check` and `check` leave them
+  alone. `down`, then `up` is the way out.
 
 ### What `purge` leaves
 
@@ -673,11 +690,17 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
   ([2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27)) and in pod mode
   with Claude Code and opencode ([2026-12-27](#result-of-pod-mode-from-the-rust-host-program-2026-12-27)).
   No deliberate break was made in pod mode.
-- Pod mode: stopping `check` with SIGINT (exit 130) leaves the pod, and `workcell-live-checks run`
-  and its children go on in it until `down` (issue 77).
+- Stopping a `check` does not clean up all of it yet (issue 77). The way out for each of these is
+  `down`, then `up`:
+  - The harness processes that `serve` started for the workflow runs of the stopped check go on
+    until they end.
+  - A stop inside check 7's stop and restart of `serve` can leave `serve` down.
+  - A git repository that checks 8 to 10 leave in `/work/command` makes checks 2 and 3 of the next
+    run fail. This was found by reading the code and was not reproduced.
 - Pod mode: `purge` leaves the empty directory `/var/lib/kubelet/seccomp` when the program made it.
-- A killed or cut-off `docker exec` client does not end the run inside the unit. The driver does
-  not report a pass, but the processes go on until they end or are ended by hand.
+- A killed or cut-off `docker exec` client, with no stop signal to the host program, does not end
+  the run inside the unit. No pass is reported. The processes go on until they end or
+  [`stop-check`](#stopping-a-check-in-both-modes) ends them.
 - One machine. arm64 and SELinux hosts were not tried.
 - The three uids keep the token and the gateway config from the harness by file ownership, as well
   as by srt's `deny_read` and namespaces.

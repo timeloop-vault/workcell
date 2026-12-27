@@ -50,7 +50,8 @@ through one command runner.* Renders this document and ADR-0039; the text is aut
 5. The tools make and delete the things the program owns. Each delete needs proof (table O).
 6. The program starts `workcell-live-checks` in the unit with `docker exec` or `kubectl exec`.
    Plain settings are arguments; secrets and private hosts go to it on stdin (S3). It starts the
-   processes and judges every check.
+   processes and judges every check. After a stop signal during a check run, the program also
+   execs `stop-check` in the unit (E8).
 7. The unit mounts the stage dir and the token (container mode: the token copy; pod mode: the
    Secret) read-only. The uids in the unit are those of ADR-0022 and do not change.
 
@@ -138,6 +139,7 @@ owners in the stream and sets its own, so container output cannot write outside 
 | E5 | After a kill, the next `up`, `down` or `purge` recovers: a change writes its record first. | run:232-245 (import), lib:288-290 (builder) | keep, extended to every change that can record first. Two windows stay. The first: a kill between the kernel's load of the profile and the record of that load. The next `up` then refuses and prints the two ways out (`WORKCELL_E2E_AA_REPLACE=1`, or unload by hand). The second: the program is killed outright (SIGKILL) during an import, `k3s ctr` finishes later, and the next run looked before that. The image then counts as foreign: `up` refuses it, `purge` leaves it, and the way out is to remove it from k3s by hand |
 | E7 | In pod mode an old pod of the bed is deleted before its stage dir is replaced, and `up` stops if that fails. | run:401-403 | keep |
 | E6 | `container.sh probe` runs the full preflight and makes a builder. | ctr:262-279 | simplify: it needs a completed `up` (R11's record) and makes nothing |
+| E8 | A stop signal during a check run also ends the run in the unit, with `stop-check --saved-as` for that run alone. A failure only warns, and the exit code stays the signal's. A new check refuses while a run is still going, and prints the command that ends it (owner, 2026-12-27). Not yet covered (issue 77): what `serve` started for the stopped run, `serve` left down by check 7, and files that checks leave behind. Not proven live. | not done | new |
 
 ### S. How secrets travel
 

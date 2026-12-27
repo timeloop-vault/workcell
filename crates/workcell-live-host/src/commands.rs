@@ -196,7 +196,7 @@ fn try_check(ctx: &Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> Result<
         Claim::Absent => return Err(format!("container {NAME} does not exist; run up")),
         Claim::Foreign(why) | Claim::Unknown(why) => return Err(why),
     }
-    check_unit(ctx, NAME, container::exec(), runner, out)
+    check_unit(ctx, NAME, container::exec, runner, out)
 }
 
 /// `probe`: needs a completed `up` and makes nothing (E6). A probe that fails is only reported.

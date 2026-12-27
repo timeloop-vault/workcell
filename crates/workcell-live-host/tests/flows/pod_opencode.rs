@@ -7,11 +7,11 @@ use workcell_live_host::pod_commands::{check, up};
 use workcell_live_host::signal::Stop::{Interrupt, Terminate};
 
 use crate::container_bed::{KEY, Ran};
-use crate::fake::{Answer, FAIL};
+use crate::fake::{Answer, FAIL, OK};
 use crate::kube::{CREATE as CREATE_SECRET, GET_POD};
 use crate::pod::until;
 use crate::pod_bed::{
-    ABSENT, CONTROL, PodUnit, There, UPSTREAM, assert_opencode_hidden as assert_hidden,
+    ABSENT, CONTROL, EXEC, PodUnit, There, UPSTREAM, assert_opencode_hidden as assert_hidden,
 };
 
 /// The bytes that the last command got on stdin.
@@ -70,11 +70,20 @@ fn a_failed_opencode_check_run_shows_no_key_and_no_host() {
         let mut u = PodUnit::new();
         u.use_opencode(KEY);
         u.up();
-        let script = u.check_script(answer);
+        let mut script = u.check_script(answer);
+        let stopped = matches!(answer, Answer::Interrupted(_));
+        if stopped {
+            let file = "{work}/results/check-20240229-123456.txt";
+            let line = u.line(&format!("{EXEC} stop-check --saved-as {file}"));
+            script.push((line, OK));
+        }
         let ran = u.run(check, &script);
         assert_eq!(ran.code, code, "{answer:?}: {}", ran.out);
         assert_hidden(&ran);
-        assert_eq!(last_stdin(&ran), stdin, "{answer:?}");
+        // The run's stdin: `stop-check`, the last command of a stopped run, gets none.
+        let run = &ran.fake.calls[ran.fake.calls.len() - 1 - usize::from(stopped)];
+        let got = run.stdin.as_deref();
+        assert!(got == Some(stdin.as_bytes()), "wrong stdin: {answer:?}");
     }
 }
 

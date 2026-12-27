@@ -1,5 +1,6 @@
-//! What the bed does around the checks: start and stop `workcell serve` and the git forge, wait
-//! for egress, render the opencode config and probe the isolation of a throwaway container.
+//! What the bed does around the checks: start and stop `workcell serve` and the git forge, end a
+//! check run that is still going, wait for egress, render the opencode config and probe the
+//! isolation of a throwaway container.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,8 @@ pub mod isolation;
 pub mod render;
 pub mod start;
 pub mod stop;
+#[cfg(unix)]
+pub(crate) mod stop_check;
 pub(crate) mod sys;
 
 /// `command` as `uid:gid` with no other group and nothing inheritable.

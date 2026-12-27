@@ -199,7 +199,7 @@ pub(crate) fn completed(ctx: &Ctx, runner: &mut dyn Runner) -> Result<(WorkDir, 
 pub(crate) fn check_unit(
     ctx: &Ctx,
     unit: &str,
-    exec: Cmd,
+    exec: fn() -> Cmd,
     runner: &mut dyn Runner,
     out: &mut dyn Write,
 ) -> Result<u8, String> {

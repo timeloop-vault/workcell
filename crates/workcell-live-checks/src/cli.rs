@@ -9,10 +9,14 @@
 //! workcell-live-checks bwrap-gate --measured-versions <file> --image <name>
 //! workcell-live-checks start --mode <mode> [--restart]
 //! workcell-live-checks stop
+//! workcell-live-checks stop-check [--saved-as <path>]
 //! workcell-live-checks egress --mode <mode> --limit <seconds>
 //! workcell-live-checks render-config --model <id>
 //! workcell-live-checks isolation-probe --systempaths unconfined|masked
 //! ```
+//!
+//! `run` refuses while another `run` is going in the unit. `stop-check`, which reads no stdin, ends
+//! that one and what it started; with `--saved-as` only the run that was told that path.
 //!
 //! `run`, `start` and `egress` read stdin to its end, one `name=value` line each: in opencode mode
 //! `upstream=<url>` and `key=<API key>` (`egress` needs no key), and an optional
@@ -33,6 +37,8 @@ use crate::settings::{Bed, CheckSettings, Mode};
 use crate::setup::isolation::{self, Systempaths};
 use crate::setup::render::{plain_model, render};
 use crate::setup::{egress, forge as forge_setup, start, stop};
+#[cfg(unix)]
+use crate::{check_record, procs::Procs, setup::stop_check};
 
 /// A setup step refused the run.
 const REFUSED: u8 = 1;
@@ -252,6 +258,47 @@ fn stop_serve(args: &[String]) -> Result<u8, Failure> {
     Ok(stop::run(&mut io::stdout().lock()))
 }
 
+/// The `--saved-as` of `stop-check`.
+#[cfg(unix)]
+fn stop_check_arguments(args: &[String]) -> Result<Option<&str>, Failure> {
+    Ok(Flags::parse(args, &["--saved-as"])?.get("--saved-as"))
+}
+
+#[cfg(unix)]
+fn signal_process(args: &[String]) -> Result<u8, Failure> {
+    stop_check::signal_command(args)
+        .map(|sent| u8::from(!sent))
+        .ok_or_else(|| usage("signal-process needs a pid, a start time and stop or kill"))
+}
+
+/// `stop-check` and its hidden parts.
+#[cfg(unix)]
+fn check_stop(command: &str, args: &[String]) -> Option<Result<u8, Failure>> {
+    Some(match command {
+        "stop-check" => {
+            stop_check_arguments(args).map(|_| stop_check::run(args, &mut io::stdout().lock()))
+        }
+        stop_check::INNER => stop_check_arguments(args).map(stop_check::inner),
+        stop_check::SIGNAL => signal_process(args),
+        _ => return None,
+    })
+}
+
+/// Records this run in the unit, or refuses because of another.
+#[cfg(unix)]
+fn claim(settings: &RunSettings) -> Result<check_record::Claim, Failure> {
+    check_record::lead_session()
+        .map_err(|e| refused(&format!("cannot lead a session (use `setsid -w`): {e}")))?;
+    check_record::claim(
+        std::path::Path::new(check_record::PATH),
+        &Procs::default(),
+        settings.mode.word(),
+        settings.started.as_deref().unwrap_or("at an unknown time"),
+        settings.saved_as.as_deref(),
+    )
+    .map_err(|e| refused(&e.message(settings.bed, &settings.unit)))
+}
+
 fn egress_arguments(args: &[String]) -> Result<(Mode, u64), Failure> {
     let flags = Flags::parse(args, &["--mode", "--limit"])?;
     let mode = mode_of(&flags)?;
@@ -323,10 +370,22 @@ fn hidden_setup(command: &str, args: &[String]) -> Option<Result<u8, Failure>> {
 
 fn run(args: &[String]) -> Result<u8, Failure> {
     let (settings, measured, image) = run_settings(args)?;
+    // Before stdin, so that a `stop-check` that comes at once finds the record.
+    #[cfg(unix)]
+    let claim = claim(&settings)?;
+    let result = claimed_run(&settings, measured, image);
+    #[cfg(unix)]
+    claim
+        .clear()
+        .map_err(|e| refused(&format!("cannot clear the record of the check run: {e}")))?;
+    result
+}
+
+fn claimed_run(settings: &RunSettings, measured: &str, image: &str) -> Result<u8, Failure> {
     let secrets = run_secrets(settings.mode, &read_stdin()?)?;
     let redactor = Redactor::new(&secrets).map_err(|e| refused(&e))?;
     let bwrap = gate(measured, image)?;
-    start(&settings, &secrets, &redactor, &bwrap)
+    start(settings, &secrets, &redactor, &bwrap)
 }
 
 #[cfg(unix)]
@@ -416,10 +475,14 @@ fn dispatch(args: &[String]) -> Result<u8, Failure> {
     let (command, rest) = args.split_first().ok_or_else(|| {
         usage(
             "usage: workcell-live-checks \
-             run|check|bwrap-gate|start|stop|egress|render-config|isolation-probe ...",
+             run|check|bwrap-gate|start|stop|stop-check|egress|render-config|isolation-probe ...",
         )
     })?;
     if let Some(done) = hidden_setup(command, rest) {
+        return done;
+    }
+    #[cfg(unix)]
+    if let Some(done) = check_stop(command, rest) {
         return done;
     }
     match command.as_str() {
@@ -591,6 +654,8 @@ mod tests {
             "start --mode claude --restart --restart",
             "start --mode claude --now x",
             "stop now",
+            "stop-check now",
+            "stop-check --saved-as",
             "egress --mode claude",
             "egress --mode claude --limit -1",
             "egress --mode claude --limit +1",

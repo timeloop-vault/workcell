@@ -8,6 +8,8 @@
 //! time limit is [`guard::HANG_GUARD`].
 
 pub mod api;
+#[cfg(unix)]
+pub mod check_record;
 pub mod checks;
 pub mod cli;
 mod forge;

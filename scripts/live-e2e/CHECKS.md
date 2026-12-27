@@ -899,3 +899,15 @@ are in `forge/tests.rs` and the test module of `setup/forge.rs`.
 | G-FG-08 | the generated config has the git route | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new |
 | G-FG-09 | `stop` kills both process groups, empties the directory and takes the CA out of the trust store; check 7's stop of `serve` leaves the forge | setup | `setup::stop::run`, `setup::forge::stop_inner` | new. A failed stop of `serve` does not skip it |
 | G-FG-10 | a `start` that hangs in `git` or `openssl` can be killed: the hang guard also signals as uid 1003 | bound | `exec::Processes::kill` | new: stricter, one more uid |
+
+### A stopped check run
+
+New rows: the old scripts did not end a run in the unit. Not proven live yet. Unit tests are in
+`setup/stop_check/tests.rs`, `check_record.rs`, `cli/contract.rs` and the host crate's
+`tests/flows/stop_check.rs`.
+
+| Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| G-SC-01 | a stop signal during a check run runs `stop-check` for that run; its failure only warns and keeps the exit code | setup | `check_run::check_run` (`every_stop_signal_ends_the_run_in_the_unit`, `a_stop_check_that_fails_warns_and_keeps_the_exit_code`) | new |
+| G-SC-02 | `stop-check` ends the recorded run and what it started, never `serve`, the gateway or the forge; the run is proven by pid and start time | setup | `setup::stop_check` (`the_run_and_its_members_are_ended_and_nothing_else`, `with_saved_as_only_that_run_is_ended`, `a_signal_reaches_only_the_very_process`) | new |
+| G-SC-03 | `run` refuses while another run is going, and names the command that ends it; it also refuses while processes of a gone run's session are left | setup | `check_record::claim` (`a_held_lock_refuses_and_a_cleared_record_does_not`, `a_reused_pid_and_survivors_are_signalled_by_nothing`, `the_refusal_names_the_host_s_program_and_unit`) | new |

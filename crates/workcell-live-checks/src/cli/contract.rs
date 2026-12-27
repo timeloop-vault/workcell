@@ -13,6 +13,7 @@ use workcell_live_host::container;
 use workcell_live_host::docker::Image;
 use workcell_live_host::image_run::{bwrap_gate, generate};
 use workcell_live_host::paths::Host;
+use workcell_live_host::pod;
 use workcell_live_host::runner::{Cmd, Done, RunError, Runner};
 use workcell_live_host::secrets::{Owners, TokenState};
 use workcell_live_host::settings::{Bed as HostBed, Settings, SystemPaths};
@@ -31,7 +32,11 @@ const MODEL: &str = "example/model:1";
 
 /// Records each command's arguments and stdin, and answers so that the host goes on.
 #[derive(Default)]
-struct Recorder(Vec<(Vec<String>, String)>);
+struct Recorder {
+    sent: Vec<(Vec<String>, String)>,
+    /// The subcommand that a stop signal interrupts.
+    interrupt: Option<&'static str>,
+}
 
 impl Runner for Recorder {
     fn run(&mut self, cmd: &Cmd) -> Result<Done, RunError> {
@@ -47,8 +52,14 @@ impl Runner for Recorder {
             _ => "",
         };
         let stdin = cmd.get_stdin().map_or(&[][..], |s| s.expose());
-        self.0
+        let interrupted = self
+            .interrupt
+            .is_some_and(|name| args.iter().any(|a| a == name));
+        self.sent
             .push((args, String::from_utf8(stdin.to_vec()).unwrap()));
+        if interrupted {
+            return Err(RunError::Interrupted(Stop::Interrupt));
+        }
         Ok(Done {
             code: Some(0),
             stdout: stdout.into(),
@@ -64,7 +75,7 @@ impl Runner for Recorder {
 impl Recorder {
     /// The arguments after the subcommand `name`, and the stdin, of the one command that has it.
     fn sent(&self, name: &str) -> (&[String], &str) {
-        let mut found = self.0.iter().filter_map(|(args, stdin)| {
+        let mut found = self.sent.iter().filter_map(|(args, stdin)| {
             let at = args.iter().position(|a| a == name)?;
             Some((&args[at + 1..], stdin.as_str()))
         });
@@ -175,7 +186,7 @@ fn run_is_read_as_the_host_settings() {
             owners: &bench.owners(),
             work: &work,
             unit: "example-unit",
-            exec: Cmd::new("exec"),
+            exec: || Cmd::new("exec"),
         };
         check_run(inputs, UNIX_EPOCH, &mut runner, &mut Vec::new());
 
@@ -249,6 +260,53 @@ fn stop_and_the_isolation_probe_are_read() {
         container::probe(&bench.settings(), &image, variant, &seccomp, &mut runner).unwrap();
         let (args, _) = runner.sent("isolation-probe");
         assert_eq!(strict(args, systempaths), want);
+    }
+}
+
+/// An interrupted `run` is followed by the `stop-check` that names its results file.
+#[test]
+fn stop_check_is_read_after_an_interrupted_run() {
+    let bench = Bench::new(HostBed::Container, "claude");
+    let (settings, work) = (bench.settings(), bench.work());
+    write_state(&work, TokenState::Real).unwrap();
+    let mut runner = Recorder {
+        interrupt: Some("run"),
+        ..Recorder::default()
+    };
+    let inputs = CheckRun {
+        settings: &settings,
+        owners: &bench.owners(),
+        work: &work,
+        unit: "example-unit",
+        exec: || Cmd::new("exec"),
+    };
+    check_run(inputs, UNIX_EPOCH, &mut runner, &mut Vec::new());
+
+    let saved = work.path().join("results/check-19700101-000000.txt");
+    let (args, stdin) = runner.sent("stop-check");
+    assert_eq!(
+        strict(args, stop_check_arguments),
+        saved.to_str(),
+        "{args:?}"
+    );
+    assert_eq!(stdin, "");
+}
+
+/// The refusal of a second `run` names the program and unit that the host execs.
+#[test]
+fn the_refusal_names_the_host_s_program_and_unit() {
+    for (bed, exec) in [(Bed::Container, container::exec()), (Bed::Pod, pod::exec())] {
+        let args: Vec<_> = exec
+            .get_args()
+            .iter()
+            .map(|a| a.to_str().unwrap())
+            .collect();
+        let (program, unit) = (args.last().unwrap(), bed.unit_name());
+        assert!(args.contains(&unit), "{args:?}");
+        let message = check_record::Refusal::Running(None).message(bed, unit);
+        assert!(message.contains(&format!("{unit} ")), "{message}");
+        let command = format!(" {program} stop-check");
+        assert!(message.ends_with(&command), "{message}");
     }
 }
 

@@ -6,9 +6,10 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::files::{create_new, make_dir};
-use crate::runner::{Cmd, Runner};
+use crate::runner::{Cmd, RunError, Runner};
 use crate::secrets::{Owners, Step};
 use crate::settings::{Mode, Settings};
+use crate::signal::Stop;
 use crate::teardown::say;
 use crate::token_copy::read_state;
 use crate::work::WorkDir;
@@ -17,14 +18,15 @@ use crate::work::WorkDir;
 const MEASURED_VERSIONS: &str = "/stage/measured-versions";
 
 /// What [`check_run`] runs with.
+#[derive(Clone, Copy)]
 pub struct CheckRun<'a> {
     pub settings: &'a Settings,
     pub owners: &'a Owners,
     pub work: &'a WorkDir,
     pub unit: &'a str,
-    /// The command that runs the unit's program, such as `docker exec -i <unit> <program>`. The
-    /// arguments of the run follow.
-    pub exec: Cmd,
+    /// Makes the command that runs the unit's program, such as `docker exec -i <unit> <program>`.
+    /// The arguments follow.
+    pub exec: fn() -> Cmd,
 }
 
 /// Runs the checks once and returns the program's exit code. It is 1, with a line that says why,
@@ -72,7 +74,7 @@ fn run(
     let mut saved = file.try_clone().map_err(cannot_use)?;
 
     let started = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z");
-    let mut cmd = exec
+    let mut cmd = exec()
         .args(["run", "--bed", settings.bed.as_str()])
         .args(["--mode", settings.mode.as_str()])
         .args(["--token-state", token_state])
@@ -87,9 +89,12 @@ fn run(
         // `stdin` has refused opencode mode without a model.
         cmd = cmd.args(["--model", settings.model.as_deref().unwrap_or_default()]);
     }
-    let done = runner
-        .run(&cmd.stdin(stdin).save(file))
-        .map_err(|e| e.to_string())?;
+    let done = runner.run(&cmd.stdin(stdin).save(file));
+    // The signal ended the exec client here, which does not end the run in the unit.
+    if let Err(RunError::Interrupted(stop)) = &done {
+        stop_check(exec, &path, *stop, runner, out);
+    }
+    let done = done.map_err(|e| e.to_string())?;
     // First, so that it is said however the run ended.
     if let Some(e) = &done.unsaved {
         say(out, format!("{} is incomplete: {e}", path.display()));
@@ -112,6 +117,32 @@ fn run(
         ));
     }
     Ok(code)
+}
+
+/// Asks the unit to end the check run that saves as `saved_as`, and no other. A failure is only a
+/// warning, so that the exit code stays the signal's.
+fn stop_check(
+    exec: fn() -> Cmd,
+    saved_as: &Path,
+    stop: Stop,
+    runner: &mut dyn Runner,
+    out: &mut dyn Write,
+) {
+    say(
+        out,
+        format_args!("{stop}: ending the check run in the unit"),
+    );
+    // As in a cleanup: a signal that arrived while no command ran must not take this one.
+    runner.take_stop();
+    let cmd = exec().args(["stop-check", "--saved-as"]).args([saved_as]);
+    if let Err(e) = runner.check(&cmd) {
+        say(
+            out,
+            format_args!(
+                "WARNING: {e}; the check run may still go on in the unit; `down` then `up` clears it"
+            ),
+        );
+    }
 }
 
 /// Makes the directory of the results if it is missing. A link or a file there is an error.

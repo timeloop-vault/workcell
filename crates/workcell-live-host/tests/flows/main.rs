@@ -24,5 +24,6 @@ mod seccomp;
 mod secrets;
 mod signals;
 mod stage;
+mod stop_check;
 mod teardown;
 mod token_copy;

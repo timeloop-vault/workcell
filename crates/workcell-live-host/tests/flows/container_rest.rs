@@ -31,7 +31,7 @@ fn journal() -> &'static str {
 }
 
 /// The image, then each variant with its answer and that of the journal.
-fn probe_script(u: &Unit, masked: Answer, log: Answer) -> Vec<Line> {
+pub fn probe_script(u: &Unit, masked: Answer, log: Answer) -> Vec<Line> {
     let unconfined = " --security-opt systempaths=unconfined";
     vec![
         our_image(),

@@ -154,7 +154,7 @@ fn try_check(ctx: &Ctx, runner: &mut dyn Runner, out: &mut dyn Write) -> Result<
         Claim::Absent => return Err(format!("pod {POD} does not exist; run up")),
         Claim::Foreign(why) | Claim::Unknown(why) => return Err(why),
     }
-    check_unit(ctx, POD, pod::exec(), runner, out)
+    check_unit(ctx, POD, pod::exec, runner, out)
 }
 
 /// `down` (D1-D4).

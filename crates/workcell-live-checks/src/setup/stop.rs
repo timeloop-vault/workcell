@@ -192,13 +192,13 @@ pub(crate) fn inner() -> u8 {
 pub(crate) fn run(out: &mut dyn io::Write) -> u8 {
     let redactor = Redactor::default();
     let mut output = Output::new(&redactor, out);
-    let serve = guarded(INNER, &mut output);
-    let forge = guarded(forge::STOP_INNER, &mut output);
+    let serve = guarded(&[INNER.to_owned()], &mut output);
+    let forge = guarded(&[forge::STOP_INNER.to_owned()], &mut output);
     if serve == 0 { forge } else { serve }
 }
 
-fn guarded(inner: &str, output: &mut Output<'_>) -> u8 {
-    let exit = sys::guarded(Identity::Root, &[inner.to_owned()], &mut |line| {
+pub(super) fn guarded(args: &[String], output: &mut Output<'_>) -> u8 {
+    let exit = sys::guarded(Identity::Root, args, &mut |line| {
         output.emit(line);
     });
     match exit {

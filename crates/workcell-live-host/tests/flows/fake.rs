@@ -18,6 +18,8 @@ pub enum Answer {
     NoStart,
     /// A stop signal interrupts the command.
     Interrupted(Stop),
+    /// As `Interrupted`, and then the second signal arrives while no command runs.
+    InterruptedThenStop(Stop, Stop),
     /// Exit code 0, and then a stop signal arrives while no command runs.
     ThenStop(Stop),
 }
@@ -130,6 +132,10 @@ impl Runner for Fake {
                 source: std::io::ErrorKind::NotFound.into(),
             }),
             Answer::Interrupted(stop) => Err(RunError::Interrupted(stop)),
+            Answer::InterruptedThenStop(stop, next) => {
+                self.signal(next);
+                Err(RunError::Interrupted(stop))
+            }
             Answer::ThenStop(stop) => {
                 self.signal(stop);
                 Ok(done(0, ""))
