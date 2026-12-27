@@ -4,6 +4,8 @@
 - Date: 2026-12-23
 - Amended: 2026-12-23 (ADR-0037, Accepted: the `profile` key, the forge-git network list and git
   protocol, one settings file per run and profile)
+- Amended: 2026-12-27 (ADR-0040, Accepted: `metadata` and `timeout` also apply to `call: http`;
+  its writes whose outcome is unknown are not run again)
 
 ## Context
 

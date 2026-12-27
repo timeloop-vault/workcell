@@ -303,7 +303,7 @@ the container. `serve` refuses to start when the engine config has a `git_route`
 not resolve to 127.0.0.1 only (10 s limit), whether or not `serve` launches the gateway (ADR-0037,
 D3). The generated route ran under srt in container mode against a fake forge (ADR-0037, "Live
 results"). Not measured: a real forge. Not built: the API route listener and the HTTP step that
-would call it (design in [ADR-0040](adr/0040-http-step.md), Proposed). Every
+would call it (design in [ADR-0040](adr/0040-http-step.md), Accepted). Every
 generated gateway file normalises paths (ADR-0026, rule 2). agentgateway 1.8.1 takes that setting
 for the whole file only, so it applies to the model listener too (ADR-0037, D3).
 
@@ -1333,7 +1333,7 @@ covered by tests: the command step, the workspace (Figure 14), the three sandbox
 route and the `.git` protection against agent steps
 ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). Clone and push
 ran live through the built parts in container mode and in pod mode. Not built: the API route and
-the HTTP step (design in [ADR-0040](adr/0040-http-step.md), Proposed).
+the HTTP step (design in [ADR-0040](adr/0040-http-step.md), Accepted).
 
 ```mermaid
 flowchart LR
@@ -1947,7 +1947,7 @@ policy (ADR-0013).
   ran under srt in container mode on 2026-12-23 (ADR-0037, "Live results"). The live bed's checks 9
   (git route) and 10 (`.git` protection) are permanent and passed there, and in pod mode on
   2026-12-24. Still open: a real forge, and the API route with the HTTP step (design in
-  [ADR-0040](adr/0040-http-step.md), Proposed; not built).
+  [ADR-0040](adr/0040-http-step.md), Accepted; not built).
 - **Forge route exposure.** The forge routes are unauthenticated loopback listeners, so any
   process in the container outside srt can use them
   ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).

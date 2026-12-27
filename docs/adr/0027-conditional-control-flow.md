@@ -4,6 +4,8 @@
 - Date: 2026-12-21
 - Amended: 2026-12-21 (ADR-0028, Accepted: `for`, `try` and `wait` run; data flow on `do`, `for` and
   `try`; `then: exit` in a `for` body ends the pass)
+- Amended: 2026-12-27 (ADR-0040, Accepted: an HTTP step's write whose outcome is unknown is not
+  run again when a started step is resumed)
 
 ## Context
 

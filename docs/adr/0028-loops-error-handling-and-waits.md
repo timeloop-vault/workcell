@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-21
+- Amended: 2026-12-27 (ADR-0040, Accepted: `$error.status`; the type `interrupted`, Workcell's
+  own; an HTTP step's write whose outcome is unknown is not run again)
 
 ## Context
 

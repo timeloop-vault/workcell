@@ -1,6 +1,6 @@
 # 0040. The HTTP step: `call: http`
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-27
 
 ## Context
@@ -437,9 +437,8 @@ Which accepted ADRs this extends or departs from. None is superseded.
 | ADR-0034, `metadata` and `timeout` on `run` only | Both also apply to `call: http`. |
 | ADR-0034, section 6 | Departs: an outcome-unknown write does not run again. |
 
-While this ADR is Proposed it binds nothing, and those ADRs stay as they are. The change that sets
-it to Accepted adds a dated `Amended:` line to ADR-0014, ADR-0027, ADR-0028 and ADR-0034, as the
-[ADR index](README.md) describes.
+ADR-0014, ADR-0027, ADR-0028 and ADR-0034 each carry a dated `Amended:` line that names this ADR,
+as the [ADR index](README.md) describes.
 
 Follow-ups:
 
