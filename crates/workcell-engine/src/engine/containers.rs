@@ -4,9 +4,8 @@ use serde_json::{Value, json};
 use workcell_workflow::path::for_pass_path;
 
 use super::failure::Failure;
-use super::{
-    EngineError, Frame, LocalEngine, Next, RunCtx, apply_flow, next_attempt, step_event, task_input,
-};
+use super::walk::{Frame, Next, RunCtx, apply_flow, next_attempt, task_input};
+use super::{EngineError, LocalEngine, step_event};
 use crate::events::{ForStarted, StepStarted};
 use crate::executor::{StepError, StepExecutor};
 use crate::expr::{self, Site};

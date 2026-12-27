@@ -4,7 +4,8 @@ use serde_json::Value;
 use workcell_workflow::path::{catch_list_path, try_attempt_path};
 
 use super::containers::TryState;
-use super::{EngineError, Frame, LocalEngine, Next, RunCtx, RunOutcome, run_event, step_event};
+use super::walk::{Frame, Next, RunCtx};
+use super::{EngineError, LocalEngine, RunOutcome, run_event, step_event};
 use crate::events::{CatchAction, CaughtFailure, ErrorCaught, ErrorObject, RunFailed, StepFailed};
 use crate::executor::{StepError, StepErrorKind, StepExecutor};
 

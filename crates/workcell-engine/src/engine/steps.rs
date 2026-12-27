@@ -6,9 +6,8 @@ use serde_json::{Value, json};
 
 use super::failure::abort_run;
 use super::scope::{resolve_command, resolve_field, resolve_text};
-use super::{
-    EngineError, LocalEngine, Next, RunCtx, apply_flow, next_attempt, step_event, task_input,
-};
+use super::walk::{Next, RunCtx, apply_flow, next_attempt, task_input};
+use super::{EngineError, LocalEngine, step_event};
 use crate::command::CommandRequest;
 use crate::event_log::{Event, EventKind, EventLog, NewEvent};
 use crate::events::{StepCompleted, StepStarted, SwitchDecision, read};
