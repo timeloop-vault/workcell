@@ -121,7 +121,7 @@ fn new_since(
 
 /// Removes the workspace: its contents as the harness uid, which made them, then the directory as
 /// the serve uid, which owns it.
-fn remove_workspace() -> bool {
+pub(super) fn remove_workspace() -> bool {
     let exists = || Path::new(WORKSPACE).try_exists();
     if matches!(exists(), Ok(false)) {
         return true;

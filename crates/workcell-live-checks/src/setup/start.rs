@@ -19,7 +19,7 @@ use crate::checks::API_TOKEN_FILE;
 use crate::checks::c7::helper;
 use crate::http::{self, HttpError, Request};
 use crate::identity::{Identity, serve_with_caps};
-use crate::procs::Procs;
+use crate::procs::{ProcError, Procs};
 use crate::redact::Redactor;
 use crate::run::Output;
 use crate::settings::Mode;
@@ -292,7 +292,16 @@ fn already_started() -> Result<bool, Failure> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(early(format!("cannot read {PID_FILE}: {e}"))),
     };
-    Ok(pid_of(&text).is_some_and(|pid| Path::new(&format!("/proc/{pid}")).is_dir()))
+    holds_live(&Procs::default(), &text).map_err(|e| early(e.to_string()))
+}
+
+/// Whether the pid of the pid file is that of a process that runs. A zombie is gone: process 1 of
+/// a pod reaps nothing, so a dead serve stays one.
+fn holds_live(procs: &Procs, text: &str) -> Result<bool, ProcError> {
+    let Some(pid) = pid_of(text) else {
+        return Ok(false);
+    };
+    Ok(procs.stat(pid)?.is_some_and(|stat| stat.is_running()))
 }
 
 fn gather(mode: Mode) -> Result<Facts, Failure> {
@@ -632,6 +641,19 @@ mod tests {
         refused(c, &|f| f.gateway_reads_token = false, SECRET);
         refused(c, &|f| f.claude = None, "claude not found");
         refused(Mode::Opencode, &|f| f.opencode_executable = false, OPENCODE);
+    }
+
+    #[test]
+    fn a_pid_file_that_names_a_zombie_is_stale() {
+        let root = workcell_testkit::TempDir::new("start-zombie");
+        let procs = Procs::new(root.path());
+        std::fs::create_dir(root.join("7")).unwrap();
+        for (state, live) in [('S', true), ('Z', false), ('X', false)] {
+            let stat = format!("7 (workcell) {state} 1 7 7{} 100 0\n", " 0".repeat(15));
+            std::fs::write(root.join("7/stat"), stat).unwrap();
+            assert_eq!(holds_live(&procs, "7\n").unwrap(), live, "{state}");
+        }
+        assert!(!holds_live(&procs, "8\n").unwrap());
     }
 
     #[test]

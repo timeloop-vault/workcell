@@ -903,11 +903,15 @@ are in `forge/tests.rs` and the test module of `setup/forge.rs`.
 ### A stopped check run
 
 New rows: the old scripts did not end a run in the unit. Not proven live yet. Unit tests are in
-`setup/stop_check/tests.rs`, `check_record.rs`, `cli/contract.rs` and the host crate's
-`tests/flows/stop_check.rs`.
+`setup/stop_check/tests.rs`, `setup/stop_check/tests/runs.rs`, `setup/stop_check/serve.rs`,
+`run.rs`, `check_record.rs`, `cli/contract.rs` and the host crate's `tests/flows/stop_check.rs`.
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
 | --- | --- | --- | --- | --- |
 | G-SC-01 | a stop signal during a check run runs `stop-check` for that run; its failure only warns and keeps the exit code | setup | `check_run::check_run` (`every_stop_signal_ends_the_run_in_the_unit`, `a_stop_check_that_fails_warns_and_keeps_the_exit_code`) | new |
 | G-SC-02 | `stop-check` ends the recorded run and what it started, never `serve`, the gateway or the forge; the run is proven by pid and start time | setup | `setup::stop_check` (`the_run_and_its_members_are_ended_and_nothing_else`, `with_saved_as_only_that_run_is_ended`, `a_signal_reaches_only_the_very_process`) | new |
 | G-SC-03 | `run` refuses while another run is going, and names the command that ends it; it also refuses while processes of a gone run's session are left | setup | `check_record::claim` (`a_held_lock_refuses_and_a_cleared_record_does_not`, `a_reused_pid_and_survivors_are_signalled_by_nothing`, `the_refusal_names_the_host_s_program_and_unit`) | new |
+| G-SC-04 | after the run, `stop-check` ends what `serve` runs for it, also what appears later, and nothing else; then it clears the record | setup | `setup::stop_check::serve::end_runs` (`a_run_and_what_is_below_it_end_and_nothing_else`, `a_step_that_appears_later_is_ended_too`, `a_run_that_is_ended_while_it_still_goes_is_swept_after`) | new |
+| G-SC-05 | a workflow run that was active before the check run is left alone; if that is not known, nothing is signalled and the record stays | setup | `setup::stop_check::serve` (`what_is_going_before_the_checks`, `a_run_that_was_going_before_is_left_alone`, `with_an_unknown_baseline_nothing_is_signalled_and_the_record_stays`) | new |
+| G-SC-06 | a `serve` that is down is started again; a failure keeps the record, and `run` refuses a cut-off run with the `stop-check` command | setup | `setup::stop_check`, `check_record::claim` (`a_serve_that_is_down_is_started_again_and_a_failure_keeps_the_record`) | new |
+| G-SC-07 | `run` removes leftovers once, before check 1; a failed removal changes no verdict; a process group left alive starts no check | setup | `run::run` (`leftovers_are_cleared_once_before_check_1_and_a_failure_changes_no_verdict`) | new |

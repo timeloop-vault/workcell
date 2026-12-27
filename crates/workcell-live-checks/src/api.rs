@@ -143,6 +143,16 @@ impl Api {
         Ok(http::send_with_connect_timeout(&request, connect_seconds)?.status)
     }
 
+    /// `GET /v1/runs`: every run serve knows, with its state.
+    ///
+    /// # Errors
+    ///
+    /// When there is no answer, or it is not a 200 with a list of runs.
+    pub fn list_runs(&self, connect_seconds: u32) -> Result<Vec<(String, RunState)>, ApiError> {
+        let request = self.request("GET", self.base.clone(), None);
+        parse_list(&http::send_with_connect_timeout(&request, connect_seconds)?)
+    }
+
     fn start_request(&self, workflow: &str, run_id: &str, input: Option<&Value>) -> Request {
         let mut body = json!({"workflow": workflow, "run_id": run_id});
         if let Some(input) = input {
@@ -252,6 +262,26 @@ fn parse_run(response: &Response, expected: u16) -> Result<Run, ApiError> {
     Ok(Run { state, body })
 }
 
+/// Every id is one that `POST /v1/runs` takes.
+fn parse_list(response: &Response) -> Result<Vec<(String, RunState)>, ApiError> {
+    if response.status != 200 {
+        return Err(ApiError::Status {
+            status: response.status,
+            code: String::new(),
+        });
+    }
+    let body: Value = serde_json::from_slice(&response.body).map_err(|_| ApiError::BadRun)?;
+    let runs = body["runs"].as_array().ok_or(ApiError::BadRun)?;
+    runs.iter()
+        .map(|run| {
+            let id = run["run_id"].as_str().ok_or(ApiError::BadRun)?;
+            check_run_id(id)?;
+            let state = run["state"].as_str().and_then(RunState::parse);
+            Ok((id.to_owned(), state.ok_or(ApiError::BadRun)?))
+        })
+        .collect()
+}
+
 /// The events of `run_id` from serve's database, in order. The database is opened read-only, so
 /// that serve, which has it open, is not disturbed.
 ///
@@ -338,6 +368,18 @@ mod tests {
                 Err(ApiError::BadRun)
             ));
         }
+    }
+
+    #[test]
+    fn lists() {
+        let body = r#"{"runs":[{"run_id":"a","state":"running"},{"run_id":"b","state":"failed"}]}"#;
+        let runs = parse_list(&response(200, body)).unwrap();
+        let expected = [("a", RunState::Running), ("b", RunState::Failed)];
+        assert_eq!(runs, expected.map(|(id, state)| (id.to_owned(), state)));
+        for bad in ["{}", r#"{"runs":[{"run_id":"a b","state":"running"}]}"#] {
+            assert!(parse_list(&response(200, bad)).is_err(), "{bad}");
+        }
+        assert!(parse_list(&response(500, body)).is_err());
     }
 
     #[test]

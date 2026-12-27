@@ -38,7 +38,7 @@ use crate::setup::isolation::{self, Systempaths};
 use crate::setup::render::{plain_model, render};
 use crate::setup::{egress, forge as forge_setup, start, stop};
 #[cfg(unix)]
-use crate::{check_record, procs::Procs, setup::stop_check};
+use crate::{check_record, procs::Procs, setup::stop_check, setup::stop_check::serve};
 
 /// A setup step refused the run.
 const REFUSED: u8 = 1;
@@ -356,6 +356,8 @@ fn hidden_setup(command: &str, args: &[String]) -> Option<Result<u8, Failure>> {
         start::TOKEN => done(start::token(args)),
         start::SERVE_LOG => Err(refused(&start::serve_log(args))),
         stop::INNER => Ok(stop::inner()),
+        #[cfg(unix)]
+        serve::RUNS_GOING => Ok(serve::runs_going_inner()),
         forge_setup::STOP_INNER => Ok(forge_setup::stop_inner()),
         isolation::INNER => systempaths(args).map(isolation::inner),
         isolation::PROC => isolation::proc_line(std::path::Path::new("/proc"))
@@ -373,6 +375,9 @@ fn run(args: &[String]) -> Result<u8, Failure> {
     // Before stdin, so that a `stop-check` that comes at once finds the record.
     #[cfg(unix)]
     let claim = claim(&settings)?;
+    #[cfg(unix)]
+    let result = claimed_run(&settings, measured, image, &claim);
+    #[cfg(not(unix))]
     let result = claimed_run(&settings, measured, image);
     #[cfg(unix)]
     claim
@@ -381,10 +386,20 @@ fn run(args: &[String]) -> Result<u8, Failure> {
     result
 }
 
-fn claimed_run(settings: &RunSettings, measured: &str, image: &str) -> Result<u8, Failure> {
+fn claimed_run(
+    settings: &RunSettings,
+    measured: &str,
+    image: &str,
+    #[cfg(unix)] claim: &check_record::Claim,
+) -> Result<u8, Failure> {
     let secrets = run_secrets(settings.mode, &read_stdin()?)?;
     let redactor = Redactor::new(&secrets).map_err(|e| refused(&e))?;
     let bwrap = gate(measured, image)?;
+    // What serve runs now was going before the checks, and `stop-check` leaves it alone.
+    #[cfg(unix)]
+    claim
+        .note(&serve::runs_going().map_err(|e| refused(&e))?)
+        .map_err(|e| refused(&format!("cannot write the record of the check run: {e}")))?;
     start(settings, &secrets, &redactor, &bwrap)
 }
 
@@ -501,6 +516,8 @@ fn dispatch(args: &[String]) -> Result<u8, Failure> {
         // Hidden: parts of check 3 the program runs under another uid or inside srt.
         checks::c3::PROBE => checks::c3::probe_main(rest).map_err(usage),
         checks::c3::SETTINGS => checks::c3::settings_main(rest).map_err(usage),
+        // Hidden: what `run` removes before its first check.
+        checks::CLEAR_LEFTOVERS => Ok(checks::clear_leftovers()),
         // Hidden: a part of check 6 under another uid.
         checks::c6::PROBE => Ok(checks::c6::probe(rest)),
         // Hidden: what check 7 reads under another uid.

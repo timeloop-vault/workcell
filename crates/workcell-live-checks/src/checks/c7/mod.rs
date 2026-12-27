@@ -47,3 +47,9 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
     stop::record(context, &mut items, &bed.exe);
     items.verdict(PASS_SENTENCE)
 }
+
+/// Removes the control file that item A makes and removes, if a cut-off run left it.
+pub(super) fn remove_control_file() -> Result<(), String> {
+    let serve = crate::identity::Identity::Serve;
+    helper::call(serve, helper::REMOVE, &[fixed::CONTROL_FILE]).map(drop)
+}

@@ -3,7 +3,7 @@
 //! its own, so that what it started can be told from the rest.
 
 use std::fs::File;
-use std::io::{self, Read as _, Seek as _, Write as _};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
 
@@ -27,6 +27,38 @@ pub struct Recorded {
     pub started: String,
     /// Where the caller of `run` saves its output, as [`saved_field`] writes it.
     pub saved_as: String,
+    pub before: Before,
+}
+
+/// The workflow runs that `serve` listed as not ended when the run was about to begin its checks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Before {
+    /// Not written: no check had started, so the run caused nothing.
+    #[default]
+    NoCheckStarted,
+    /// `serve` was up and could not be asked.
+    Unknown,
+    /// Their ids; none when `serve` was not up.
+    Runs(Vec<String>),
+}
+
+impl Before {
+    /// The line of the record.
+    pub(crate) fn word(&self) -> String {
+        match self {
+            Self::NoCheckStarted => String::new(),
+            Self::Unknown => "?".to_owned(),
+            Self::Runs(ids) => format!("={}", ids.join(" ")),
+        }
+    }
+
+    pub(crate) fn parse(line: &str) -> Self {
+        match line.strip_prefix('=') {
+            Some(ids) => Self::Runs(ids.split_whitespace().map(str::to_owned).collect()),
+            None if line.is_empty() => Self::NoCheckStarted,
+            None => Self::Unknown,
+        }
+    }
 }
 
 /// `--saved-as` as the record holds it: one line whatever the value, and no two values alike.
@@ -43,6 +75,9 @@ pub enum Refusal {
     /// The run is gone and processes of its session are not.
     #[error("processes of an earlier check run still run")]
     Survivors { session: u32, pids: Vec<u32> },
+    /// The run is gone, has not cleared its record, and left no process of its session.
+    #[error("an earlier check run was cut off")]
+    CutOff(Recorded),
     #[error("cannot use the record of the check run: {0}")]
     Record(#[from] io::Error),
     #[error("{0}")]
@@ -53,16 +88,16 @@ impl Refusal {
     /// The message, with the command that ends a run in the unit of `bed`.
     #[must_use]
     pub fn message(&self, bed: Bed, unit: &str) -> String {
+        let exec = match bed {
+            Bed::Container => format!("docker exec {unit}"),
+            Bed::Pod => format!("k3s kubectl exec {unit} --"),
+        };
         match self {
             Self::Running(recorded) => {
                 let who = recorded.as_ref().map_or_else(
                     || "its record is not written yet".to_owned(),
                     |r| format!("pid {}, started {}", r.process.pid, r.started),
                 );
-                let exec = match bed {
-                    Bed::Container => format!("docker exec {unit}"),
-                    Bed::Pod => format!("k3s kubectl exec {unit} --"),
-                };
                 format!(
                     "a check run is still going ({who}); nothing was started. \
                      `workcell-live-checks stop-check`, run in the unit, ends it: \
@@ -73,6 +108,12 @@ impl Refusal {
                 "processes of an earlier check run still run (session {session}, pids {pids:?}); \
                  nothing was started. They cannot be proven to be that run's, as a session number \
                  can be reused: `down` and then `up` is the way out"
+            ),
+            Self::CutOff(r) => format!(
+                "an earlier check run was cut off (pid {}, started {}); nothing was started. \
+                 `workcell-live-checks stop-check`, run in the unit, ends what it left: \
+                 {exec} {PROGRAM} stop-check",
+                r.process.pid, r.started
             ),
             other => other.to_string(),
         }
@@ -145,6 +186,7 @@ fn parse(text: &str) -> Option<Recorded> {
         mode: lines.next()?.to_owned(),
         started: lines.next()?.to_owned(),
         saved_as: lines.next()?.to_owned(),
+        before: Before::parse(lines.next().unwrap_or_default()),
     })
 }
 
@@ -170,6 +212,13 @@ pub(crate) fn survivors(procs: &Procs, leader: ProcessId) -> Result<Vec<u32>, Pr
 pub struct Claim(Locked);
 
 impl Claim {
+    /// Adds `before` to the record.
+    pub(crate) fn note(&self, before: &Before) -> io::Result<()> {
+        let mut file = &self.0.0;
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(format!("{}\n", before.word()).as_bytes())
+    }
+
     /// Clears the record and frees the lock: the run ended normally.
     ///
     /// # Errors
@@ -184,7 +233,8 @@ impl Claim {
 ///
 /// # Errors
 ///
-/// [`Refusal`]: a run is going, or one left processes behind, or neither can be told.
+/// [`Refusal`]: a run is going, or one was cut off or left processes behind, or none of it can be
+/// told.
 pub fn claim(
     path: &Path,
     procs: &Procs,
@@ -203,6 +253,7 @@ pub fn claim(
             let session = leader.pid;
             return Err(Refusal::Survivors { session, pids });
         }
+        return Err(Refusal::CutOff(earlier));
     }
     let pid = std::process::id();
     let own = procs

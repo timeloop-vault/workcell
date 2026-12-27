@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, getuid, kill_process_group};
 
+use crate::checks;
 use crate::guard::{Step, next_step};
 use crate::identity::Identity;
 use crate::procs::Procs;
@@ -380,6 +381,12 @@ impl Children for Processes {
             |child| self.kill(child),
         )
         .unwrap_or(ChildExit::Signal)
+    }
+
+    fn clear_leftovers(&mut self, line: &mut dyn FnMut(&[u8])) -> ChildExit {
+        let args = [checks::CLEAR_LEFTOVERS.to_owned()];
+        self.guarded(Identity::Root, &args, "", line)
+            .unwrap_or(ChildExit::Signal)
     }
 
     fn check(

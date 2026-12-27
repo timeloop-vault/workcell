@@ -4,11 +4,13 @@
 //! serve, what is below it (its gateway) and `stop-check` itself are never members; the forge,
 //! which no run starts, is in none of the run's groups. A serve that check 7 is just restarting,
 //! and which has not yet written its pid file or become `workcell`, does count as a member and is
-//! ended; the next change starts serve again. Root has no `CAP_KILL` in the unit, so each member is
-//! signalled as its own uid. With `--saved-as` it acts only on the run that was told that path.
-//! There is no deadline: what stays ends in the hang guard.
+//! ended. Root has no `CAP_KILL` in the unit, so each member is signalled as its own uid. With
+//! `--saved-as` it acts only on the run that was told that path. Then what `serve` runs for the
+//! check run is ended (`serve.rs`), and only then is the record cleared. There is no deadline: what
+//! stays ends in the hang guard.
 
 use std::collections::{BTreeSet, HashSet};
+use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -17,7 +19,10 @@ use std::time::Duration;
 
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 
+use self::serve::{Real, Serve};
 use super::{drop_to, stop};
+
+pub(crate) mod serve;
 use crate::check_record::{self, Recorded};
 use crate::procs::{ProcError, ProcessId, Procs, Stat};
 use crate::redact::Redactor;
@@ -288,6 +293,7 @@ fn end_stopped(
 /// `true` when no run that was asked for, and nothing of one, is left.
 fn stop_check(
     unit: &Unit<'_>,
+    serve: &mut dyn Serve,
     signal: &mut Signaller<'_>,
     say: &mut dyn FnMut(String),
 ) -> Result<bool, String> {
@@ -329,17 +335,18 @@ fn stop_check(
                     .to_owned(),
             );
         };
-        let Some(Recorded { process, .. }) = recorded else {
+        let Some(gone) = recorded else {
             say(none.to_owned());
             return Ok(true);
         };
+        let process = gone.process;
         say(format!(
             "stop-check: the recorded check run (pid {}) is gone",
             process.pid
         ));
         let pids = check_record::survivors(&unit.procs, process).map_err(proc)?;
         if pids.is_empty() {
-            return Ok(true);
+            return after(unit, &file, &gone, serve, signal, say);
         }
         say(format!(
             "stop-check: processes of its session still run (pids {pids:?}); they cannot be \
@@ -365,13 +372,35 @@ fn stop_check(
         "stop-check: ending the check run pid {} (mode {mode}, started {started})",
         process.pid
     ));
-    let clean = end(unit, process, status.uid[0], signal, say)?;
-    // With something left, the record stays: the next `run` then refuses. A lock that is held is
-    // that of a new run, whose record it is.
-    if clean && let Some(_held) = check_record::lock(&file).map_err(io)? {
-        file.set_len(0).map_err(io)?;
+    // With something left, the record stays: the next `run` then refuses.
+    if !end(unit, process, status.uid[0], signal, say)? {
+        return Ok(false);
     }
-    // What comes after the run has ended (serve's restart, the leftovers of the checks) goes here.
+    let Some(_held) = check_record::lock(&file).map_err(io)? else {
+        return Err("a check run holds the lock; run stop-check again".to_owned());
+    };
+    // Read again: the run may have added to it until it was stopped.
+    match check_record::read(&file).map_err(io)? {
+        Some(recorded) => after(unit, &file, &recorded, serve, signal, say),
+        None => Ok(true),
+    }
+}
+
+/// What is left once the check run itself is gone; the record is cleared when all of it is done.
+/// The caller holds the lock.
+fn after(
+    unit: &Unit<'_>,
+    file: &File,
+    gone: &Recorded,
+    serve: &mut dyn Serve,
+    signal: &mut Signaller<'_>,
+    say: &mut dyn FnMut(String),
+) -> Result<bool, String> {
+    let clean = serve::end_runs(unit, gone, serve, signal, say)?;
+    if clean {
+        file.set_len(0)
+            .map_err(|e| format!("cannot clear {}: {e}", unit.record.display()))?;
+    }
     Ok(clean)
 }
 
@@ -389,6 +418,7 @@ pub(crate) fn inner(saved_as: Option<&str>) -> u8 {
         .and_then(|exe| {
             stop_check(
                 &unit,
+                &mut Real { exe: &exe },
                 &mut |process, uid, signal| signal_as(&exe, process, uid, signal),
                 &mut |line| println!("{line}"),
             )

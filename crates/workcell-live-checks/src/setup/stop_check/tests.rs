@@ -9,6 +9,9 @@ use std::process::Child;
 use workcell_testkit::TempDir;
 
 use super::*;
+use crate::api::RunState;
+
+mod runs;
 
 /// A process that every fake `/proc` has at start 100.
 fn id(pid: u32) -> ProcessId {
@@ -78,7 +81,7 @@ impl Fake {
             saved_as,
         };
         let mut lines = Vec::new();
-        let done = stop_check(&unit, signal, &mut |line| lines.push(line));
+        let done = stop_check(&unit, &mut NoServe, signal, &mut |line| lines.push(line));
         (done, lines)
     }
 
@@ -88,6 +91,19 @@ impl Fake {
             self.end(process.pid);
         }
         true
+    }
+}
+
+/// These records say that no check had started, so serve is not to be asked anything.
+struct NoServe;
+
+impl Serve for NoServe {
+    fn restart(&mut self, _: &str, _: &mut dyn FnMut(String)) -> Result<(), String> {
+        panic!("restarted");
+    }
+
+    fn runs(&mut self) -> Result<Option<Vec<(String, RunState)>>, String> {
+        panic!("asked");
     }
 }
 
@@ -194,7 +210,9 @@ fn a_reused_pid_and_survivors_are_signalled_by_nothing() {
     let (done, lines) = fake.stop_check(None, &mut none);
     assert_eq!(done, Ok(true));
     assert!(lines[0].ends_with("is gone"), "{lines:?}");
+    assert!(fake.cleared());
 
+    fake.record(earlier, Some("/r/one"));
     fake.end(50);
     fake.add(51, 1, 50, 1000, "left");
     for asked in [None, Some("/r/one")] {
@@ -337,6 +355,7 @@ fn the_run_and_its_members_are_ended_and_nothing_else() {
 
     let done = stop_check(
         &unit,
+        &mut NoServe,
         &mut |process, _, signal| signal_process(&Procs::default(), process, signal),
         &mut |line| lines.push(line),
     );

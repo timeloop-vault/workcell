@@ -27,6 +27,22 @@ pub(crate) use c9::{PROBE as C9_PROBE, probe_main as c9_probe};
 #[cfg(unix)]
 pub(crate) use c10::{PROBE as C10_PROBE, probe_main as c10_probe};
 
+/// Hidden: [`clear_leftovers`], run by `run` before its first check.
+pub(crate) const CLEAR_LEFTOVERS: &str = "clear-leftovers";
+
+/// Removes what an earlier run left that makes a check fail falsely, each as the uid that owns it:
+/// the command steps' workspace (checks 2 and 3) and the control file of check 7 (item A). A
+/// failure is one line and changes no verdict.
+pub(crate) fn clear_leftovers() -> u8 {
+    if !c8::remove_workspace() {
+        println!("an old command workspace could not be removed");
+    }
+    if let Err(why) = c7::remove_control_file() {
+        println!("an old control file of check 7 could not be removed: {why}");
+    }
+    0
+}
+
 /// serve's API token file, readable by the serve uid only.
 pub const API_TOKEN_FILE: &str = "/var/lib/wce2e/state/serve/api-token";
 

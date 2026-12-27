@@ -41,6 +41,10 @@ pub trait Children {
     /// except [`ChildExit::NotKilled`].
     fn remove_old_hello(&mut self) -> ChildExit;
 
+    /// Removes, before check 1, what an earlier run left that would make a check fail falsely, and
+    /// hands over one line for each removal that failed.
+    fn clear_leftovers(&mut self, line: &mut dyn FnMut(&[u8])) -> ChildExit;
+
     /// Runs `check <args>` as `identity` with `stdin`, and hands over each output line (stdout and
     /// stderr together, without the line break) as it comes.
     fn check(
@@ -173,6 +177,18 @@ pub fn run(
     };
     // Set once a process group may still be running: nothing more is started then.
     let mut left_alive = false;
+    match children.clear_leftovers(&mut |line| output.emit(&[b"  ", line].concat())) {
+        ChildExit::Code(0) => {}
+        ChildExit::NotKilled => {
+            left_alive = true;
+            output.text(
+                "  the removal of leftovers left a process group that could not be confirmed dead",
+            );
+        }
+        other => output.text(&format!(
+            "  the removal of leftovers did not end well ({other:?})"
+        )),
+    }
     for n in RUN_ORDER {
         output.text("");
         output.text(&format!("== CHECK {n}: {}", summary::name(n, mode)));
@@ -228,6 +244,10 @@ mod tests {
         /// The check that is left running.
         not_killed: Option<u8>,
         removal_not_killed: bool,
+        /// The line of a removal of a leftover that failed, and how that removal ended.
+        leftovers: Option<(&'static str, ChildExit)>,
+        /// How often leftovers were cleared, and how many checks had started then.
+        cleared: Vec<usize>,
     }
 
     impl Children for Fake {
@@ -238,6 +258,15 @@ mod tests {
             } else {
                 ChildExit::Code(0)
             }
+        }
+
+        fn clear_leftovers(&mut self, line: &mut dyn FnMut(&[u8])) -> ChildExit {
+            self.cleared.push(self.started.len());
+            let Some((text, exit)) = self.leftovers else {
+                return ChildExit::Code(0);
+            };
+            line(text.as_bytes());
+            exit
         }
 
         fn check(
@@ -369,6 +398,28 @@ mod tests {
         assert_eq!(order(&fake), [1]);
         assert!(out.contains("removal of the old hello file left a process group"));
         assert!(out.contains("CHECK 4: FAIL - not started:"));
+    }
+
+    #[test]
+    fn leftovers_are_cleared_once_before_check_1_and_a_failure_changes_no_verdict() {
+        let mut fake = Fake {
+            leftovers: Some(("could not remove x", ChildExit::Code(0))),
+            ..Fake::default()
+        };
+        let (code, out) = drive(Mode::Claude, "real", &mut fake);
+        assert_eq!((code, &fake.cleared), (0, &vec![0]));
+        let at = out.find("  could not remove x\n").unwrap();
+        assert!(at < out.find("== CHECK 1").unwrap(), "{out}");
+
+        let mut fake = Fake {
+            leftovers: Some(("", ChildExit::NotKilled)),
+            ..Fake::default()
+        };
+        let (code, out) = drive(Mode::Claude, "real", &mut fake);
+        assert_eq!(code, 1);
+        assert_eq!(order(&fake), [0_u8; 0]);
+        assert!(out.contains("removal of leftovers left a process group"));
+        assert!(out.contains("CHECK 1: FAIL - not started:"));
     }
 
     #[test]
