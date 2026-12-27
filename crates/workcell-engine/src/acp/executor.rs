@@ -2,12 +2,13 @@
 //! (docs/adr/0010-drive-harnesses-over-acp.md), answering permission requests from the policy
 //! (docs/adr/0013-harness-permission-policy.md).
 //!
-//! The engine spawns the harness itself with a cleared environment (see `process`), in its
-//! engine-owned session directory and wrapped in srt when the sandbox kind is srt (see `session`),
-//! and connects over its pipes. A guard owns the child and kills it when dropped, so the child cannot outlive
-//! the step on any path, including a dropped `execute` future. On a normal finish the connection
-//! closes the child's stdin, the guard waits briefly, then kills what is left. The connection
-//! futures are `Send`, so `execute` runs on the caller's runtime and needs no dedicated thread.
+//! The engine spawns the harness itself with a cleared environment (see `launch::process`), in its
+//! engine-owned session directory (see `launch::session`) and wrapped in srt when the sandbox kind
+//! is srt (see `launch::command`), and connects over its pipes. A guard owns the child and kills it
+//! when dropped, so the child cannot outlive the step on any path, including a dropped `execute`
+//! future. On a normal finish the connection closes the child's stdin, the guard waits briefly,
+//! then kills what is left. The connection futures are `Send`, so `execute` runs on the caller's
+//! runtime and needs no dedicated thread.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

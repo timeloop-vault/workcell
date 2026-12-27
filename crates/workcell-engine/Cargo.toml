@@ -15,7 +15,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 rusqlite.workspace = true
 agent-client-protocol = { workspace = true, features = ["stdio"] }
-# The harness child is spawned by the engine with a cleared environment (acp/process.rs).
+# The harness child is spawned by the engine with a cleared environment (launch/process.rs).
 # `async-process` gives pipes that implement the futures IO traits `ByteStreams` needs. It is
 # already in the lock file through the protocol crate, so this adds no new crate, unlike
 # tokio's `process` feature plus `tokio-util`. `futures-lite` reads stderr from those pipes.

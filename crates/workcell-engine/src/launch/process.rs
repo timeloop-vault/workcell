@@ -2,11 +2,12 @@
 //!
 //! The engine spawns the child itself instead of letting the protocol crate do it, because the
 //! crate's launcher can add environment variables but cannot clear the inherited ones. Anything
-//! in the engine's own environment would reach the harness (docs/adr/0003-no-secrets-in-the-
-//! sandbox.md). Here the child starts with a cleared environment and gets only what the caller
-//! passes: [`crate::launch::env`] builds that environment (base names, the harness's own names, and
-//! the engine-owned session variables) and the final command line, and [`spawn`] only runs them,
-//! in the step's working directory.
+//! in the engine's own environment would reach the harness
+//! (docs/adr/0003-no-secrets-in-the-sandbox.md). Here the child starts with a cleared environment
+//! and gets only what the caller passes: [`crate::launch::env`] builds that environment (base
+//! names, the harness's own names, and the engine-owned session variables),
+//! [`crate::launch::command`] builds the final command line, and [`spawn`] only runs them, in the
+//! step's working directory.
 //!
 //! Lifetime: the child must not outlive the step on any path. [`HarnessProcess`] kills it when
 //! dropped, so a dropped `execute` future takes the child down. On a normal finish the caller

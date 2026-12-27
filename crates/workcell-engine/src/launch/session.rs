@@ -1,14 +1,14 @@
-//! The session directory, the session environment and the srt wrapping
-//! (docs/adr/0017-harness-environment-contract.md).
+//! The session directory (docs/adr/0017-harness-environment-contract.md).
 //!
 //! The engine owns one directory per workflow run and agent: `<sessions_root>/<run_id>/<agent>/`.
 //! It holds the harness's HOME (`home/`, where its config and session history live), its scratch
 //! space (`tmp/`) and the srt settings file (`srt-settings.json`). The step's working directory
 //! is not part of it and is never written to.
 //!
-//! This module only builds values and touches the session directory. Starting the child is
-//! [`crate::launch::process`]'s job. Everything that becomes a path component is checked, never rewritten:
-//! a name that is not plain is refused.
+//! This module lays out the session directory, places its files and writes its srt settings file.
+//! [`crate::launch::srt`] renders the settings text, and [`crate::launch::process`] starts the
+//! child. Everything that becomes a path component is checked, never rewritten: a name that is
+//! not plain is refused.
 
 use std::fs;
 use std::io;

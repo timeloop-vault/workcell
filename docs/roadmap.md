@@ -266,11 +266,11 @@ Rule: the next live run records its commit here.
     ([ADR-0015](adr/0015-acp-step-executor.md)).
   - A time limit for ACP `initialize` ([ADR-0017](adr/0017-harness-environment-contract.md)).
   - Removing a run's session directory (`remove_run_as` in
-    `crates/workcell-engine/src/acp/session.rs`) stops at the first entry it cannot delete and can
-    leave removable siblings behind. The live checks had the same defect. Not seen live in the
+    `crates/workcell-engine/src/launch/remove.rs`) stops at the first entry it cannot delete and
+    can leave removable siblings behind. The live checks had the same defect. Not seen live in the
     engine.
   - On Windows, a harness child that is killed after its exit grace is not waited for (the Windows
-    stop path in `crates/workcell-engine/src/acp/process.rs`). A real harness whose working
+    stop path in `crates/workcell-engine/src/launch/process.rs`). A real harness whose working
     directory is inside the session directory could then block the clean-up of that directory.
     Found by reading during the flaky-test audit; no test fails.
   - A run start whose log read fails can be shown once as `running` to a status or list read made
@@ -294,8 +294,9 @@ Rule: the next live run records its commit here.
   - `just stress` does not run ignored tests, so it leaves out the five tests of `just outside-tests`
     (agentgateway, git, setsid). Give `workcell-stress` an option to include them. Until then they
     are repeated by hand.
-  - Two unit tests in `crates/workcell-engine/src/acp/session.rs` return early and count as passed
-    when `mkfifo` is missing, against the testing rule of [AGENTS.md](../AGENTS.md).
+  - Two unit tests, one in `crates/workcell-engine/src/launch/access.rs` and one in
+    `crates/workcell-engine/src/launch/session/tests.rs`, return early and count as passed when
+    `mkfifo` is missing, against the testing rule of [AGENTS.md](../AGENTS.md).
   - A command step fails to start when the run id is long enough that srt's socket path under
     `<sessions_root>/runs/<run id>/_command/tmp` exceeds 108 bytes (seen on 2026-12-23 with a
     33-character id in the live bed; the REST API accepts ids up to 128 characters). Not caused by

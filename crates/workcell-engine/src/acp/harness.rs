@@ -114,7 +114,8 @@ impl Harness for ClaudeCode {
 
     fn session_env(&self, home: &Path) -> BTreeMap<String, String> {
         // A home that is not valid UTF-8 cannot be an environment value we can check; the lossy
-        // form is only reached then, and `session.rs` refuses such a home before this runs.
+        // form is only reached then, and `launch/env.rs` (`owned_env`) refuses such a home before
+        // this runs.
         BTreeMap::from([(
             CLAUDE_CONFIG_DIR_ENV.to_owned(),
             home.join(".claude").to_string_lossy().into_owned(),

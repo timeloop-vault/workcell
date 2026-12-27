@@ -4,7 +4,7 @@
 //! for command steps, and for `forge-git` the git route alone.
 //!
 //! The session directory, the environment, the srt wrapping, the drop to the harness uid and the
-//! process group are the ones agent steps use ([`crate::acp`]). All command steps of a run share
+//! process group are the ones agent steps use (`crate::launch`). All command steps of a run share
 //! the session directory `<sessions_root>/<run_id>/_command/`, with one srt settings file for
 //! each profile.
 //!
