@@ -1,23 +1,26 @@
 //! The engine: runs a workflow to an outcome and records it in the event log. See
 //! docs/adr/0007-own-minimal-workflow-engine.md.
 
+mod error;
+mod preflight;
+
+pub use error::EngineError;
+use preflight::check_command_steps;
+
 use std::future::Future;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use thiserror::Error;
 use workcell_workflow::path::{
     ROOT_LIST, catch_list_path, for_pass_path, nested_list_path, task_path, try_attempt_path,
 };
-use workcell_workflow::{ValidateError, validate};
+use workcell_workflow::validate;
 
-use crate::acp::SessionError;
 use crate::acp::session::provision_workspace;
-use crate::command::{CommandRequest, CommandRunner, is_reserved_env_name};
-use crate::config::SandboxConfig;
-use crate::event_log::{Event, EventKind, EventLog, EventLogError, NewEvent};
+use crate::command::{CommandRequest, CommandRunner};
+use crate::event_log::{Event, EventKind, EventLog, NewEvent};
 pub use crate::events::SkipReason;
 use crate::events::{
     CatchAction, CaughtFailure, ErrorCaught, ErrorObject, EventPayload, ForStarted, RunCompleted,
@@ -30,8 +33,8 @@ use crate::executor::{
 };
 use crate::expr::{self, Site};
 use crate::model::{
-    AgentSession, Duration, DurationError, FlowDirective, ForTask, RunShell, SandboxProfile,
-    SwitchCase, Task, TaskKind, TryTask, Workflow,
+    AgentSession, Duration, FlowDirective, ForTask, RunShell, SwitchCase, Task, TaskKind, TryTask,
+    Workflow,
 };
 
 /// How a run ended. A `Waiting` variant for human approval comes in a later slice.
@@ -51,225 +54,6 @@ pub enum RunOutcome {
         /// The executor's failure message.
         message: String,
     },
-}
-
-/// Why the engine could not drive a run. A failed step is a [`RunOutcome::Failed`], not an error.
-#[derive(Debug, Error)]
-pub enum EngineError {
-    /// The event log failed.
-    #[error(transparent)]
-    EventLog(#[from] EventLogError),
-
-    /// The workflow uses a construct this engine slice cannot execute yet.
-    #[error("{path}: {construct} is not executable yet")]
-    NotExecutableYet {
-        /// Path of the offending task.
-        path: String,
-        /// The construct, such as `wait` or `for`.
-        construct: String,
-    },
-
-    /// A `then` names a task at or before the task that jumps. Only a later task in the same list
-    /// can be a target.
-    #[error(
-        "{path}: `then: {target}` jumps backward; only a later task in the same list can be a target"
-    )]
-    BackwardJump {
-        /// Path of the task whose `then` (or whose switch case `then`) jumps.
-        path: String,
-        /// The named target.
-        target: String,
-    },
-
-    /// A `wait` duration that cannot be turned into a time span the engine can sleep for.
-    #[error("{path}: `wait` duration: {source}")]
-    BadWaitDuration {
-        /// Path of the `wait` task.
-        path: String,
-        /// Why the duration cannot be used.
-        source: DurationError,
-    },
-
-    /// A command step's `timeout.after` that cannot be turned into a time span.
-    #[error("{path}: `timeout.after` duration: {source}")]
-    BadRunTimeout {
-        /// Path of the `run` task.
-        path: String,
-        /// Why the duration cannot be used.
-        source: DurationError,
-    },
-
-    /// A command step's `timeout.after` of zero.
-    #[error("{path}: `timeout.after` must be greater than zero")]
-    ZeroRunTimeout {
-        /// Path of the `run` task.
-        path: String,
-    },
-
-    /// A `catch.retry.delay` that cannot be turned into a time span the engine can sleep for.
-    #[error("{path}: `catch.retry.delay`: {source}")]
-    BadRetryDelay {
-        /// Path of the `try` task.
-        path: String,
-        /// Why the duration cannot be used.
-        source: DurationError,
-    },
-
-    /// A switch step recorded a case the workflow does not have.
-    #[error(
-        "corrupt event log: switch `{path}` recorded the case `{case}`, which the workflow lacks"
-    )]
-    UnknownSwitchCase {
-        /// Path of the switch step.
-        path: String,
-        /// The recorded case, as text.
-        case: String,
-    },
-
-    /// A command step, and the engine has no workspace to run it in.
-    #[error(
-        "{path}: a `run` task needs a `workspace` in the engine config, and none is configured"
-    )]
-    NoWorkspace {
-        /// Path of the `run` task.
-        path: String,
-    },
-
-    /// A `forge-git` command step, and the engine config has no `git_route`.
-    #[error(
-        "{path}: a `run` task with profile `forge-git` needs a `git_route` in the engine config, \
-         and none is configured"
-    )]
-    NoGitRoute {
-        /// Path of the `run` task.
-        path: String,
-    },
-
-    /// A `forge-git` command step, and the engine config has no sandbox: the command could reach
-    /// every loopback port.
-    #[error(
-        "{path}: a `run` task with profile `forge-git` needs the srt sandbox, and the engine \
-         config has sandbox kind `none`"
-    )]
-    ForgeGitWithoutSandbox {
-        /// Path of the `run` task.
-        path: String,
-    },
-
-    /// The configured workspace cannot be created or is not a directory.
-    #[error("cannot prepare the workspace: {0}")]
-    Workspace(#[source] SessionError),
-
-    /// A command step's `environment` sets a variable the engine reserves.
-    #[error("{path}: `run.shell.environment` sets `{name}`, which is reserved")]
-    ReservedEnvName {
-        /// Path of the `run` task.
-        path: String,
-        /// The variable name.
-        name: String,
-    },
-
-    /// The step executor rejected the workflow before the run started.
-    #[error("the step executor rejected the workflow: {0}")]
-    ExecutorRejected(StepError),
-
-    /// The run exists but was started with a different workflow.
-    #[error("run `{run_id}` was started with a different workflow")]
-    WorkflowChanged {
-        /// The run id.
-        run_id: String,
-    },
-
-    /// The run exists but was started with a different input.
-    #[error("run `{run_id}` was started with a different input")]
-    InputChanged {
-        /// The run id.
-        run_id: String,
-    },
-
-    /// A logged event lacks a field the engine wrote.
-    #[error("corrupt event log: {kind} event {seq} has no `{field}` in its payload", kind = .kind.as_str())]
-    CorruptLog {
-        /// Position of the event in the log.
-        seq: u64,
-        /// The kind of the event.
-        kind: EventKind,
-        /// The missing payload field.
-        field: &'static str,
-    },
-
-    /// A blocking event log call did not finish.
-    #[error("event log task failed: {0}")]
-    Join(#[from] tokio::task::JoinError),
-
-    /// A value could not be encoded as JSON.
-    #[error("serialization failed: {0}")]
-    Serialize(#[from] serde_json::Error),
-}
-
-impl From<ValidateError> for EngineError {
-    fn from(error: ValidateError) -> Self {
-        match error {
-            ValidateError::NotExecutableYet { path, construct } => {
-                Self::NotExecutableYet { path, construct }
-            }
-            ValidateError::BackwardJump { path, target } => Self::BackwardJump { path, target },
-            ValidateError::BadWaitDuration { path, source } => {
-                Self::BadWaitDuration { path, source }
-            }
-            ValidateError::BadRetryDelay { path, source } => Self::BadRetryDelay { path, source },
-            ValidateError::BadRunTimeout { path, source } => Self::BadRunTimeout { path, source },
-            ValidateError::ZeroRunTimeout { path } => Self::ZeroRunTimeout { path },
-        }
-    }
-}
-
-/// Check every `run` task in the tree before anything is written: there is a workspace to run it
-/// in, its `environment` sets no reserved name, and a `forge-git` profile has a git route and a
-/// sandbox. `validate` already refused `fork`. `commands` is `None` without a workspace.
-fn check_command_steps(
-    tasks: &[Task],
-    list_path: &str,
-    commands: Option<&CommandRunner>,
-) -> Result<(), EngineError> {
-    let check = |tasks, list_path: &str| check_command_steps(tasks, list_path, commands);
-    for (index, task) in tasks.iter().enumerate() {
-        let path = task_path(list_path, index, task);
-        match &task.kind {
-            TaskKind::Run(run) => {
-                let Some(runner) = commands else {
-                    return Err(EngineError::NoWorkspace { path });
-                };
-                match run.profile {
-                    SandboxProfile::Workspace => {}
-                    SandboxProfile::ForgeGit => {
-                        if matches!(runner.environment().sandbox, SandboxConfig::None {}) {
-                            return Err(EngineError::ForgeGitWithoutSandbox { path });
-                        }
-                        if !runner.has_git_route() {
-                            return Err(EngineError::NoGitRoute { path });
-                        }
-                    }
-                }
-                if let Some(name) = run.environment.keys().find(|n| is_reserved_env_name(n)) {
-                    return Err(EngineError::ReservedEnvName {
-                        path,
-                        name: name.clone(),
-                    });
-                }
-            }
-            TaskKind::Do(inner) => check(inner, &nested_list_path(&path))?,
-            TaskKind::For(spec) => check(&spec.tasks, &for_pass_path(&path, 0))?,
-            TaskKind::Try(spec) => {
-                check(&spec.tasks, &try_attempt_path(&path, 0))?;
-                if let Some(tasks) = &spec.catch.tasks {
-                    check(tasks, &catch_list_path(&path))?;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 /// The thin engine interface of ADR-0007.
@@ -1989,8 +1773,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Mutex;
 
+    use workcell_workflow::ValidateError;
+
     use super::*;
     use crate::executor::{StepError, StepOutput};
+    use crate::model::DurationError;
     use crate::parse_workflow;
 
     /// Records every request; fails the listed `(path, attempt)` pairs.
