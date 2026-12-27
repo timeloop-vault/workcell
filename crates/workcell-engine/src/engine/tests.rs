@@ -6,7 +6,8 @@ use std::sync::Mutex;
 use workcell_workflow::ValidateError;
 
 use super::*;
-use crate::executor::{StepError, StepOutput};
+use crate::event_log::EventKind;
+use crate::executor::{StepError, StepOutput, StepRequest};
 use crate::model::DurationError;
 use crate::parse_workflow;
 
