@@ -15,6 +15,7 @@ pub mod config;
 pub mod engine;
 mod events;
 pub mod executor;
+pub mod http;
 mod launch;
 pub mod policy;
 pub mod registry;

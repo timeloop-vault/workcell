@@ -24,6 +24,11 @@ serde_json = "1"
 thiserror = "2"
 serde-saphyr = { version = "=3.1.0", default-features = false, features = ["deserialize", "serialize"] }
 tokio = { version = "1", default-features = false }
+# The HTTP client of `call: http` (ADR-0040): `hyper`, which `axum` is built on, and the tokio
+# adapter from `hyper-util`. Both were in the lock file; `hyper`'s client adds `want` and
+# `try-lock`.
+hyper = { version = "1", default-features = false }
+hyper-util = { version = "0.1", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
 agent-client-protocol = { version = "5.9" }
 async-process = "2"

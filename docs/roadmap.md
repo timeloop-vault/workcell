@@ -328,7 +328,9 @@ Rule: the next live run records its commit here.
     makes an HTTP call to the forge through an agentgateway route that injects the token. Designed
     in [ADR-0040](adr/0040-http-step.md) (Accepted). The parser accepts and checks a `call: http`
     step, and the engine refuses it at run start as not executable yet. The API route and its
-    config are built. Not built: the HTTP client and running the step.
+    config are built. The engine also has the run-start check, the request builder and the HTTP
+    client, tested but not used by any step. What remains is slice 4 (running the step) and slice 5
+    (the live check, and the figure and workflow sketches).
   - **Control flow, what is left** (N3). The engine still refuses `listen`, `fork` and data-flow
     keys on `switch` at run start. The parser refuses catch filters, retry `backoff`, `jitter`,
     `when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the

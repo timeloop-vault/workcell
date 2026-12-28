@@ -21,7 +21,11 @@ agent-client-protocol = { workspace = true, features = ["stdio"] }
 # tokio's `process` feature plus `tokio-util`. `futures-lite` reads stderr from those pipes.
 async-process.workspace = true
 futures-lite.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "net"] }
+# `call: http` sends one HTTP/1.1 request per connection, with no TLS, proxy or redirect code
+# (http/client.rs, ADR-0040).
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 
 # Kills the harness's process group on Unix without `unsafe` (a safe wrapper over kill(2)).
 [target.'cfg(unix)'.dependencies]
@@ -29,6 +33,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
+workcell-testkit.workspace = true
 
 # A scriptable ACP agent for the integration tests. Cargo builds it for `cargo test` and sets
 # `CARGO_BIN_EXE_fake-acp-agent` for the tests in `tests/`.

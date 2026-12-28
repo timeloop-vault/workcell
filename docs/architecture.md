@@ -308,10 +308,13 @@ results"). Not measured: a real forge. The API route is built too: with a `forge
 generator writes another loopback listener, `api`, with one route per operation. agentgateway
 injects `Authorization: Bearer` from the file and passes on only allowed headers. It was tested
 with a real agentgateway v1.8.1 and a plain-HTTP stub forge, so the TLS hop is not covered
-([ADR-0040](adr/0040-http-step.md), "Measured in slice 2"). Not built: the HTTP step (`call: http`)
-that would call it, the engine's HTTP client, the run-start checks and a live check. Every
-generated gateway file normalises paths (ADR-0026, rule 2). agentgateway 1.8.1 takes that setting
-for the whole file only, so it applies to every listener (ADR-0037, D3).
+([ADR-0040](adr/0040-http-step.md), "Measured in slice 2"). The engine's `http` module
+(`crates/workcell-engine/src/http/`) holds the parts of the HTTP step (`call: http`) that would
+call it: the run-start check of a workflow's calls against `forge_api`, the request builder and
+the HTTP client. They are tested, but the engine does not use them yet. Not built: running the
+step and a live check. Every generated gateway file normalises paths (ADR-0026, rule 2).
+agentgateway 1.8.1 takes that setting for the whole file only, so it applies to every listener
+(ADR-0037, D3).
 
 **Controlled egress.** The route out for the harness's own traffic to other hosts. The decision is
 two layers ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Only the
