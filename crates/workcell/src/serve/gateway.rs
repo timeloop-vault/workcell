@@ -11,9 +11,9 @@
 //!
 //! `serve` does not use a parent-death signal. Setting one needs `unsafe` `pre_exec`, which the
 //! workspace forbids, and through `setpriv --pdeathsig` it was measured to be lost whenever the
-//! uid changes (see `drop_to`). The accepted residual: a SIGKILL of `serve` leaves the gateway
-//! running, and the next `serve` start refuses because the readiness address still answers. In a
-//! deployment `serve` is the container's main process, so its death ends the container.
+//! uid changes (see `launch_command`). The accepted residual: a SIGKILL of `serve` leaves the
+//! gateway running, and the next `serve` start refuses because the readiness address still answers.
+//! In a deployment `serve` is the container's main process, so its death ends the container.
 
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
-use workcell_engine::{EngineConfigError, GatewayConfig, HarnessUser};
+use workcell_engine::{EngineConfigError, GatewayConfig, HarnessUser, harness_user_command};
 
 /// How long the gateway gets to report ready.
 pub const READY_LIMIT: Duration = Duration::from_secs(30);
@@ -188,17 +188,8 @@ fn check_addresses(
 }
 
 /// The program and arguments that start the gateway: `<command> -f <config>`, behind a
-/// `setpriv` drop to the gateway user when there is one. The `setpriv` flags match the harness
-/// launch in `workcell-engine`.
-fn launch_command(config: &GatewayConfig) -> (String, Vec<String>) {
-    let args = vec!["-f".to_owned(), config.config.clone()];
-    match config.user {
-        None => (config.command.clone(), args),
-        Some(user) => drop_to(user, &config.command, &args),
-    }
-}
-
-/// `setpriv` to `user` around `program`.
+/// `setpriv` drop to the gateway user when there is one. The drop is
+/// [`harness_user_command`], the same as for harnesses.
 ///
 /// `serve` does not ask for a parent-death signal (`--pdeathsig`). Measured in the pod (kernel
 /// 6.8.0-117, util-linux setpriv 2.38.1, `AppArmor`), 3 of 3 times: the gateway survives a SIGKILL
@@ -207,20 +198,12 @@ fn launch_command(config: &GatewayConfig) -> (String, Vec<String>) {
 /// mechanism was not confirmed. The accepted residual: a SIGKILL of `serve` leaves the gateway
 /// running, and the next `serve` start refuses because the readiness address still answers. In a
 /// deployment `serve` is the container's main process, so its death ends the container.
-fn drop_to(user: HarnessUser, program: &str, args: &[String]) -> (String, Vec<String>) {
-    let mut out = vec![
-        "--reuid".to_owned(),
-        user.uid.to_string(),
-        "--regid".to_owned(),
-        user.gid.to_string(),
-        "--clear-groups".to_owned(),
-        "--inh-caps=-all".to_owned(),
-        "--ambient-caps=-all".to_owned(),
-        "--".to_owned(),
-        program.to_owned(),
-    ];
-    out.extend(args.iter().cloned());
-    ("setpriv".to_owned(), out)
+fn launch_command(config: &GatewayConfig) -> (String, Vec<String>) {
+    let args = vec!["-f".to_owned(), config.config.clone()];
+    match config.user {
+        None => (config.command.clone(), args),
+        Some(user) => harness_user_command(user, &config.command, &args),
+    }
 }
 
 /// A fresh session key: 32 random bytes as 64 lowercase hex characters.
@@ -358,7 +341,7 @@ impl Shared {
             Some(user) => {
                 let name = if term { "-TERM" } else { "-KILL" };
                 let args = [name.to_owned(), "--".to_owned(), format!("-{}", self.pid)];
-                let (program, args) = drop_to(user, "kill", &args);
+                let (program, args) = harness_user_command(user, "kill", &args);
                 let _ = Command::new(program)
                     .args(args)
                     .stdin(Stdio::null())
@@ -742,7 +725,7 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("pdeathsig")));
         let (_, args) = launch_command(&config(None));
         assert!(!args.iter().any(|a| a.contains("pdeathsig")));
-        let (_, args) = drop_to(user, "kill", &[]);
+        let (_, args) = harness_user_command(user, "kill", &[]);
         assert!(!args.iter().any(|a| a.contains("pdeathsig")));
     }
 

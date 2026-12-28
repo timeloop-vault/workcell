@@ -37,6 +37,7 @@ pub use executor::{
     StepOutput, StepRequest,
 };
 pub use git_guard::{GitGuardError, GuardPlan};
+pub use launch::command::harness_user_command;
 pub use policy::{Decision, PolicyError, SetBy, check_narrowing, effective};
 pub use registry::{ResumeFailure, ResumeReport, RunRegistry, StartError};
 pub use status::{RunFailure, RunPhase, RunStatus, StepPhase, StepStatus};

@@ -14,7 +14,7 @@ use crate::launch::spec::LaunchSpec;
 /// [`agent_srt_settings_json`] and [`owned_env`] refuse such paths first.
 ///
 /// [`agent_srt_settings_json`]: crate::launch::srt::agent_srt_settings_json
-/// [`owned_env`]: crate::launch::env::owned_env
+/// [`owned_env`]: crate::acp::owned_env
 #[must_use]
 pub fn wrap_command(
     sandbox: &SandboxConfig,
@@ -98,7 +98,11 @@ pub fn agent_launch(
 /// and no capabilities: `setpriv --reuid U --regid G --clear-groups --inh-caps=-all
 /// --ambient-caps=-all -- <program> <args...>`. `setpriv` is found through `PATH`. The caller
 /// must hold `CAP_SETUID` and `CAP_SETGID`.
-pub(crate) fn harness_user_command(
+///
+/// This is the product's one privilege drop: harnesses, command steps and the gateway of
+/// `workcell serve` all use it.
+#[must_use]
+pub fn harness_user_command(
     user: HarnessUser,
     program: &str,
     args: &[String],
