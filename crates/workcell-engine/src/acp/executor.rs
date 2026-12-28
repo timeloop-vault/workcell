@@ -171,7 +171,7 @@ impl AcpExecutor {
                     }
                 }
                 // None of these holds tasks or agent settings. The static workflow checks
-                // refuse `fork`, `listen` and `call: http` before the executor is asked.
+                // refuse `fork` and `listen` before the executor is asked.
                 TaskKind::Set(_)
                 | TaskKind::Switch(_)
                 | TaskKind::Wait(_)

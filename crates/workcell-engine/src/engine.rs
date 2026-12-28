@@ -4,6 +4,7 @@
 mod containers;
 mod error;
 mod failure;
+mod http_step;
 mod preflight;
 mod scope;
 mod steps;
@@ -17,17 +18,20 @@ use walk::RunCtx;
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use workcell_workflow::path::ROOT_LIST;
 use workcell_workflow::validate;
 
 use crate::command::CommandRunner;
+use crate::config::ForgeApiConfig;
 use crate::event_log::{Event, EventLog, NewEvent};
 pub use crate::events::SkipReason;
 use crate::events::{EventPayload, RunCompleted, RunStarted, fold};
 use crate::executor::StepExecutor;
 use crate::expr::Site;
+use crate::http::check_http_calls;
 use crate::launch::workspace::provision_workspace;
 use crate::model::Workflow;
 
@@ -41,7 +45,8 @@ pub enum RunOutcome {
         /// output. A workflow always has at least one task.
         output: Value,
     },
-    /// A step failed. Running again with the same run id retries it.
+    /// A step failed. Running again with the same run id retries it, except an HTTP write whose
+    /// outcome is unknown, which fails again without being sent (ADR-0040, section 6).
     Failed {
         /// The path of the failed step.
         step_path: String,
@@ -72,14 +77,13 @@ pub trait Engine: Send + Sync {
     ) -> impl Future<Output = Result<RunOutcome, EngineError>> + Send;
 }
 
-/// An in-process engine that runs agent steps through a [`StepExecutor`] and command steps through
-/// a [`CommandRunner`].
+/// An in-process engine that runs agent steps through a [`StepExecutor`], command steps through
+/// a [`CommandRunner`] and HTTP steps with [`crate::http::send`].
 ///
 /// It walks the task tree at run time, one task at a time, and executes agent steps, command steps,
-/// `set` and `switch` and `wait` tasks and nested `do` lists (with their data flow), with `if` and
-/// `then`. See
-/// docs/adr/0027-conditional-control-flow.md. Every other construct is rejected with
-/// [`EngineError::NotExecutableYet`] before anything is written.
+/// HTTP steps, `set` and `switch` and `wait` tasks and nested `do` lists (with their data flow),
+/// with `if` and `then`. See docs/adr/0027-conditional-control-flow.md. Every other construct is
+/// rejected with [`EngineError::NotExecutableYet`] before anything is written.
 ///
 /// There is no guard against two concurrent `run` calls for the same run id here. The caller must
 /// not make them; [`crate::RunRegistry`] is the guard for the control plane.
@@ -88,6 +92,7 @@ pub struct LocalEngine<X> {
     log: EventLog,
     executor: X,
     commands: Option<Commands>,
+    http: Option<Http>,
 }
 
 /// What command steps need: the runner, and the directory their commands run in.
@@ -97,14 +102,23 @@ struct Commands {
     workspace: PathBuf,
 }
 
+/// What HTTP steps need: the forge API route, and the time limit of a step that names none.
+#[derive(Debug)]
+struct Http {
+    api: ForgeApiConfig,
+    default_timeout: Duration,
+}
+
 impl<X: StepExecutor> LocalEngine<X> {
     /// Create an engine that records to `log` and runs agent steps with `executor`. It refuses
-    /// command steps until [`Self::with_commands`] gives it a workspace.
+    /// command steps until [`Self::with_commands`] gives it a workspace, and HTTP steps until
+    /// [`Self::with_http`] gives it a route.
     pub fn new(log: EventLog, executor: X) -> Self {
         Self {
             log,
             executor,
             commands: None,
+            http: None,
         }
     }
 
@@ -113,6 +127,17 @@ impl<X: StepExecutor> LocalEngine<X> {
     #[must_use]
     pub fn with_commands(mut self, runner: CommandRunner, workspace: PathBuf) -> Self {
         self.commands = Some(Commands { runner, workspace });
+        self
+    }
+
+    /// Run HTTP steps against the route of `api`. A step without `timeout.after` has
+    /// `default_timeout`.
+    #[must_use]
+    pub fn with_http(mut self, api: ForgeApiConfig, default_timeout: Duration) -> Self {
+        self.http = Some(Http {
+            api,
+            default_timeout,
+        });
         self
     }
 
@@ -150,6 +175,8 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         validate(workflow)?;
         let commands = self.commands.as_ref().map(|commands| &commands.runner);
         check_command_steps(&workflow.tasks, ROOT_LIST, commands)?;
+        let api = self.http.as_ref().map(|http| &http.api);
+        check_http_calls(&workflow.tasks, ROOT_LIST, api)?;
         self.executor
             .validate(workflow)
             .map_err(EngineError::ExecutorRejected)

@@ -1,6 +1,6 @@
 //! Replay of a run's events: what a run's log says about the run and each of its steps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,6 +10,7 @@ use super::payload::{
     ErrorCaught, RunCompleted, RunFailed, RunStarted, StepCompleted, StepFailed, StepSkipped, read,
 };
 use crate::engine::EngineError;
+use crate::executor::StepErrorKind;
 
 /// A failure a `try` caught, as `error_caught` records it.
 #[derive(Clone)]
@@ -30,6 +31,13 @@ pub(crate) enum CatchAction {
     Catch,
 }
 
+/// A failure whose effect is unknown, as `step_failed` records it.
+pub(crate) struct UnknownFailure {
+    pub(crate) kind: StepErrorKind,
+    pub(crate) message: String,
+    pub(crate) status: Option<u16>,
+}
+
 /// What is derived from a run's events. The engine resumes from it and the status view reports it.
 #[derive(Default)]
 pub(crate) struct RunState {
@@ -43,6 +51,12 @@ pub(crate) struct RunState {
     pub(crate) skipped: BTreeMap<String, SkipReason>,
     /// Number of `step_started` events per step path.
     pub(crate) attempts: BTreeMap<String, u32>,
+    /// The steps whose latest `step_started` has no result, failure or skip after it, as the log
+    /// stood when the call began.
+    pub(crate) in_flight: BTreeSet<String>,
+    /// The steps whose latest `step_failed` has an unknown outcome and that have no later start or
+    /// result, as the log stood when the call began.
+    pub(crate) unknown: BTreeMap<String, UnknownFailure>,
     /// The failures a `try` caught, by the path of the failed step. A rerun raises them again
     /// instead of running the step.
     pub(crate) caught: BTreeMap<String, CaughtFailure>,
@@ -146,6 +160,38 @@ fn caught_failure(event: &Event) -> Result<(String, CaughtFailure), EngineError>
     ))
 }
 
+/// Keep [`RunState::in_flight`] and [`RunState::unknown`] up to date with one step event.
+fn track_held(state: &mut RunState, event: &Event, path: &str) {
+    if event.kind == EventKind::StepStarted {
+        state.in_flight.insert(path.to_owned());
+        state.unknown.remove(path);
+        return;
+    }
+    state.in_flight.remove(path);
+    match event.kind {
+        EventKind::StepCompleted => {
+            state.unknown.remove(path);
+        }
+        EventKind::StepFailed => {
+            let recorded: StepFailed = read(&event.payload);
+            // Any `outcome` holds the step, also one this build does not know: to read it as none
+            // would send a write again.
+            let outcome = event.payload.get("outcome");
+            if outcome.is_some_and(|outcome| !outcome.is_null()) {
+                let failure = UnknownFailure {
+                    kind: recorded.kind.unwrap_or_default(),
+                    message: recorded.message.unwrap_or_default(),
+                    status: recorded.status,
+                };
+                state.unknown.insert(path.to_owned(), failure);
+            } else {
+                state.unknown.remove(path);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
     let mut state = RunState::default();
     for event in events {
@@ -199,6 +245,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                     });
                     state.steps.len() - 1
                 };
+                track_held(&mut state, event, &path);
                 let trace = &mut state.steps[index];
                 match event.kind {
                     EventKind::StepStarted => {
@@ -298,6 +345,24 @@ mod tests {
         assert_eq!(state.skipped["/do/0/a"], SkipReason::Jumped);
         assert!(state.attempts.is_empty());
         assert!(state.completed.is_empty());
+    }
+
+    #[test]
+    fn fold_holds_a_failed_step_with_any_outcome() {
+        for (payload, held) in [
+            (json!({ "outcome": "unknown" }), true),
+            (json!({ "outcome": "from a later build" }), true),
+            (json!({ "outcome": 1 }), true),
+            (json!({ "outcome": null }), false),
+            (json!({}), false),
+        ] {
+            let events = [
+                run_started(1),
+                logged(2, Some("/do/0/a"), EventKind::StepFailed, payload.clone()),
+            ];
+            let state = fold(&events).unwrap();
+            assert_eq!(state.unknown.contains_key("/do/0/a"), held, "{payload}");
+        }
     }
 
     #[test]

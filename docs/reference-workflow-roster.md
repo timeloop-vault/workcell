@@ -441,7 +441,7 @@ Start with a small change, in a repository with fast tests and a settled design.
 |---|---|---|
 | A pause for a human, also at a cap | Approval API and `Waiting`; `listen` (N3); A2A server (N7) | Ends the run; a new run continues |
 | A pause that survives a restart | Durable waits (N11) | Has no pause |
-| Open and update the pull request, read checks | HTTP step (N2); the API route (N5) is built | The human opens it |
+| Open and update the pull request, read checks | HTTP step (N2) and the API route (N5) are built, never run live | The human opens it |
 | Keep the coder's session between passes | The `session` step field | Each pass gets the ask, the decisions and the feedback again |
 | Instructions, skills and a model per agent | Instruction files and skills, MCP servers and model choice | Rules sit in the first `set` step; one model setup for all roles |
 

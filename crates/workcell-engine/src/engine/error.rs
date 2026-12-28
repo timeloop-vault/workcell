@@ -5,6 +5,7 @@ use workcell_workflow::ValidateError;
 
 use crate::event_log::{EventKind, EventLogError};
 use crate::executor::StepError;
+use crate::http::HttpCheckError;
 use crate::launch::error::SessionError;
 use crate::model::DurationError;
 
@@ -125,6 +126,10 @@ pub enum EngineError {
         /// The variable name.
         name: String,
     },
+
+    /// A `call: http` task the engine config does not allow.
+    #[error(transparent)]
+    HttpRefused(#[from] HttpCheckError),
 
     /// The step executor rejected the workflow before the run started.
     #[error("the step executor rejected the workflow: {0}")]

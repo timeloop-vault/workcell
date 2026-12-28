@@ -33,9 +33,9 @@ rustfmt.toml  justfile  .gitignore  .gitleaks.toml
 crates/workcell/          binary crate `workcell` (`generate`; `serve`, the REST control plane;
                           `git-guard`, a hidden helper that the engine runs as the harness uid)
 crates/workcell-engine/   lib: workflow engine, SQLite event log, run registry and run status,
-                          permission policy, ACP step executor, command step runner, launch layer
-                          (session dirs, srt launch, process handling), git guard, engine config
-                          loader
+                          permission policy, ACP step executor, command step runner, HTTP
+                          step, launch layer (session dirs, srt launch, process handling), git
+                          guard, engine config loader
 crates/workcell-workflow/ lib: workflow model, strict YAML parser, expressions, static checks,
                           step paths, source positions, task addresses, text edits; no async,
                           storage or process dependencies, builds for wasm32

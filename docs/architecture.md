@@ -48,7 +48,8 @@ roster, with a first stage that uses only what is built.
 
 **Workflow engine.** A small in-process engine. It keeps step states in an SQLite event log, runs
 steps in order, runs loops and retries, and resumes after a restart by re-running incomplete
-steps. Parallel branches (`fork`) and waiting for a human's approval are targets: the engine
+steps. A write of an HTTP step with an unknown outcome is the exception (Figure 15). Parallel
+branches (`fork`) and waiting for a human's approval are targets: the engine
 refuses `fork`, and no approver exists. It starts harnesses and talks
 to them over ACP on stdio ([ADR-0010](adr/0010-drive-harnesses-over-acp.md),
 [ADR-0007](adr/0007-own-minimal-workflow-engine.md),
@@ -57,8 +58,9 @@ Serverless Workflow ([ADR-0008](adr/0008-workflow-format-serverless-workflow-sub
 step is the custom call `agent-session:<version>@default`; a session lives inside one task, and a
 later step can continue it. A command step is `run: shell`: one shell script in its own sandbox,
 with no harness, no secrets and by default no network, in the configured workspace (Figure 14;
-[ADR-0034](adr/0034-command-step.md), Accepted). An HTTP step is `call: http`; its keys are in
-[ADR-0040](adr/0040-http-step.md). The parser accepts and checks it, but it does not run yet.
+[ADR-0034](adr/0034-command-step.md), Accepted). An HTTP step is `call: http`: the engine itself
+makes one request per attempt to the forge API route (Figure 15;
+[ADR-0040](adr/0040-http-step.md), Accepted).
 Every sandboxed step has one of three sandbox
 profiles (see "Sandbox profiles" below). The engine is the single decision point for
 harness permission requests
@@ -71,31 +73,32 @@ dependencies. The engine depends on it and re-exports it
 ([ADR-0014](adr/0014-workflow-engine-skeleton.md)): a strict parser and typed model for
 the whole workflow subset, an append-only SQLite event log, and a run-to-outcome `Engine` that
 walks the task tree at run time through a pluggable `StepExecutor`. It runs sequential `do`, agent
-steps, command steps (through a `CommandRunner`), the task `if` (boolean only), `switch` with
-`when` and `then`, forward `then: <task name>`,
-`exit` and `end`, and the `set` task
+steps, command steps (through a `CommandRunner`), HTTP steps, the task `if` (boolean only), `switch`
+with `when` and `then`, forward `then: <task name>`, `exit` and `end`, and the `set` task
 ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted). A task that does not run is recorded
-as `skipped` with a reason. It also runs `for` with `while`, `try` with `catch` and `retry`,
-`wait`, and data flow on `do`, `for` and `try`
-([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted). Each loop pass and each retry
-attempt has its own step path. A loop whose list runs out while `while` is still true fails the
-run with a "loop cap reached" error that no `try` catches; this becomes a pause for a human once
-the `Waiting` state and the approval API exist. A `wait` and a retry delay are in-process timers,
-and a restart of `serve` starts them again in full until durable waits exist (roadmap N11). A
-retry delay is not waited again on a rerun when the next attempt already has events. The parser
-refuses the catch filters (`errors`, `as`, `when`, `exceptWhen`), retry `backoff`, `jitter`,
-`when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the subset.
-The engine refuses `fork`, `listen`, `call: http` and data-flow keys on a `switch` up front as
-not executable yet.
+as `skipped` with a reason. It also runs `for` with `while`, `try` with `catch` and `retry`, `wait`,
+and data flow on `do`, `for` and `try` ([ADR-0028](adr/0028-loops-error-handling-and-waits.md),
+Accepted). Each loop pass and each retry attempt has its own step path. A loop whose list runs out
+while `while` is still true fails the run with a "loop cap reached" error that no `try` catches;
+this becomes a pause for a human once the `Waiting` state and the approval API exist. A `wait` and a
+retry delay are in-process timers, and a restart of `serve` starts them again in full until durable
+waits exist (roadmap N11). A retry delay is not waited again on a rerun when the next attempt
+already has events. The parser refuses the catch filters (`errors`, `as`, `when`, `exceptWhen`),
+retry `backoff`, `jitter`, `when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of
+0 as outside the subset. The engine refuses `fork`, `listen` and data-flow keys on a `switch` up
+front as not executable yet. It refuses an HTTP step up front when `engine.json` has no `forge_api`
+or the call is not allowed by it.
 
 Data moves between steps as the Serverless Workflow spec defines
 ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted; Figure 12). The engine
 evaluates jq runtime expressions with jaq in `with.prompt`, `with.cwd`, the `arguments` and
-`environment` of a command step, `input.from`, `output.as` and `export.as`. Each task's output is
+`environment` of a command step, the `metadata.path`, `with.query` and `with.body` values of an HTTP
+step, `input.from`, `output.as` and `export.as`. Each task's output is
 the next task's input, and `export.as` updates the shared
 `$context`. An agent step's result is `text`, `stop_reason` and `denied`, plus `json` when the step
 sets `result: json`. A command step's result is `code`, `stdout`, `stderr`, `stdoutTruncated` and
-`stderrTruncated`. A result is stored in the event log and is limited to 1 MiB. On resume the
+`stderrTruncated`. An HTTP step's result is the response body, or `status`, `headers` and `body`
+with `output: response`. A result is stored in the event log and is limited to 1 MiB. On resume the
 engine replays the transforms over the stored results. Expressions see no secrets, no environment
 and no clock.
 
@@ -308,13 +311,13 @@ results"). Not measured: a real forge. The API route is built too: with a `forge
 generator writes another loopback listener, `api`, with one route per operation. agentgateway
 injects `Authorization: Bearer` from the file and passes on only allowed headers. It was tested
 with a real agentgateway v1.8.1 and a plain-HTTP stub forge, so the TLS hop is not covered
-([ADR-0040](adr/0040-http-step.md), "Measured in slice 2"). The engine's `http` module
-(`crates/workcell-engine/src/http/`) holds the parts of the HTTP step (`call: http`) that would
-call it: the run-start check of a workflow's calls against `forge_api`, the request builder and
-the HTTP client. They are tested, but the engine does not use them yet. Not built: running the
-step and a live check. Every generated gateway file normalises paths (ADR-0026, rule 2).
-agentgateway 1.8.1 takes that setting for the whole file only, so it applies to every listener
-(ADR-0037, D3).
+([ADR-0040](adr/0040-http-step.md), "Measured in slice 2"). The engine calls it for an HTTP step
+(`call: http`): the run-start check, the request builder and the HTTP client are in
+`crates/workcell-engine/src/http/`, and the step is in `engine/http_step.rs`. `serve` wires it
+when `engine.json` has `forge_api`. It is tested against a stub server in the engine's tests. It
+has never run live or against a real forge. Every generated gateway file normalises paths (ADR-0026,
+rule 2). agentgateway 1.8.1 takes that setting for the whole file only, so it applies to every
+listener (ADR-0037, D3).
 
 **Controlled egress.** The route out for the harness's own traffic to other hosts. The decision is
 two layers ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Only the
@@ -357,7 +360,7 @@ or operation path, an empty list and an operation listed twice. In `workcell.yam
 `port`, `upstream`, `base_path`, `secret` (a `file` source, not the git route's or the model's),
 `headers` (at most four) and `operations` (`method`, `path`, `params`). It works with or without
 `forge.git`, and needs `model_proxy.gateway` and a sandbox
-([ADR-0040](adr/0040-http-step.md), section 4). Nothing calls the route yet.
+([ADR-0040](adr/0040-http-step.md), section 4). HTTP steps call the route.
 
 Workcell does not know the forge, so it cannot judge an operation. Do not list merge, delete,
 settings, secret or CI start operations. Give the API route a separate, narrower token than git
@@ -460,7 +463,7 @@ flowchart LR
             MCPP["MCP proxy: not built"]
             MODP["Model listener on 127.0.0.1: holds the model credential"]
             GITR["Git route on 127.0.0.1: holds the forge credential"]
-            APIR["API route on 127.0.0.1: holds the forge API token, no caller yet"]
+            APIR["API route on 127.0.0.1: holds the forge API token"]
             EGR["Edge egress: target, not built"]
         end
     end
@@ -482,6 +485,7 @@ flowchart LR
     GITC -->|"15. git smart HTTP, no credential"| GITR
     GITR -->|"16. Basic auth injected"| FORGE
     APIR -->|"17. Bearer token injected"| FORGE
+    ENG -->|"18. call: http step"| APIR
 ```
 
 *Figure 1: a request enters the control plane, the engine drives a sandboxed harness, and the
@@ -535,8 +539,8 @@ by default, and only the git route with the forge-git profile.*
 15. git in that sandbox speaks smart HTTP to the git route, by name, and sends no credential.
 16. The route injects the forge credential and forwards to the one repository on the forge.
 17. The API route injects the forge API token and forwards only the operations the operator lists.
-    Nothing calls it yet: the HTTP step is not built
-    ([ADR-0040](adr/0040-http-step.md), Accepted).
+18. For a `call: http` step the engine itself calls the API route, from `serve`'s process,
+    outside srt (Figure 15; [ADR-0040](adr/0040-http-step.md), Accepted).
 
 The harness's only routes out are the ACP link to the engine, the model proxy, and srt's proxy to
 the hosts on its allowlist. The MCP proxy and the edge egress will be added to these. No route
@@ -722,8 +726,9 @@ flowchart LR
     NXT["Next task in the list"]
     REC{"Recorded in the log?"}
     IF{"if is true or absent?"}
-    KIND["Execute by kind: agent step, command step, set, switch, for, try, wait"]
+    KIND["Execute by kind: agent step, command step, HTTP step, set, switch, for, try, wait"]
     CMD["CommandRunner: sh in its own sandbox, by profile (Figure 14)"]
+    HTTP["HTTP client: one request to the forge API route (Figure 15)"]
     THEN["Apply then: continue, forward jump, exit, end"]
     SKP["Record skipped, with a reason"]
     EXE["StepExecutor trait"]
@@ -743,6 +748,7 @@ flowchart LR
     IF -->|"7b. true"| KIND
     KIND -->|"8. agent step"| EXE
     KIND -->|"8. command step"| CMD
+    KIND -->|"8. HTTP step"| HTTP
     EXE -->|"9. implemented by"| ACP
     KIND -->|"12. for and try: next pass or attempt"| KIND
     KIND --> THEN
@@ -766,13 +772,14 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
 3. The caller gives `LocalEngine` a run id, the workflow and an input. It decides the run id and
    whether to spawn the call. The input is any JSON and is not validated against a schema.
 4. Before it writes anything, the engine checks the whole tree with `validate` from
-   `workcell-workflow`. `fork`, `listen`, `call: http`, data-flow keys (`input`, `output`,
+   `workcell-workflow`. `fork`, `listen`, data-flow keys (`input`, `output`,
    `export`) on a `switch`, a `then` that jumps to the same or an earlier task, a bad wait, retry
    or command time limit duration, a command step with no workspace configured, a command step
-   that sets a reserved variable and a `forge-git` step without a git route or without a sandbox
-   fail with a typed error. `if`, `switch`, `set`, `for`, `try`, `wait`,
-   `run: shell`, data flow on `do`, `for` and `try`, `exit`, `end` and a forward `then` are
-   allowed. It then asks the executor to validate the workflow, still before anything is written.
+   that sets a reserved variable, a `forge-git` step without a git route or without a sandbox and
+   an HTTP step that `forge_api` does not allow (or with no `forge_api`) fail with a typed error.
+   `if`, `switch`, `set`, `for`, `try`, `wait`, `run: shell`, `call: http`, data flow on `do`, `for`
+   and `try`, `exit`, `end` and a forward `then` are allowed. It then asks the executor to validate
+   the workflow, still before anything is written.
 5. The engine walks the tasks at run time, one at a time, depth first. There is no plan made up
    front.
 6. 6a: if the log already holds a completed result for the task's step path, the engine replays
@@ -789,7 +796,8 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
    `step_failed`, on every kind of task, a `do` included) and ends the run as `Failed`. A rerun
    evaluates the `if` again.
 8. The task runs by kind: an agent step goes to the `StepExecutor` trait (tests also use a fake);
-   a command step goes to the `CommandRunner` (Figure 14); a `set` evaluates its value; a
+   a command step goes to the `CommandRunner` (Figure 14); an HTTP step sends its request (a
+   held write fails instead, before its `if`; Figure 15); a `set` evaluates its value; a
    `switch` picks the first case whose `when` is true, else the
    default case, else none (the task's own `then` applies). Before a task runs, the engine
    evaluates its expressions over the previous task's output and `$context` (Figure 12). A failed
@@ -808,6 +816,7 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
     ACP kinds that an executor emits through its step sink. State is derived by folding a run's
     events, with no state table. Calling `run` again with the same run id replays what is recorded
     and skips completed steps. A step can run twice after a crash, so executors must tolerate it.
+   A write of an HTTP step is not sent again unprompted (Figure 15).
 12. A container (`do`, `for`, `try`) writes no step record of its own when it runs. A `for` runs
     its body once for each item of `for.in`, after it checks `while`. Pass `k` is the list
     `{path}/for/{k}/do`, and each pass gets the output of the one before. The loop variables
@@ -1203,7 +1212,8 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
    run on `LocalEngine` and the API answers 202 with a `Location` header.
 4. The engine appends the run's events to the SQLite log. The log is the only state.
 5. For an `agent-session` step the engine asks `AcpExecutor` to run it (Figure 5). A command step
-   goes to the `CommandRunner` instead (Figure 14, not drawn here).
+   goes to the `CommandRunner` instead (Figure 14, not drawn here). For an HTTP step the engine
+   itself calls the forge API route (Figure 15, not drawn here).
 6. The executor starts the harness inside srt and drives it over ACP on stdio. There is no
    approver, so every `ask` is a deny (Figure 3).
 7. The harness sends model calls through srt's proxy to the one allow-listed loopback port
@@ -1365,8 +1375,9 @@ covered by tests: the command step, the workspace (Figure 14), the three sandbox
 route and the `.git` protection against agent steps
 ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). Clone and push
 ran live through the built parts in container mode and in pod mode. The API route is built and
-tested against a real agentgateway, with a stub forge. Not built: the HTTP step, so nothing calls
-the route yet (design in [ADR-0040](adr/0040-http-step.md), Accepted).
+tested against a real agentgateway, with a stub forge. The HTTP step is built
+([ADR-0040](adr/0040-http-step.md), Accepted) and tested against a stub server in the engine's
+tests. It has never run live or against a real forge.
 
 ```mermaid
 flowchart LR
@@ -1400,7 +1411,7 @@ flowchart LR
     ENG -->|"6. run git"| GCMD
     HARN -->|"7. model calls, placeholder token"| MODL
     GCMD -->|"8. smart HTTP, no credential"| GITR
-    ENG -.->|"9. HTTP step, not built"| APIR
+    ENG -->|"9. HTTP step"| APIR
     MODL -->|"10. model credential injected"| MODEL
     GITR -->|"11. Basic auth injected"| FORGE
     APIR -->|"12. Bearer token injected"| FORGE
@@ -1409,7 +1420,7 @@ flowchart LR
 
 *Figure 11: a launcher starts one cell for one task. The engine runs agent steps and two kinds of
 deterministic step in separate sandboxes. Only the forge-git sandbox reaches the git route, only the
-engine is to call the API route, and the forge credentials stay in agentgateway. Dashed edges are not built.*
+engine calls the API route, and the forge credentials stay in agentgateway.*
 
 1. The launcher starts the run with its input (`POST /v1/runs` today, with the bearer token of
    Figure 13; A2A send-message as the target) and later sends the human's answers.
@@ -1423,7 +1434,7 @@ engine is to call the API route, and the forge credentials stay in agentgateway.
 7. The harness calls the model through the model listener, as in Figure 1 (edge 5).
 8. Git in the forge-git sandbox speaks smart HTTP to the git route and sends no credential.
 9. For an HTTP step (create issue, open pull request, post comment, watch checks) the engine
-   itself is to call the API route (not built). It holds a reference, not the token.
+   itself calls the API route. It holds a reference, not the token.
 10. The model listener injects the model credential and calls the model API.
 11. The git route injects Basic auth and forwards to the forge. It is limited to the cell's one
     repository path.
@@ -1443,7 +1454,7 @@ network profile is set per step kind through the srt allow-list:
 **Confused deputy.** A route that injects a token acts for whoever can call it. If an agent
 sandbox could reach the API route, a prompt-injected agent could open pull requests or post
 comments with the cell's token. So the API route is on no sandbox's allow-list, and only the
-engine process is to call it. The same holds for the git route and the workspace sandbox. That closes
+engine process calls it. The same holds for the git route and the workspace sandbox. That closes
 the confused deputy for sandboxed steps only. Two residual risks remain.
 
 - The push step runs git over a `.git` that an agent may have influenced. Git in command steps runs
@@ -1516,9 +1527,10 @@ replaces the shared `$context`. The last output becomes the run output.*
 
 Data between steps follows the Serverless Workflow data model
 ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted). Values in
-`with.prompt`, `with.cwd`, `run.shell.arguments`, `run.shell.environment`, `input.from`,
-`output.as` and `export.as` can be jq expressions, evaluated by the engine with jaq. `agent`,
-`session`, `permissions` and `run.shell.command` stay literals.
+`with.prompt`, `with.cwd`, `run.shell.arguments`, `run.shell.environment`, `metadata.path`,
+`with.query` and `with.body` of an HTTP step, `input.from`, `output.as` and `export.as` can be jq
+expressions, evaluated by the engine with jaq. `agent`, `session`, `permissions` and
+`run.shell.command` stay literals.
 
 1. The caller's `input` (any JSON, default null) is the raw run input. It is also `$workflow.input`
    for the whole run. The input is not typed or validated.
@@ -1530,9 +1542,9 @@ Data between steps follows the Serverless Workflow data model
    all the agent's message text. With `with.result: json` the engine also takes the last fenced
    `json` block of the text (or all of it when there is none), parses it and adds it as `json`.
    If it does not parse, the step fails. A command step's raw result is `{ code, stdout, stderr,
-   stdoutTruncated, stderrTruncated }` (Figure 14). A result over 1 MiB (1,048,576 bytes) fails
-   the step.
-   Nothing is cut short or moved to a file.
+   stdoutTruncated, stderrTruncated }` (Figure 14). An HTTP step's raw result is the response
+   body, or `{ status, headers, body }` with `output: response`. A result over 1 MiB (1,048,576
+   bytes) fails the step. Nothing is cut short or moved to a file.
 6. The raw result lives in the `step_completed` event. Nothing else is stored. A `set` task's raw
    output is its evaluated value, and a `switch` records its decision. A task skipped by its `if`
    passes its raw input through as its output, and its `output.as`, `export.as` and `then` do not
@@ -1658,7 +1670,7 @@ authoritative.
   covered by tests, shown live in container mode and in pod mode: the three sandbox profiles,
   the git route with the forge credential in agentgateway only, and the `.git` deny list for agent
   steps. No sandbox profile
-  lists the forge API route, which is built and has no caller yet. That closes the confused
+  lists the forge API route; only the engine calls it. That closes the confused
   deputy for sandboxed steps only. The forge routes are unauthenticated loopback listeners, so a
   process that runs outside srt can reach them. Command steps have no `.git` rule, so a later git step must not rely on `.git`
   being clean; confinement bounds it (ADR-0037, D6 and its residual risks).
@@ -1831,13 +1843,57 @@ An agent step is kept from writing `.git/config`, `.git/hooks` and the other pro
 "`.git` in agent steps"). A command step has no such rule. An agent that commits by itself cannot
 set `user.name` in the config, so it needs `GIT_AUTHOR_*` and `GIT_COMMITTER_*` in its environment
 ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), D5). The generator writes
-them from `agents.<name>.git_identity`. The HTTP step (N2) is not built. Clone and
+them from `agents.<name>.git_identity`. Clone and
 push through the git route were shown live in container mode and in pod mode (N5).
 
 Renders: `crates/workcell-engine/src/command.rs`, `launch/profile.rs`, `engine.rs`,
 `engine/steps.rs` and `config.rs`, and the "Workflow engine" and "Sandbox profiles" parts above
 ([ADR-0034](adr/0034-command-step.md), Accepted; ADR-0037, Accepted). Non-normative: the text is
 authoritative.
+
+## Figure 15: resume and rerun of an HTTP step
+
+A write is a `post`, `patch`, `put` or `delete`. The forge has no idempotency key, so a write that
+may have been carried out is not sent again unprompted
+([ADR-0040](adr/0040-http-step.md), section 6).
+
+```mermaid
+flowchart TD
+    REC{"1. What does the log hold for this step path?"}
+    REPLAY["2. Replay it, send nothing"]
+    HELD{"3. Write, without onResume: rerun?"}
+    FAIL["4. Fail the step, send nothing"]
+    SEND["5. Record step_started, then send once"]
+    REC -->|"result or caught failure"| REPLAY
+    REC -->|"started with no result, or outcome: unknown"| HELD
+    REC -->|"nothing, or any other failure"| SEND
+    HELD -->|"yes"| FAIL
+    HELD -->|"no: get or onResume: rerun"| SEND
+```
+
+*Figure 15: what the engine does with an HTTP step when a run is run again with the same run id.
+Only a write with an unknown outcome, without `onResume: rerun`, is held back.*
+
+1. The engine reads the log before it evaluates anything, the step's `if` included.
+2. A recorded result is replayed. So is a failure that a `try` caught.
+3. A write has an unknown outcome when it failed after sending began and no status outside 2xx
+   arrived: a timeout, a cut connection, an unreadable or too large response, or a step result over
+   1 MiB after a 2xx. A status outside 2xx counts as an answer even when its body is late, cut off
+   or unusable. A write that was in flight when the engine stopped is also unknown. `step_failed`
+   records it as `outcome: unknown`.
+4. A recorded failure is raised again, with no new step event. A write still in flight is recorded now,
+   as `step_failed` with `$error.type` `interrupted`. That is Workcell's own error type. Other
+   failures keep their type, and `$error.status` holds an answered status.
+5. A `get`, and a write with `onResume: rerun`, run again. So does a write that was not sent, or
+   that was answered with an error status, when a failed run is run again. A 5xx can still mean
+   that the forge carried it out.
+
+A `try` with `retry` around the step uses a new step path for each attempt, so it can send a write
+again, also one with an unknown outcome. So can a `catch` that calls again. Look the object up
+first.
+
+Renders: [ADR-0040](adr/0040-http-step.md), section 6, and
+`crates/workcell-engine/src/engine/http_step.rs`. Non-normative: the text is authoritative.
 
 ## Platforms and hardware
 
@@ -1981,8 +2037,8 @@ policy (ADR-0013).
   ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), M2). The generated files
   ran under srt in container mode on 2026-12-23 (ADR-0037, "Live results"). The live bed's checks 9
   (git route) and 10 (`.git` protection) are permanent and passed there, and in pod mode on
-  2026-12-24. The API route is built. Still open: a real forge, and the HTTP step with a live check
-  of the route (design in [ADR-0040](adr/0040-http-step.md), Accepted; not built).
+  2026-12-24. The API route and the HTTP step are built. Still open: a real forge, and a live check
+  of the route with the step (slice 5 of [ADR-0040](adr/0040-http-step.md)).
 - **Forge route exposure.** The forge routes are unauthenticated loopback listeners, so any
   process in the container outside srt can use them
   ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).

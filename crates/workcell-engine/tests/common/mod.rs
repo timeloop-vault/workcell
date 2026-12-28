@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod flow;
+pub mod http_stub;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

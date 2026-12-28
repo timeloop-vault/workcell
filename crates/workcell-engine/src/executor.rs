@@ -60,8 +60,11 @@ pub enum StepErrorKind {
     LoopCapReached,
     /// An expression in the workflow failed to evaluate.
     Expression,
-    /// A command step ran longer than its time limit.
+    /// A command or HTTP step ran longer than its time limit.
     TimedOut,
+    /// The engine stopped while a write of an HTTP step was in flight, so its outcome is unknown
+    /// (ADR-0040, section 6).
+    Interrupted,
 }
 
 /// A step attempt failed.
@@ -100,9 +103,14 @@ impl StepError {
         Self::with_kind(StepErrorKind::Expression, message)
     }
 
-    /// A command step ended at its time limit.
+    /// A command or HTTP step ended at its time limit.
     pub fn timed_out(message: impl Into<String>) -> Self {
         Self::with_kind(StepErrorKind::TimedOut, message)
+    }
+
+    /// A write was in flight when the engine stopped. The engine writes it.
+    pub fn interrupted(message: impl Into<String>) -> Self {
+        Self::with_kind(StepErrorKind::Interrupted, message)
     }
 
     fn with_kind(kind: StepErrorKind, message: impl Into<String>) -> Self {

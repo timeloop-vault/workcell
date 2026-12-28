@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use workcell_workflow::{
     Diagnostic, Duration, DurationParts, HttpCall, HttpMethod, HttpOutput, NonSuccess, OnResume,
-    Problem, TaskKind, ValidateError, WorkflowError, check_workflow, parse_workflow, validate,
+    TaskKind, WorkflowError, check_workflow, parse_workflow, validate,
 };
 
 #[path = "http_call/refusals.rs"]
@@ -346,23 +346,12 @@ const NESTINGS: [(&str, &str, &str); 4] = [
 ];
 
 #[test]
-fn a_valid_call_is_not_executable_yet() {
-    for (place, path, address) in NESTINGS {
+fn a_valid_call_is_accepted_in_every_nesting() {
+    for (place, ..) in NESTINGS {
         let yaml = nested(place, "with: { method: get, endpoint: 'forge:/p' }");
-        let diagnostic = refused(&yaml, "a: { ", "call");
-        let expected = format!("{path}: `call: http` is not executable yet");
-        let Problem::Static(error) = &diagnostic.problem else {
-            panic!("{place}: {diagnostic}");
-        };
-        assert!(
-            matches!(error, ValidateError::NotExecutableYet { .. }),
-            "{place}: {error:?}"
-        );
-        assert_eq!(error.to_string(), expected, "{place}");
-        let unlocated = validate(&parse_workflow(&yaml).unwrap()).unwrap_err();
-        assert_eq!(unlocated.to_string(), expected, "{place}");
-        let found = diagnostic.address.as_ref().map(ToString::to_string);
-        assert_eq!(found.as_deref(), Some(address), "{place}");
+        check_workflow(&yaml).unwrap_or_else(|e| panic!("{place}: {e}"));
+        let workflow = parse_workflow(&yaml).unwrap();
+        validate(&workflow).unwrap_or_else(|e| panic!("{place}: {e}"));
     }
 }
 

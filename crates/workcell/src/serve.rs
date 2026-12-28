@@ -598,6 +598,10 @@ fn serve(args: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
         let commands = command_runner(&config, environment);
         engine = engine.with_commands(commands, PathBuf::from(workspace));
     }
+    // Without a forge API route the engine refuses workflows with HTTP steps.
+    if let Some(api) = &config.forge_api {
+        engine = engine.with_http(api.clone(), config.http_timeout());
+    }
     let engine = Arc::new(engine);
     let registry = RunRegistry::new(engine, log);
 

@@ -111,7 +111,7 @@ The result shape of HTTP steps (`.body`) is illustrative.
 ```yaml
 # Target sketch. The engine refuses this file today, for these reasons:
 #   - `call: http` steps use an older syntax than ADR-0040 (steps fetch, history, post, send);
-#     the parser refuses it, and an HTTP step does not run yet;
+#     the parser refuses it;
 #   - `listen` is not executable yet (step await-approval);
 #   - `metadata.profile` on an HTTP step is a proposal (only `run` steps take a profile today).
 # The rest uses only supported keys, but this YAML was never parsed or compiled by the engine.
@@ -408,7 +408,7 @@ the roadmap yet.
 | Step | Today | Missing | Item |
 |---|---|---|---|
 | input | Any JSON input, optional run id. | Launcher, TLS for network use. | N4 (done), M1, M6 |
-| fetch, history, send | The sketch's `call: http` syntax is refused. A step in the [ADR-0040](adr/0040-http-step.md) syntax parses but does not run. | HTTP step, service routes. | N2, N5 |
+| fetch, history, send | The sketch's `call: http` syntax is refused. A step in the [ADR-0040](adr/0040-http-step.md) syntax runs, to the `forge` endpoint only; never run live. | The sketch in that syntax, service routes. | N2, N5 |
 | evaluate | `set` with jq and `export.as` run. | Nothing, if the jq is in the subset. | N3, N4 (done) |
 | quiet | `switch` with a forward `then`. | Nothing. | N3 (done) |
 | diagnose | Agent step, `result: json`. | Schema check of the JSON. | M5 |

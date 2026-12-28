@@ -7,6 +7,7 @@ mod common;
 
 mod acp_rows;
 mod engine_rows;
+mod http_rows;
 mod other_writers;
 mod replay;
 mod rows;

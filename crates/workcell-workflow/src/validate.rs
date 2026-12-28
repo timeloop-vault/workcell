@@ -201,7 +201,7 @@ fn validate_list(tasks: &[Task], list_path: &str, list_at: &NodePath) -> Result<
             }
             TaskKind::Http(spec) => {
                 check_step_timeout(spec.timeout.as_ref(), &path, &at)?;
-                return Err(unsupported("`call: http`".to_owned(), "call"));
+                continue;
             }
             TaskKind::Fork(_) => "fork",
             TaskKind::Listen(_) => "listen",

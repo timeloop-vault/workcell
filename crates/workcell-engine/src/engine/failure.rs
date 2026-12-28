@@ -15,6 +15,26 @@ pub(super) struct Failure {
     pub(super) path: String,
     pub(super) kind: StepErrorKind,
     pub(super) message: String,
+    /// The status an HTTP step was answered with.
+    pub(super) status: Option<u16>,
+}
+
+/// A failed step attempt as it is logged: the error, and what only an HTTP step records.
+pub(super) struct StepFailure {
+    pub(super) error: StepError,
+    pub(super) status: Option<u16>,
+    /// Whether a write may or may not have been carried out.
+    pub(super) unknown: bool,
+}
+
+impl From<StepError> for StepFailure {
+    fn from(error: StepError) -> Self {
+        Self {
+            error,
+            status: None,
+            unknown: false,
+        }
+    }
 }
 
 impl<X: StepExecutor> LocalEngine<X> {
@@ -164,7 +184,7 @@ impl<X: StepExecutor> LocalEngine<X> {
         cx: &RunCtx<'_>,
         path: &str,
         attempt: u32,
-        failure: StepError,
+        failure: impl Into<StepFailure>,
     ) -> Result<Next<'a>, EngineError> {
         Ok(Next::Failed(
             self.fail_step(cx, path, attempt, failure).await?,
@@ -178,13 +198,19 @@ impl<X: StepExecutor> LocalEngine<X> {
         cx: &RunCtx<'_>,
         path: &str,
         attempt: u32,
-        failure: StepError,
+        failure: impl Into<StepFailure>,
     ) -> Result<Failure, EngineError> {
-        let StepError { kind, message } = failure;
+        let StepFailure {
+            error: StepError { kind, message },
+            status,
+            unknown,
+        } = failure.into();
         if !cx.state.caught.contains_key(path) {
             let payload = StepFailed {
                 kind: Some(kind),
                 message: Some(message.clone()),
+                status,
+                outcome: StepFailed::outcome_of(unknown),
             };
             self.append(step_event(cx.run_id, path, attempt, &payload)?)
                 .await?;
@@ -193,6 +219,7 @@ impl<X: StepExecutor> LocalEngine<X> {
             path: path.to_owned(),
             kind,
             message,
+            status,
         })
     }
 
@@ -224,6 +251,7 @@ pub(super) fn abort_run<'a>(path: &str, message: String) -> Next<'a> {
         path: path.to_owned(),
         kind: StepErrorKind::Expression,
         message,
+        status: None,
     })
 }
 
@@ -256,10 +284,12 @@ fn nearest_catching_try(stack: &[Frame<'_>]) -> Option<(usize, CatchAction)> {
 /// The `$error` object of a failure: a Serverless Workflow error with a standard type URI where the
 /// engine can tell the failure apart, and the failed step as the instance.
 fn error_object(failure: &Failure) -> ErrorObject {
+    // `interrupted` is Workcell's own type, not one of the standard ones (ADR-0040, section 6).
     let (kind, title) = match failure.kind {
         StepErrorKind::PermissionDenied => ("authorization", "Authorization Error"),
         StepErrorKind::Expression => ("expression", "Expression Error"),
         StepErrorKind::TimedOut => ("timeout", "Timeout Error"),
+        StepErrorKind::Interrupted => ("interrupted", "Interrupted Error"),
         StepErrorKind::Failed | StepErrorKind::Cancelled | StepErrorKind::LoopCapReached => {
             ("runtime", "Runtime Error")
         }
@@ -271,5 +301,6 @@ fn error_object(failure: &Failure) -> ErrorObject {
         title: Some(title.to_owned()),
         detail: Some(failure.message.clone()),
         instance: Some(failure.path.clone()),
+        status: failure.status,
     }
 }

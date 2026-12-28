@@ -7,6 +7,7 @@ use workcell_workflow::path::{ROOT_LIST, nested_list_path, task_path, try_attemp
 
 use super::containers::{Container, LoopState, TryState};
 use super::failure::Failure;
+use super::http_step::held;
 use super::scope::{Scope, resolve_field};
 use super::{EngineError, LocalEngine, RunOutcome, step_event};
 use crate::event_log::Event;
@@ -289,6 +290,7 @@ impl<X: StepExecutor> LocalEngine<X> {
             task.kind,
             TaskKind::AgentSession(_)
                 | TaskKind::Run(_)
+                | TaskKind::Http(_)
                 | TaskKind::Set(_)
                 | TaskKind::Switch(_)
                 | TaskKind::Wait(_)
@@ -304,6 +306,7 @@ impl<X: StepExecutor> LocalEngine<X> {
                 path: path.to_owned(),
                 kind: StepErrorKind::Failed,
                 message: error.detail.unwrap_or_default(),
+                status: error.status,
             }));
         }
         match &task.kind {
@@ -315,6 +318,7 @@ impl<X: StepExecutor> LocalEngine<X> {
             TaskKind::Wait(duration) => self.wait_step(cx, task, path, duration).await,
             TaskKind::Try(spec) => self.enter_try(cx, task, path, spec).await,
             TaskKind::Run(run) => self.command_step(cx, task, path, run).await,
+            TaskKind::Http(call) => self.http_step(cx, task, path, call).await,
             // `validate` rejected every other kind before the run started.
             _ => Err(EngineError::NotExecutableYet {
                 path: path.to_owned(),
@@ -333,7 +337,8 @@ impl<X: StepExecutor> LocalEngine<X> {
         let Some(condition) = &task.condition else {
             return Ok(None);
         };
-        if cx.state.completed.contains_key(path) {
+        // A held write is not evaluated again, so a broken `if` cannot hide it.
+        if cx.state.completed.contains_key(path) || held(&cx.state, task, path) {
             return Ok(None);
         }
         let vars = cx.scope.vars(Site::Condition);

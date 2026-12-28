@@ -26,6 +26,10 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
 - The command step (`run: shell`, roadmap N1) and the creation of the workspace (part of N10),
   recorded in [ADR-0034](adr/0034-command-step.md) (Accepted). See
   [Figure 14](architecture.md#figure-14-a-command-step-next-to-an-agent-step).
+- The HTTP step (`call: http`, roadmap N2) in the engine, wired into `serve`
+  ([ADR-0040](adr/0040-http-step.md), Accepted). It is tested against a stub server in the engine's
+  tests. It has never run live or against a real forge. See
+  [Figure 15](architecture.md#figure-15-resume-and-rerun-of-an-http-step).
 - Control flow in the engine (roadmap N3): `if`, `switch`, forward `then`, `exit`, `end` and `set`
   ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted), and `for`, `try` with `retry`,
   `wait` and their data flow ([ADR-0028](adr/0028-loops-error-handling-and-waits.md), Accepted).
@@ -324,13 +328,9 @@ Rule: the next live run records its commit here.
     the permission ceiling keeps a reviewer read-only.
   - Time limit for agent steps. `timeout` is accepted on `run` and `call: http` steps only, so an
     agent that hangs holds up the run.
-  - **HTTP step (`call: http`) through a gateway route** (N2). A deterministic step where the engine
-    makes an HTTP call to the forge through an agentgateway route that injects the token. Designed
-    in [ADR-0040](adr/0040-http-step.md) (Accepted). The parser accepts and checks a `call: http`
-    step, and the engine refuses it at run start as not executable yet. The API route and its
-    config are built. The engine also has the run-start check, the request builder and the HTTP
-    client, tested but not used by any step. What remains is slice 4 (running the step) and slice 5
-    (the live check, and the figure and workflow sketches).
+  - **HTTP step (`call: http`), what is left** (N2). The API route, its config and the step are
+    built (see Done; [ADR-0040](adr/0040-http-step.md), Accepted). What remains is slice 5: the
+    live check, and the sketches of the reference workflow. No real forge has been tried.
   - **Control flow, what is left** (N3). The engine still refuses `listen`, `fork` and data-flow
     keys on `switch` at run start. The parser refuses catch filters, retry `backoff`, `jitter`,
     `when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the
@@ -345,8 +345,8 @@ Rule: the next live run records its commit here.
       - a repository created during a step;
       - behaviour after a kill (check 7 stops `serve` in order, it does not kill it);
       - a volume-mounted workspace with a `lost+found` directory;
-    - a caller and a live check for the API route, which is built: the HTTP step (N2), designed in
-      [ADR-0040](adr/0040-http-step.md) (Accepted) and not built;
+    - a live check for the API route and its caller, the HTTP step (N2), which are built
+      ([ADR-0040](adr/0040-http-step.md), Accepted);
     - the residual risks that ADR-0037 accepts (see its "Consequences");
     - a live check that an agent step with a planted link fails before the sandbox starts (today
       only product tests show the guard's refusals);

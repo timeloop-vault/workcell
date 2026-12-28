@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::log::EventKind;
 use super::replay::{CatchAction, SkipReason};
 use crate::executor::StepErrorKind;
-use crate::model::{AgentSession, ForTask, RunShell, SwitchCase};
+use crate::model::{AgentSession, ForTask, HttpCall, RunShell, SwitchCase};
 
 mod acp;
 
@@ -114,6 +114,7 @@ impl EventPayload for RunFailed {
 pub(crate) enum StepStarted<'a> {
     AgentSession(&'a AgentSession),
     Command(&'a RunShell),
+    Http(&'a HttpCall),
     /// A broken `if`.
     Condition {
         #[serde(rename = "if")]
@@ -183,6 +184,34 @@ pub(crate) struct StepFailed {
     pub(crate) kind: Option<StepErrorKind>,
     #[serde(default, deserialize_with = "lenient")]
     pub(crate) message: Option<String>,
+    /// The status an HTTP step was answered with. Left out when there is none.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) status: Option<u16>,
+    /// Set when a write may or may not have been carried out. Left out otherwise.
+    #[serde(
+        default,
+        deserialize_with = "lenient_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) outcome: Option<FailedOutcome>,
+}
+
+/// What is known about the effect of a failed step, when that needs recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FailedOutcome {
+    Unknown,
+}
+
+impl StepFailed {
+    /// The `outcome` of a failure whose effect is `unknown`, or is not.
+    pub(crate) fn outcome_of(unknown: bool) -> Option<FailedOutcome> {
+        unknown.then_some(FailedOutcome::Unknown)
+    }
 }
 
 impl EventPayload for StepFailed {
@@ -228,6 +257,13 @@ pub(crate) struct ErrorObject {
     pub(crate) detail: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub(crate) instance: Option<String>,
+    /// The status of an HTTP step's answer. Left out when there is none.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) status: Option<u16>,
 }
 
 /// The recorded result of a `switch` step.

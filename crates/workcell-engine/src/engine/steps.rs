@@ -337,26 +337,48 @@ impl<X: StepExecutor> LocalEngine<X> {
         attempt: u32,
         output: &Value,
     ) -> Result<Option<Next<'a>>, EngineError> {
-        let size = serde_json::to_vec(output)?.len();
-        if size > MAX_STEP_RESULT_BYTES {
-            let message = format!(
-                "the step result is {size} bytes, over the limit of {MAX_STEP_RESULT_BYTES} bytes"
-            );
-            let failure = StepError::failed(message);
+        if let Some(failure) = oversized(output)? {
             return Ok(Some(self.abort_step(cx, path, attempt, failure).await?));
         }
+        self.record_result(cx, path, attempt, output).await?;
+        Ok(None)
+    }
+
+    /// Record a step's output, whose size [`oversized`] has passed.
+    pub(super) async fn record_result(
+        &self,
+        cx: &mut RunCtx<'_>,
+        path: &str,
+        attempt: u32,
+        output: &Value,
+    ) -> Result<(), EngineError> {
         let payload = StepCompleted {
             output: Some(output.clone()),
         };
         self.append(step_event(cx.run_id, path, attempt, &payload)?)
             .await?;
         cx.state.completed.insert(path.to_owned(), output.clone());
-        Ok(None)
+        Ok(())
     }
 }
 
+/// The failure of a step result that is too large to record.
+pub(super) fn oversized(output: &Value) -> Result<Option<StepError>, serde_json::Error> {
+    let size = serde_json::to_vec(output)?.len();
+    Ok((size > MAX_STEP_RESULT_BYTES).then(|| {
+        StepError::failed(format!(
+            "the step result is {size} bytes, over the limit of {MAX_STEP_RESULT_BYTES} bytes"
+        ))
+    }))
+}
+
 /// After a step: `output.as`, then `export.as`, then the task's own `then`.
-fn flow_after<'a>(cx: &mut RunCtx<'_>, task: &Task, path: &str, output: &Value) -> Next<'a> {
+pub(super) fn flow_after<'a>(
+    cx: &mut RunCtx<'_>,
+    task: &Task,
+    path: &str,
+    output: &Value,
+) -> Next<'a> {
     match apply_flow(cx, task, output) {
         Ok(directive) => Next::Directive(directive),
         Err(message) => abort_run(path, format!("{path}: {message}")),

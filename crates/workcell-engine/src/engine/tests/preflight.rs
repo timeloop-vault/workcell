@@ -122,7 +122,7 @@ async fn an_http_step_is_refused_before_anything_runs() {
     let tasks = "  - a: { call: http, with: { method: get, endpoint: 'forge:/pulls' } }\n";
     assert_eq!(
         refusal(tasks, None).await,
-        "/do/1/a: `call: http` is not executable yet"
+        "/do/1/a: endpoint `forge` needs `forge_api` in the engine config"
     );
 }
 
