@@ -1831,8 +1831,8 @@ set `user.name` in the config, so it needs `GIT_AUTHOR_*` and `GIT_COMMITTER_*` 
 them from `agents.<name>.git_identity`. The HTTP step (N2) is not built. Clone and
 push through the git route were shown live in container mode and in pod mode (N5).
 
-Renders: `crates/workcell-engine/src/command.rs`, `profile.rs`, `engine.rs`, `engine/steps.rs` and
-`config.rs`, and the "Workflow engine" and "Sandbox profiles" parts above
+Renders: `crates/workcell-engine/src/command.rs`, `launch/profile.rs`, `engine.rs`,
+`engine/steps.rs` and `config.rs`, and the "Workflow engine" and "Sandbox profiles" parts above
 ([ADR-0034](adr/0034-command-step.md), Accepted; ADR-0037, Accepted). Non-normative: the text is
 authoritative.
 

@@ -15,10 +15,8 @@ pub mod config;
 pub mod engine;
 mod events;
 pub mod executor;
-pub mod git_guard;
 mod launch;
 pub mod policy;
-mod profile;
 pub mod registry;
 pub mod status;
 
@@ -38,6 +36,7 @@ pub use executor::{
 };
 pub use git_guard::{GitGuardError, GuardPlan};
 pub use launch::command::harness_user_command;
+pub use launch::git_guard;
 pub use policy::{Decision, PolicyError, SetBy, check_narrowing, effective};
 pub use registry::{ResumeFailure, ResumeReport, RunRegistry, StartError};
 pub use status::{RunFailure, RunPhase, RunStatus, StepPhase, StepStatus};

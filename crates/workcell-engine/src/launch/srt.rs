@@ -6,8 +6,8 @@ use serde::Serialize;
 
 use crate::config::SandboxConfig;
 use crate::launch::error::{SessionError, utf8};
+use crate::launch::profile::Profile;
 use crate::launch::session::SessionDir;
-use crate::profile::Profile;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

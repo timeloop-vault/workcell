@@ -29,10 +29,10 @@ use crate::launch::command::{harness_user_command, wrap_command};
 use crate::launch::env::{owned_path_env, safe_directory_env, session_env};
 use crate::launch::error::SessionError;
 use crate::launch::process::{Ended, spawn_group};
+use crate::launch::profile::Profile;
 use crate::launch::session::SessionDir;
 use crate::launch::spec::LaunchSpec;
 use crate::model::{NonZeroExit, SandboxProfile};
-use crate::profile::Profile;
 
 pub use crate::config::COMMAND_SESSION_NAME;
 

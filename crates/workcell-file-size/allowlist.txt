@@ -3,7 +3,7 @@
 # the file exactly. Lower a count when its file shrinks, and remove the entry at 1,000 or fewer.
 # Never raise a count or add an entry.
 1732 crates/workcell-config/src/gateway.rs
-1210 crates/workcell-engine/src/git_guard/tests.rs
+1210 crates/workcell-engine/src/launch/git_guard/tests.rs
 1440 crates/workcell-engine/tests/acp.rs
 1161 crates/workcell-engine/tests/command.rs
 1165 crates/workcell-engine/tests/control_flow.rs
