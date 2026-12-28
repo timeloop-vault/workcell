@@ -66,15 +66,42 @@ fn fix_waited_ms(payload: &str) -> String {
     }
 }
 
+/// Replace a path that is a whole JSON string. Both are encoded, because JSON escapes the
+/// backslashes of a Windows path.
+fn fix_path(payload: &str, path: &str, fixed: &str) -> String {
+    let quoted = |text: &str| serde_json::to_string(text).unwrap();
+    payload.replace(&quoted(path), &quoted(fixed))
+}
+
+#[test]
+fn a_windows_path_is_replaced_only_as_a_whole_string() {
+    let payload = r#"{"command":"C:\\build\\fake-agent.exe","cwd":"C:\\Temp\\rig\\work","near":"C:\\Temp\\rig\\work2","below":"C:\\Temp\\rig\\work\\sub"}"#;
+    let payload = fix_path(payload, r"C:\build\fake-agent.exe", "/example/fake-agent");
+    let payload = fix_path(&payload, r"C:\Temp\rig\work", "/example/rig/work");
+    assert_eq!(
+        payload,
+        r#"{"command":"/example/fake-agent","cwd":"/example/rig/work","near":"C:\\Temp\\rig\\work2","below":"C:\\Temp\\rig\\work\\sub"}"#
+    );
+}
+
 /// Edit the stored text of what varies between runs and machines, then compare.
 fn check(rig: &Rig, run_id: &str) {
     let db = rig.dir.join("log.sqlite3");
+    let paths = [
+        (
+            env!("CARGO_BIN_EXE_fake-acp-agent").into(),
+            "/example/fake-agent",
+        ),
+        (rig.dir.join("scenario.json"), "/example/rig/scenario.json"),
+        (rig.dir.join("work"), "/example/rig/work"),
+        (rig.dir.clone(), "/example/rig"),
+    ];
     let conn = Connection::open(&db).unwrap();
     for row in rows::all_rows(&db) {
-        let payload = row
-            .payload
-            .replace(env!("CARGO_BIN_EXE_fake-acp-agent"), "/example/fake-agent")
-            .replace(rig.dir.to_str().unwrap(), "/example/rig");
+        let mut payload = row.payload;
+        for (path, fixed) in &paths {
+            payload = fix_path(&payload, path.to_str().unwrap(), fixed);
+        }
         let payload = fix_waited_ms(&fix_env_base(&payload));
         conn.execute(
             "UPDATE events SET payload = ?1 WHERE seq = ?2",
