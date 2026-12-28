@@ -15,9 +15,11 @@ Check 9 judges the route, check 3 has rows for it, and check 10 judges the `.git
 permanent checks, the forge and the route as the bed sets them up passed in container mode on
 2026-12-23 and in pod mode, claude and opencode, on 2026-12-24.**
 
-The bed also configures an API route to the same forge. The API, its route and its credential have
-not run live yet. No check runs the HTTP step (`call: http`) through this route yet; that is issue
-#106.
+The bed also configures an API route to the same forge. Checks 2 and 3 cover its credential and its
+port, and passed with them in container mode on 2026-12-28
+([result](#result-of-the-container-run-with-the-forge-api-route-2026-12-28)).
+Pod mode has not run with it. No check runs the HTTP step (`call: http`) through this route yet;
+that is issue #106.
 
 The judging is in Rust, in `crates/workcell-live-checks`. The host side is the Rust program
 `workcell-live-host` ([ADR-0039](../../docs/adr/0039-live-bed-host-program.md)), and `run.sh` and
@@ -1848,3 +1850,36 @@ Not verified: a second stop signal during `stop-check`; a stop in checks other t
 the refusal for a run that was cut off and is gone, and the one for processes left of a gone run;
 the end of a harness that still runs after SIGKILL in the pod (it had ended by itself; container
 mode showed it); a `serve` that stays a zombie (in the pod it was seen once and was then reaped).
+
+## Result of the container run with the forge API route, 2026-12-28
+
+The first live run with the forge's REST API, the gateway's API route and the credential
+`forge-api`. Test bed: a Debian 13 VM with kernel 6.12 and rootful Docker 29.10.2, container mode,
+claude mode, a real subscription token, an own work dir and image tag. It ran on the branch's commit
+`c73ef7b`, on top of main at `f49d5c7`. The rebase after the run, onto `2a75412`, brought in test
+code only, and the branch itself changed only docs. One run of `up`, `check`, `down` and `purge`;
+each exited 0.
+
+| Check | Result |
+| --- | --- |
+| Checks 1 to 4 and 6 to 10 | PASS |
+| Check 5 | NOT RUN (always, in container mode) |
+
+New in checks 2 and 3: inside srt the file `forge-api` was not readable and its value was not found,
+and the control outside read the file. A direct connect to `127.0.0.1:4102` was refused inside srt,
+srt's proxy answered with its block page, and the port was open outside.
+
+While the container was up, five requests were sent to the route by hand, from inside the container
+and outside any sandbox. They are not a permanent check.
+
+| Request, under `/api/v1/repos` | Answer | The forge's log |
+| --- | --- | --- |
+| `GET acme/allowed/pulls/7/reviews`, no credential | 200, the stub's review | `auth=yes status=200` |
+| `POST acme/allowed/pulls`, no credential | 201, the stub's pull request | `auth=yes status=201` |
+| the same `GET` with `Authorization: Bearer client-value` | 200, the stub's review | `auth=yes status=200` |
+| `PUT acme/allowed/pulls/7/merge`, not listed | 404 `route not found` | nothing |
+| `GET acme/other/pulls/7/reviews`, another repository | 404 `route not found` | nothing |
+
+So the gateway injected its own credential, also over a client's, and reached the forge over TLS.
+
+Not run: the HTTP step (`call: http`) itself (issue #106), pod mode, opencode mode and a real forge.

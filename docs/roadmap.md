@@ -201,10 +201,17 @@ tree on `57f1bd5`. Checksums show that `c6.rs`, `c10.rs` and `c10-setup.yaml` ar
 that adds this entry. The rebase after the run added the `workcell-config` test change (`e9ed269`)
 and docs.
 
-The last live run in container mode was on 2026-12-27, in claude mode, with the Rust host program
+The container run before that was on 2026-12-27, in claude mode, with the Rust host program
 ([result](../scripts/live-e2e/README.md#result-of-container-mode-from-the-rust-host-program-2026-12-27)):
 checks 1 to 4 and 6 to 10 passed. It ran on the branch before its final commits were made. After the
 run only docs and one test changed, so the program is that of the commit that adds this entry.
+
+The last live run in container mode was on 2026-12-28, in claude mode, with the forge API route in
+the bed
+([result](../scripts/live-e2e/README.md#result-of-the-container-run-with-the-forge-api-route-2026-12-28)):
+checks 1 to 4 and 6 to 10 passed. It ran on the branch's commit `c73ef7b`, on top of main at
+`f49d5c7`. The rebase after the run brought in test code only. No check runs the HTTP step yet
+(#106).
 
 Rule: the next live run records its commit here.
 

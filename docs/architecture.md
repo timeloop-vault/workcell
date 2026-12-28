@@ -310,12 +310,13 @@ D3). The generated route ran under srt in container mode against a fake forge (A
 results"). Not measured: a real forge. The API route is built too: with a `forge.api` section the
 generator writes another loopback listener, `api`, with one route per operation. agentgateway
 injects `Authorization: Bearer` from the file and passes on only allowed headers. It was tested
-with a real agentgateway v1.8.1 and a plain-HTTP stub forge, so the TLS hop is not covered
-([ADR-0040](adr/0040-http-step.md), "Measured in slice 2"). The engine calls it for an HTTP step
+with a real agentgateway v1.8.1 and a plain-HTTP stub forge ([ADR-0040](adr/0040-http-step.md),
+"Measured in slice 2"). Requests sent by hand in the live bed on 2026-12-28 went through it to the
+bed's stub forge over TLS; no permanent check covers that yet. The engine calls it for an HTTP step
 (`call: http`): the run-start check, the request builder and the HTTP client are in
 `crates/workcell-engine/src/http/`, and the step is in `engine/http_step.rs`. `serve` wires it
-when `engine.json` has `forge_api`. It is tested against a stub server in the engine's tests. It
-has never run live or against a real forge. Every generated gateway file normalises paths (ADR-0026,
+when `engine.json` has `forge_api`. It is tested against a stub server in the engine's tests. The
+step has never run live or against a real forge. Every generated gateway file normalises paths (ADR-0026,
 rule 2). agentgateway 1.8.1 takes that setting for the whole file only, so it applies to every
 listener (ADR-0037, D3). Named endpoints get listeners of the same kind (see "Generator").
 
@@ -1396,7 +1397,7 @@ route and the `.git` protection against agent steps
 ran live through the built parts in container mode and in pod mode. The API route is built and
 tested against a real agentgateway, with a stub forge. The HTTP step is built
 ([ADR-0040](adr/0040-http-step.md), Accepted) and tested against a stub server in the engine's
-tests. It has never run live or against a real forge.
+tests. The step has never run live or against a real forge.
 
 ```mermaid
 flowchart LR

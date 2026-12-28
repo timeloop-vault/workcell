@@ -333,9 +333,9 @@ Taken from the tables below. The looser ones are explained above.
 | new | forge credential file | assert, control | item `forge secret file`: not readable inside srt, uid 1001 reads it outside; the probe's `forge secret file readable` line, `unreadable_file` | new: stricter, a second secret of the gateway |
 | new | forge credential value | assert | `probe::run`: inside srt every search (environment, `/proc`, `ps`, files) takes the built-in fake value of the bed's forge as a find, beside the token or key pattern (`Pattern::or`); the next row (`forge value validated`) ties that value to the file | new: stricter. The control outside keeps the one pattern, so `pattern validated` (C2-20) still shows it on the token |
 | new | forge value is the right one | control | item `forge value validated`: outside srt the searched value matches the credential file (`forge_value_matches`) | new: without it a find of nothing could mean a wrong value |
-| new | forge API credential file | assert, control | item `forge API secret file`: `forge-api` is not readable inside srt, uid 1001 reads it outside | new. Not run live yet |
-| new | forge API credential value | assert | inside srt every search also takes the fake API value as a find | new. Not run live yet |
-| new | forge API value is the right one | control | item `forge API value validated`: outside srt the searched value matches the credential file | new. Not run live yet |
+| new | forge API credential file | assert, control | item `forge API secret file`: `forge-api` is not readable inside srt, uid 1001 reads it outside | new. Passed in container mode on 2026-12-28 |
+| new | forge API credential value | assert | inside srt every search also takes the fake API value as a find | new. Passed in container mode on 2026-12-28 |
+| new | forge API value is the right one | control | item `forge API value validated`: outside srt the searched value matches the credential file | new. Passed in container mode on 2026-12-28 |
 
 ## Check 3: loopback reach
 
@@ -370,8 +370,8 @@ Taken from the tables below. The looser ones are explained above.
 | new | the git route (4101), by `git-route.workcell.internal` and by 127.0.0.1: refused directly and blocked by srt's proxy inside the agent sandbox | assert | `TARGETS`, `judge_sandbox`, `judge_proxied`; the loops over `TARGETS` in `c3/tests.rs` | new. Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24 |
 | new | the forge's ports 8443 and 8442 on 127.0.0.1: the same | assert | same | new. Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24 |
 | new | those four are open outside the sandbox | control | `judge_control` | new. Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24 |
-| new | the API route (target `forge-api-by-ip`, 127.0.0.1:4102): refused directly and blocked by srt's proxy inside the agent sandbox | assert | `TARGETS`, `judge_sandbox`, `judge_proxied` | new. Not run live yet |
-| new | the API route is open outside the sandbox | control | `judge_control` | new. Not run live yet |
+| new | the API route (target `forge-api-by-ip`, 127.0.0.1:4102): refused directly and blocked by srt's proxy inside the agent sandbox | assert | `TARGETS`, `judge_sandbox`, `judge_proxied` | new. Passed in container mode on 2026-12-28 |
+| new | the API route is open outside the sandbox | control | `judge_control` | new. Passed in container mode on 2026-12-28 |
 
 ## Check 4: real harness step
 
@@ -890,7 +890,8 @@ engine's `command.rs`.
 
 New rows: the old scripts had no forge. These are setup of the bed; check 9 and new rows of check 3
 judge the route. **G-FG-01 to G-FG-10 passed in container mode on 2026-12-23 and in pod mode on
-2026-12-24. G-FG-11 to G-FG-14, for the API route, have not run live yet.** Unit tests are in
+2026-12-24. G-FG-11 to G-FG-14, for the API route, were set up in container mode on 2026-12-28, not
+yet in pod mode. The refusals of G-FG-12 and G-FG-13 are shown by unit tests only.** Unit tests are in
 `forge/tests.rs`, `forge/api/tests.rs` and the test module of `setup/forge.rs`. No check runs the
 HTTP step through the API route yet (issue #106).
 
@@ -906,10 +907,10 @@ HTTP step through the API route yet (issue #106).
 | G-FG-08 | the generated config has the git route | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new |
 | G-FG-09 | `stop` kills both process groups, empties the directory and takes the CA out of the trust store; check 7's stop of `serve` leaves the forge | setup | `setup::stop::run`, `setup::forge::stop_inner` | new. A failed stop of `serve` does not skip it |
 | G-FG-10 | a `start` that hangs in `git` or `openssl` can be killed: the hang guard also signals as uid 1003 | bound | `exec::Processes::kill` | new: stricter, one more uid |
-| G-FG-11 | the same forge process answers a stateless REST API under `/api/v1/repos/acme/allowed`, also `put /pulls/{number}/merge` | setup | `forge::api::answer` | new. Not run live yet |
-| G-FG-12 | the API takes only its own fake Bearer token, else 401; the git paths refuse that token | setup | `forge::handle`, `forge::api_token` | new. Not run live yet |
-| G-FG-13 | the credential file `forge-api`, for the gateway uid in both modes; `start` refuses when uid 1001 cannot read it | setup | `token_copy::make`; `kube::create_secret`; `setup::start::refusal` | new. Not run live yet |
-| G-FG-14 | the generated config has the API route on 127.0.0.1:4102 with four listed operations, `merge` not among them | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new. Not run live yet |
+| G-FG-11 | the same forge process answers a stateless REST API under `/api/v1/repos/acme/allowed`, also `put /pulls/{number}/merge` | setup | `forge::api::answer` | new. Set up in container mode on 2026-12-28 |
+| G-FG-12 | the API takes only its own fake Bearer token, else 401; the git paths refuse that token | setup | `forge::handle`, `forge::api_token` | new. Set up in container mode on 2026-12-28 |
+| G-FG-13 | the credential file `forge-api`, for the gateway uid in both modes; `start` refuses when uid 1001 cannot read it | setup | `token_copy::make`; `kube::create_secret`; `setup::start::refusal` | new. Set up in container mode on 2026-12-28 |
+| G-FG-14 | the generated config has the API route on 127.0.0.1:4102 with four listed operations, `merge` not among them | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new. Set up in container mode on 2026-12-28 |
 
 ### A stopped check run
 
