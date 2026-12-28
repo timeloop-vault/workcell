@@ -6,6 +6,7 @@ use std::net::TcpListener;
 use std::thread;
 
 use serde_json::json;
+use workcell_testkit::claim_port;
 
 use super::*;
 use crate::config::ForgeApiConfig;
@@ -34,8 +35,9 @@ fn request(port: u16) -> HttpRequest {
 /// Run a call against a server that reads the request head, writes `reply` and then stays silent.
 /// The timeout expires once the call has got as far as `phase`.
 fn expire_at(phase: u32, reply: &'static str) -> SendError {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let request = request(listener.local_addr().unwrap().port());
+    let claim = claim_port();
+    let listener = TcpListener::bind(claim.addr()).unwrap();
+    let request = request(claim.port());
     let progress = Progress::default();
     thread::scope(|scope| {
         // In the phase before the connection there may be none to accept.

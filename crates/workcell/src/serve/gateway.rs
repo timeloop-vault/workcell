@@ -775,9 +775,10 @@ mod tests {
 
     #[test]
     fn something_already_on_the_readiness_address_refuses_the_start() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let claim = workcell_testkit::claim_port();
+        let _listener = std::net::TcpListener::bind(claim.addr()).unwrap();
         let mut config = config(None);
-        config.readiness = listener.local_addr().unwrap().to_string();
+        config.readiness = claim.addr().to_string();
         // The command does not exist: the refusal must come before any launch.
         config.command = "/nonexistent/agentgateway".to_owned();
         // A check that gives up early would miss the listener and go on to the launch.

@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use workcell_testkit::{TempDir, claim_port, spawning};
+use workcell_testkit::{PortClaim, TempDir, claim_port, spawning};
 
 const TOKEN: &str = "test-token-not-a-real-secret-0123456789abcdef";
 
@@ -40,6 +40,8 @@ fn stub() -> (u16, Receiver<String>) {
 struct Server {
     child: Child,
     addr: String,
+    /// The claim on the port it listens on, dropped after `drop` has killed the child.
+    _claim: PortClaim,
     _dir: TempDir,
 }
 
@@ -79,7 +81,9 @@ impl Server {
             std::fs::set_permissions(dir.join("token"), private).unwrap();
         }
         let mut command = Command::new(env!("CARGO_BIN_EXE_workcell"));
-        command.arg("serve").args(["--listen", "127.0.0.1:0"]);
+        let claim = claim_port();
+        let listen = claim.addr().to_string();
+        command.arg("serve").args(["--listen", &listen]);
         for (flag, name) in [
             ("--config", "engine.json"),
             ("--workflows", "workflows"),
@@ -96,6 +100,7 @@ impl Server {
         let mut server = Self {
             child,
             addr: String::new(),
+            _claim: claim,
             _dir: dir,
         };
         let mut line = String::new();

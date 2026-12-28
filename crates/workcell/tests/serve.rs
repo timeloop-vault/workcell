@@ -1,4 +1,4 @@
-//! Runs the built `workcell serve` as a child process on `127.0.0.1` port 0 and talks plain
+//! Runs the built `workcell serve` as a child process on `127.0.0.1` and talks plain
 //! HTTP/1.1 to it, against the scriptable fake ACP agent of `workcell-engine`.
 //!
 //! Every server these tests start listens on loopback only. The non-loopback rule is checked
@@ -30,13 +30,8 @@ const WORKFLOW_NAME: &str = "demo";
 
 const TOKEN: &str = "test-token-not-a-real-secret-0123456789abcdef";
 
-/// The fake ACP agent is a binary of `workcell-engine`, so Cargo does not hand its path to this
-/// crate's tests. `cargo build --workspace` and `cargo test --workspace` put it next to `workcell`.
-fn fake_agent() -> PathBuf {
-    engine_fake("fake-acp-agent")
-}
-
-/// One of the `workcell-engine` stand-in binaries, found the same way.
+/// A stand-in binary of `workcell-engine`. Cargo does not hand its path to this crate's tests;
+/// `cargo build --workspace` and `cargo test --workspace` put it next to `workcell`.
 fn engine_fake(name: &str) -> PathBuf {
     let exe = Path::new(env!("CARGO_BIN_EXE_workcell"));
     let path = exe
@@ -102,7 +97,7 @@ impl World {
             "agents": {
                 "coder": {
                     "harness": "claude-code",
-                    "command": fake_agent().to_string_lossy(),
+                    "command": engine_fake("fake-acp-agent").to_string_lossy(),
                     "args": [
                         dir.join("scenario.json").to_string_lossy(),
                         dir.join("agent").to_string_lossy()
@@ -142,7 +137,7 @@ impl World {
         self.dir.join("token")
     }
 
-    /// Start `serve` on `127.0.0.1:0` with this world's files.
+    /// Start `serve` on a claimed port with this world's files.
     fn serve(&self) -> Server {
         let mut server = self.spawn_serve();
         server.await_listening();
@@ -151,6 +146,14 @@ impl World {
 
     /// Like `serve`, but does not wait for the listening line.
     fn spawn_serve(&self) -> Server {
+        let claim = claim_port();
+        let mut server = self.spawn_serve_on(claim.addr());
+        server.claim = Some(claim);
+        server
+    }
+
+    /// `spawn_serve` on `listen`, with no claim.
+    fn spawn_serve_on(&self, listen: SocketAddr) -> Server {
         let mut server = Server::spawn(&[
             "--config",
             &self.config().to_string_lossy(),
@@ -161,7 +164,7 @@ impl World {
             "--auth-token-file",
             &self.token_file().to_string_lossy(),
             "--listen",
-            "127.0.0.1:0",
+            &listen.to_string(),
         ]);
         server.gateway_behaviour = Some(self.dir.join(GATEWAY_BEHAVIOUR));
         server
@@ -209,7 +212,6 @@ type Connection = BufReader<TcpStream>;
 /// A running `workcell serve`, killed when dropped.
 struct Server {
     child: Child,
-    port: u16,
     addr: SocketAddr,
     /// The connection `request` keeps between requests. A connection per request leaves each one
     /// in `TIME_WAIT`, and polling then uses up ports that every process on the machine shares.
@@ -220,6 +222,8 @@ struct Server {
     readers: Vec<std::thread::JoinHandle<()>>,
     /// The behaviour file of the fake gateway this server may have started.
     gateway_behaviour: Option<PathBuf>,
+    /// The claim on the port it listens on, dropped after `drop` has killed the child.
+    claim: Option<PortClaim>,
 }
 
 impl Server {
@@ -247,13 +251,13 @@ impl Server {
         // The guard exists from here on, so a panic below still kills the child.
         Self {
             child,
-            port: 0,
             addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
             connection: RefCell::new(None),
             stdout,
             stderr,
             readers: vec![stdout_reader, stderr_reader],
             gateway_behaviour: None,
+            claim: None,
         }
     }
 
@@ -277,7 +281,6 @@ impl Server {
             .strip_prefix("listening on http://")
             .unwrap_or_else(|| panic!("unexpected first line {line:?}"));
         self.addr = url.parse().expect("the listening address parses");
-        self.port = self.addr.port();
     }
 
     /// Wait until the fake gateway has refused `count` readiness probes. Panics when the server
@@ -551,9 +554,11 @@ fn kinds(db: &Path, run_id: &str) -> Vec<EventKind> {
 #[test]
 fn the_server_listens_on_127_0_0_1() {
     let world = World::new("listen", &hello());
-    let server = world.serve();
+    // Port 0, not a claimed one: the test checks that the bound port replaces it.
+    let mut server = world.spawn_serve_on(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    server.await_listening();
     assert_eq!(server.addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
-    assert_ne!(server.port, 0, "port 0 was replaced by the bound port");
+    assert_ne!(server.addr.port(), 0, "port 0 was not replaced");
     let reply = server.get("/v1/runs");
     assert_eq!(reply.status, 200);
     assert_eq!(reply.json(), json!({"runs": []}));
@@ -834,11 +839,6 @@ fn a_non_loopback_address_without_the_override_exits_before_listening() {
     assert!(stderr.contains("--allow-non-loopback"), "{stderr}");
 }
 
-/// The fake gateway is a binary of this crate, next to `workcell`; Cargo builds it for the tests.
-fn fake_gateway() -> &'static str {
-    env!("CARGO_BIN_EXE_fake-agentgateway")
-}
-
 /// What `add_gateway` set up.
 struct Gw {
     /// Where the fake dumps its environment.
@@ -896,7 +896,7 @@ fn add_gateway_with(world: &World, proxy_host: &str, extra: &Value) -> Gw {
     let mut config: Value =
         serde_json::from_str(&std::fs::read_to_string(world.config()).unwrap()).unwrap();
     config["gateway"] = json!({
-        "command": fake_gateway(),
+        "command": env!("CARGO_BIN_EXE_fake-agentgateway"),
         "config": behaviour.to_string_lossy(),
         "proxy_host": proxy_host,
         "proxy_port": 4000,

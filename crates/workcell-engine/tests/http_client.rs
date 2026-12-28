@@ -1,5 +1,7 @@
 //! The HTTP client of `call: http` against a stub server on loopback that reads and writes raw
-//! bytes. Every wait ends on bytes or on a closed connection.
+//! bytes. Every wait ends on bytes or on a closed connection. The stub listens on a claimed port
+//! and closes first where the case allows, so that `TIME_WAIT` stays off the client's ephemeral
+//! ports: enough of those make every bind to port 0 on the machine fail.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -18,10 +20,13 @@ use workcell_testkit::claim_port;
 /// A timeout that cannot fire.
 const NEVER: Duration = Duration::from_hours(24);
 
+/// The first line of the connection that ends the stub's wait for a request.
+const STOP: &str = "STOP\r\n";
+
 /// What the stub does with the connection after its reply.
 #[derive(Clone, Copy, PartialEq)]
 enum Then {
-    /// Read until the client closes.
+    /// Read until the client closes. The client closes first.
     Hold,
     /// Close at once.
     Close,
@@ -72,6 +77,7 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> String {
         let start = request.len();
         assert_ne!(reader.read_line(&mut request).unwrap(), 0, "no request");
         let line = &request[start..];
+        assert!(start != 0 || line != STOP, "no request");
         if let Some(value) = line.strip_prefix("content-length: ") {
             length = value.trim().parse().unwrap();
         }
@@ -92,8 +98,9 @@ fn call(
     reply: &[u8],
     then: Then,
 ) -> (Result<HttpResponse, SendError>, Seen, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let claim = claim_port();
+    let listener = TcpListener::bind(claim.addr()).unwrap();
+    let port = claim.port();
     let request = request(port, method, body);
     thread::scope(|scope| {
         let server = scope.spawn(|| {
@@ -117,22 +124,30 @@ fn call(
         let result = runtime.block_on(send(&request, NEVER));
         // A last connection of the test's own. It ends the stub's wait if the client never
         // connected, and it is the next one in the queue if the client connected only once.
-        let last = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        last.shutdown(Shutdown::Write).unwrap();
+        let mut last = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        last.write_all(STOP.as_bytes()).unwrap();
         let seen = server.join().unwrap();
+        // The accepted stream is dropped at once, so it closes before `last` does.
         let (_, next) = listener.accept().unwrap();
         assert_eq!(next, last.local_addr().unwrap(), "a second connection");
         (result, seen, port)
     })
 }
 
-/// A `get` answered with `reply`, the connection held open.
+/// A `get` answered with `reply`, after which the stub closes. It closes first unless `reply` shows
+/// its own end, as a `content-length` or a 204 does.
 fn get(reply: &[u8]) -> Result<HttpResponse, SendError> {
-    call("get", false, reply, Then::Hold).0
+    call("get", false, reply, Then::Close).0
 }
 
-/// A response with a `content-length`.
+/// A response whose body ends when the stub closes, so the client cannot close before that.
 fn response(status: u16, headers: &str, body: &[u8]) -> Vec<u8> {
+    let head = format!("HTTP/1.1 {status} X\r\n{headers}\r\n");
+    [head.as_bytes(), body].concat()
+}
+
+/// A response with a `content-length`, so the client can tell its end without a close.
+fn sized_response(status: u16, headers: &str, body: &[u8]) -> Vec<u8> {
     let head = format!(
         "HTTP/1.1 {status} X\r\n{headers}content-length: {}\r\n\r\n",
         body.len()
@@ -165,7 +180,7 @@ fn assert_problem(
 
 #[test]
 fn the_request_is_exactly_these_lines() {
-    let reply = response(200, "", b"");
+    let reply = sized_response(200, "", b"");
     for (method, body, framing, text) in [
         ("get", false, "", ""),
         ("delete", false, "", ""),
@@ -219,7 +234,8 @@ fn the_excerpt_is_cut_at_2_kib_on_a_character() {
 
 #[test]
 fn a_redirect_is_returned_and_not_followed() {
-    let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+    let claim = claim_port();
+    let elsewhere = TcpListener::bind(claim.addr()).unwrap();
     let location = format!("location: http://{}/\r\n", elsewhere.local_addr().unwrap());
     let got = get(&response(302, &location, b"")).unwrap();
     assert_eq!(got.status, 302);
@@ -232,7 +248,8 @@ fn a_redirect_is_returned_and_not_followed() {
 #[test]
 fn a_server_that_never_answers_times_out() {
     // It never accepts either: the kernel takes the connection and the request, and no more.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let claim = claim_port();
+    let listener = TcpListener::bind(claim.addr()).unwrap();
     let request = request(listener.local_addr().unwrap().port(), "post", true);
     let error = block_on(send(&request, Duration::from_millis(50))).unwrap_err();
     // How far 50 ms gets depends on the machine; the phases are tested with a chosen expiry in
@@ -242,8 +259,9 @@ fn a_server_that_never_answers_times_out() {
 
 #[test]
 fn a_server_that_sends_100_continue_without_end_times_out() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let claim = claim_port();
+    let listener = TcpListener::bind(claim.addr()).unwrap();
+    let port = claim.port();
     let request = request(port, "get", false);
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -280,7 +298,7 @@ fn an_interim_response_is_passed_over() {
 
 #[test]
 fn a_complete_response_and_a_close_at_once_is_a_success() {
-    let reply = response(200, "", b"done");
+    let reply = sized_response(200, "", b"done");
     let (result, ..) = call("post", true, &reply, Then::Close);
     let got = result.unwrap();
     assert_eq!((got.status, got.body), (200, json!("done")));
@@ -355,17 +373,19 @@ fn a_body_may_be_1_mib_and_no_more() {
     };
     let full = vec![b'a'; MAX_BODY_BYTES];
     let over = vec![b'a'; MAX_BODY_BYTES + 1];
-    for reply in [response(200, "", &full), chunked(200, &full)] {
-        let body = get(&reply).unwrap().body;
+    // Every reply is held open, so the client must end the call by itself.
+    let held = |reply: &[u8]| call("get", false, reply, Then::Hold).0;
+    for reply in [sized_response(200, "", &full), chunked(200, &full)] {
+        let body = held(&reply).unwrap().body;
         assert_eq!(body.as_str().map(str::len), Some(MAX_BODY_BYTES));
     }
     for (reply, outcome) in [
-        (response(200, "", &over), Outcome::Unknown),
+        (sized_response(200, "", &over), Outcome::Unknown),
         (chunked(200, &over), Outcome::Unknown),
-        (response(500, "", &over), Outcome::Answered(500)),
+        (sized_response(500, "", &over), Outcome::Answered(500)),
         (chunked(500, &over), Outcome::Answered(500)),
     ] {
-        assert_problem(get(&reply), outcome, BodyProblem::TooLarge);
+        assert_problem(held(&reply), outcome, BodyProblem::TooLarge);
     }
 }
 
@@ -409,7 +429,8 @@ fn only_the_listed_response_headers_are_recorded() {
     let headers = "Content-Type: text/plain\r\nETag: \"x\"\r\nLast-Modified: then\r\n\
                    Link: <a>\r\nLink: <b>\r\nRetry-After: 5\r\nLocation: /x\r\n\
                    Set-Cookie: a=b\r\nX-Other: y\r\n";
-    let got = get(&response(200, headers, b"")).unwrap();
+    // Sized, to show that `content-length` is not recorded either.
+    let got = get(&sized_response(200, headers, b"")).unwrap();
     let got: Vec<_> = got
         .headers
         .iter()
