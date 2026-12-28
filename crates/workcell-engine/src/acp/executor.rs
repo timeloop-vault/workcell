@@ -33,7 +33,7 @@ use super::agents::{AgentDefinition, AgentTable};
 use super::approver::{ApprovalRequest, Approver, resolve_ask};
 use super::error::AcpError;
 use super::guard;
-use super::harness::Harness;
+use super::harness::{Harness, owned_env};
 use super::turn::{
     Attach, Capabilities, DeniedRequest, ResumePlan, ToolTracker, TurnOutcome, TurnRecord,
     attach_order, extract_json, kind_name, permission_kind, resume_plan, select_option,
@@ -50,7 +50,7 @@ use crate::executor::{
     StepError, StepEvents, StepEventsError, StepExecutor, StepOutput, StepRequest,
 };
 use crate::launch::command::agent_launch;
-use crate::launch::env::{owned_env, session_env};
+use crate::launch::env::session_env;
 use crate::launch::process::{ChildEnv, Spawned, spawn};
 use crate::launch::remove::remove_run_as;
 use crate::launch::session::SessionDir;

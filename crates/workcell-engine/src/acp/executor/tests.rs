@@ -1,8 +1,9 @@
 use serde_json::json;
 
 use super::*;
-use crate::acp::harness::{ClaudeCode, OPENCODE_CONFIG_ENV, Opencode};
+use crate::acp::harness::{ClaudeCode, Opencode};
 use crate::acp::turn::Answer;
+use crate::config::env_rules::OPENCODE_CONFIG_ENV;
 use crate::model::{Document, SemVer};
 use crate::policy::SetBy;
 use crate::{Engine, EventLog, LocalEngine, RunOutcome};

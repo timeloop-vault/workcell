@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::turn::{DeniedRequest, TurnOutcome, classify_turn};
+use crate::launch::env::owned_path_env;
+use crate::launch::error::SessionError;
+use crate::launch::session::SessionDir;
 use crate::launch::spec::{LaunchSpec, SessionFile};
-
-/// The environment variable opencode reads its config from.
-pub const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 
 /// The environment variable that tells the Claude Code adapter which Claude Code to run.
 pub const CLAUDE_EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
@@ -48,6 +48,24 @@ pub trait Harness: Send + Sync {
     fn classify_turn(&self, stop_reason: &str, denied: &[DeniedRequest]) -> TurnOutcome {
         classify_turn(stop_reason, denied)
     }
+}
+
+/// The variables the engine sets itself, to session paths, for `harness` on this platform. They
+/// are never taken from the engine's environment.
+///
+/// Unix: `HOME`, `TMPDIR`. Windows (development only): `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`,
+/// `TEMP`, `TMP`. Plus whatever the harness adds ([`Harness::session_env`]).
+///
+/// # Errors
+///
+/// [`SessionError::NonUtf8Path`] when a session path is not valid UTF-8.
+pub fn owned_env(
+    dir: &SessionDir,
+    harness: &dyn Harness,
+) -> Result<BTreeMap<String, String>, SessionError> {
+    let mut env = owned_path_env(dir)?;
+    env.extend(harness.session_env(&dir.home));
+    Ok(env)
 }
 
 /// Claude Code through the `claude-agent-acp` adapter.
@@ -114,8 +132,7 @@ impl Harness for ClaudeCode {
 
     fn session_env(&self, home: &Path) -> BTreeMap<String, String> {
         // A home that is not valid UTF-8 cannot be an environment value we can check; the lossy
-        // form is only reached then, and `launch/env.rs` (`owned_env`) refuses such a home before
-        // this runs.
+        // form is only reached then, and [`owned_env`] refuses such a home before this runs.
         BTreeMap::from([(
             CLAUDE_CONFIG_DIR_ENV.to_owned(),
             home.join(".claude").to_string_lossy().into_owned(),
@@ -183,6 +200,7 @@ impl Harness for Opencode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::env_rules::OPENCODE_CONFIG_ENV;
 
     #[test]
     fn claude_code_launch_spec() {
@@ -255,5 +273,31 @@ mod tests {
         let spec = Opencode::with_command("other", Vec::<String>::new()).launch();
         assert_eq!(spec.command, "other");
         assert_eq!(spec.args, Vec::<String>::new());
+    }
+
+    #[test]
+    fn owned_env_for_the_platform_and_harness() {
+        let dir = SessionDir::locate(Path::new("root"), "run", "coder").unwrap();
+        let claude = owned_env(&dir, &ClaudeCode::new()).unwrap();
+        let home = dir.home.to_str().unwrap();
+        let tmp = dir.tmp.to_str().unwrap();
+        if cfg!(windows) {
+            assert_eq!(claude["USERPROFILE"], home);
+            assert_eq!(claude["TEMP"], tmp);
+            assert_eq!(claude["TMP"], tmp);
+            assert!(claude["APPDATA"].ends_with("Roaming"));
+            assert!(claude["LOCALAPPDATA"].ends_with("Local"));
+            assert!(!claude.contains_key("HOME"));
+        } else {
+            assert_eq!(claude["HOME"], home);
+            assert_eq!(claude["TMPDIR"], tmp);
+            assert!(!claude.contains_key("USERPROFILE"));
+        }
+        assert_eq!(
+            claude["CLAUDE_CONFIG_DIR"],
+            dir.home.join(".claude").to_str().unwrap()
+        );
+        let other = owned_env(&dir, &Opencode::new()).unwrap();
+        assert!(!other.contains_key("CLAUDE_CONFIG_DIR"));
     }
 }

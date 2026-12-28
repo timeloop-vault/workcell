@@ -1,6 +1,6 @@
 use super::*;
-use crate::acp::{ClaudeCode, Harness, Opencode};
-use crate::launch::env::{owned_env, session_env};
+use crate::acp::{ClaudeCode, Harness, Opencode, owned_env};
+use crate::launch::env::session_env;
 #[cfg(not(unix))]
 use crate::launch::testing::USER;
 use crate::launch::testing::{CANARY, TempRoot, lookup, srt};

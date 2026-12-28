@@ -10,6 +10,9 @@
 /// holds a placeholder and the proxy holds the real token.
 pub const PLACEHOLDER_CREDENTIAL: &str = "workcell-placeholder-not-a-secret";
 
+/// The environment variable opencode reads its config from.
+pub const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
+
 /// Names that always hold a credential.
 pub const CREDENTIAL_NAMES: &[&str] = &[
     "ANTHROPIC_API_KEY",

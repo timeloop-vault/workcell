@@ -326,7 +326,8 @@ mod open_entry {
         let engine_uid = rustix::process::getuid().as_raw();
         if engine_uid != 0 {
             // Without root there is no way to hand an entry to another uid, and every entry
-            // the engine can reach is its own; see the message test below.
+            // the engine can reach is its own; see `the_entry_errors_read_clearly` in
+            // `launch/error.rs`.
             eprintln!("skipped: needs root to create an entry owned by another uid");
             return;
         }

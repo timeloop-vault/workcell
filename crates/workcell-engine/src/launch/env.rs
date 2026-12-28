@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::acp::Harness;
 use crate::launch::error::{SessionError, utf8};
 use crate::launch::process::ChildEnv;
 use crate::launch::session::SessionDir;
@@ -21,6 +20,8 @@ use crate::launch::spec::LaunchSpec;
 ///   `ProgramData`: where installed tools look for shared files.
 ///
 /// None of these holds a secret value. The list never grows by itself.
+///
+/// [`owned_env`]: crate::acp::owned_env
 pub const SESSION_BASE_ENV: &[&str] = &[
     "PATH",
     #[cfg(unix)]
@@ -78,25 +79,9 @@ pub(crate) fn safe_directory_env(
     ])
 }
 
-/// The variables the engine sets itself, to session paths, for `harness` on this platform. They
-/// are never taken from the engine's environment.
-///
-/// Unix: `HOME`, `TMPDIR`. Windows (development only): `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`,
-/// `TEMP`, `TMP`. Plus whatever the harness adds ([`Harness::session_env`]).
-///
-/// # Errors
-///
-/// [`SessionError::NonUtf8Path`] when a session path is not valid UTF-8.
-pub fn owned_env(
-    dir: &SessionDir,
-    harness: &dyn Harness,
-) -> Result<BTreeMap<String, String>, SessionError> {
-    let mut env = owned_path_env(dir)?;
-    env.extend(harness.session_env(&dir.home));
-    Ok(env)
-}
-
 /// The part of [`owned_env`] that does not depend on a harness: the home and temp variables.
+///
+/// [`owned_env`]: crate::acp::owned_env
 pub(crate) fn owned_path_env(dir: &SessionDir) -> Result<BTreeMap<String, String>, SessionError> {
     let home = utf8(&dir.home)?;
     let tmp = utf8(&dir.tmp)?;
@@ -157,7 +142,6 @@ pub fn session_env(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::{ClaudeCode, Opencode};
     use crate::launch::testing::{CANARY, lookup};
 
     fn owned_for(spec_home: &str) -> BTreeMap<String, String> {
@@ -214,31 +198,5 @@ mod tests {
         assert_eq!(env.vars["HOME"], "session-home");
         // Same variable on Windows, a different one on Unix.
         assert_eq!(env.vars.contains_key("home"), !cfg!(windows));
-    }
-
-    #[test]
-    fn owned_env_for_the_platform_and_harness() {
-        let dir = SessionDir::locate(Path::new("root"), "run", "coder").unwrap();
-        let claude = owned_env(&dir, &ClaudeCode::new()).unwrap();
-        let home = dir.home.to_str().unwrap();
-        let tmp = dir.tmp.to_str().unwrap();
-        if cfg!(windows) {
-            assert_eq!(claude["USERPROFILE"], home);
-            assert_eq!(claude["TEMP"], tmp);
-            assert_eq!(claude["TMP"], tmp);
-            assert!(claude["APPDATA"].ends_with("Roaming"));
-            assert!(claude["LOCALAPPDATA"].ends_with("Local"));
-            assert!(!claude.contains_key("HOME"));
-        } else {
-            assert_eq!(claude["HOME"], home);
-            assert_eq!(claude["TMPDIR"], tmp);
-            assert!(!claude.contains_key("USERPROFILE"));
-        }
-        assert_eq!(
-            claude["CLAUDE_CONFIG_DIR"],
-            dir.home.join(".claude").to_str().unwrap()
-        );
-        let other = owned_env(&dir, &Opencode::new()).unwrap();
-        assert!(!other.contains_key("CLAUDE_CONFIG_DIR"));
     }
 }

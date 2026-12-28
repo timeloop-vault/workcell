@@ -10,19 +10,18 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::acp::{
-    AgentDefinition, AgentTable, ClaudeCode, LaunchSpec, OPENCODE_CONFIG_ENV, Opencode,
-    PLACEHOLDER_CREDENTIAL, is_credential_name, is_engine_owned_name, is_proxy_name,
-};
-use crate::command::COMMAND_SESSION_NAME;
 use crate::model::{PermissionAction, PermissionKind};
+use env_rules::{
+    OPENCODE_CONFIG_ENV, PLACEHOLDER_CREDENTIAL, is_credential_name, is_engine_owned_name,
+    is_proxy_name,
+};
 
+pub(crate) mod env_rules;
 mod forge_api;
 
 pub use forge_api::{
@@ -38,6 +37,10 @@ pub const DEFAULT_COMMAND_TIMEOUT_SECONDS: u64 = 600;
 
 /// The time limit of an HTTP step that names none, when `http_timeout_seconds` is not set.
 pub const DEFAULT_HTTP_TIMEOUT_SECONDS: u64 = 60;
+
+/// The session directory name of command steps, in the place of an agent name. The engine config
+/// refuses an agent with this name.
+pub const COMMAND_SESSION_NAME: &str = "_command";
 
 /// The harness an agent runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -840,36 +843,6 @@ impl EngineConfig {
             sandbox: self.sandbox.clone(),
             harness_user: self.harness_user,
         }
-    }
-
-    /// Build the agent table the ACP executor runs: each agent's launch spec wrapped in its
-    /// harness, with the permissions as the ceiling.
-    #[must_use]
-    pub fn agent_table(&self) -> AgentTable {
-        self.agents
-            .iter()
-            .map(|(name, agent)| {
-                let launch = LaunchSpec {
-                    command: agent.command.clone(),
-                    args: agent.args.clone(),
-                    env_passthrough: agent.env_passthrough.clone(),
-                    env_fixed: agent.env_fixed.clone(),
-                };
-                let definition = match agent.harness {
-                    HarnessKind::ClaudeCode => {
-                        AgentDefinition::new(Arc::new(ClaudeCode::with_launch(launch)))
-                    }
-                    HarnessKind::Opencode => {
-                        AgentDefinition::new(Arc::new(Opencode::with_launch(launch)))
-                    }
-                };
-                let definition = AgentDefinition {
-                    permissions: agent.permissions.clone(),
-                    ..definition
-                };
-                (name.clone(), definition)
-            })
-            .collect()
     }
 }
 

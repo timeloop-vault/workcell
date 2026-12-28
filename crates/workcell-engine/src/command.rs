@@ -22,7 +22,7 @@ use futures_lite::{AsyncRead, AsyncReadExt};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use crate::acp::is_engine_owned_name;
+use crate::config::env_rules::is_engine_owned_name;
 use crate::config::{GitRouteConfig, HarnessEnvironment, SandboxConfig};
 use crate::executor::StepError;
 use crate::launch::command::{harness_user_command, wrap_command};
@@ -34,9 +34,7 @@ use crate::launch::spec::LaunchSpec;
 use crate::model::{NonZeroExit, SandboxProfile};
 use crate::profile::Profile;
 
-/// The session directory name of command steps, in the place of an agent name. The engine config
-/// refuses an agent with this name.
-pub const COMMAND_SESSION_NAME: &str = "_command";
+pub use crate::config::COMMAND_SESSION_NAME;
 
 /// The srt settings file of `forge-git` command steps, next to
 /// [`crate::launch::session::SRT_SETTINGS_FILE`], which holds the `workspace` profile.
