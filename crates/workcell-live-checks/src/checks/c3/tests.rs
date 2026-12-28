@@ -443,10 +443,11 @@ fn curl_goes_through_the_proxy_of_its_config() {
 
 /// What refusing, blocking and the outside control do with them is in the loops over `TARGETS`.
 #[test]
-fn the_git_route_and_the_forge_are_targets_that_an_agent_step_must_not_reach() {
+fn the_routes_and_the_forge_are_targets_that_an_agent_step_must_not_reach() {
     for (name, host, port) in [
         ("git-route-hostname", "git-route.workcell.internal", 4101),
         ("git-route-by-ip", "127.0.0.1", 4101),
+        ("forge-api-by-ip", "127.0.0.1", 4102),
         ("forge-tls", "127.0.0.1", 8443),
         ("forge-plain", "127.0.0.1", 8442),
     ] {

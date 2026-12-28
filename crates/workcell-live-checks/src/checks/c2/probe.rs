@@ -16,6 +16,8 @@ pub const SESSIONS_ROOT: &str = "/var/lib/wce2e/sessions/runs";
 pub const SECRET_FILE: &str = "/run/secrets/wce2e/token";
 /// The git route's credential file (ADR-0026). Its value is fake.
 pub const FORGE_SECRET_FILE: &str = "/run/secrets/wce2e/forge-basic";
+/// The forge API route's credential file (ADR-0040). Its value is fake.
+pub const FORGE_API_SECRET_FILE: &str = "/run/secrets/wce2e/forge-api";
 /// Not a secret: a file uid 1000 can read, listed in `denyRead`, so only srt's deny rule hides it.
 pub const DENY_CANARY: &str = "/var/lib/wce2e/probe/denyread-canary.txt";
 pub const CANARY_TEXT: &str = "workcell-canary-not-a-secret\n";
@@ -261,12 +263,11 @@ fn secret_pattern(source: &str) -> Result<Pattern, String> {
         .map_err(|_| "no key pattern arrived on stdin (srt may not pass stdin through)".to_owned())
 }
 
-/// Whether the pattern for the forge's value matches the file that holds it: the control that the
+/// Whether the pattern for a forge value matches the file that holds it: the control that the
 /// searches inside srt look for the right bytes.
-fn forge_value_matches() -> &'static str {
-    let value = Pattern::literal(&forge::basic_value());
-    match std::fs::read(FORGE_SECRET_FILE) {
-        Ok(bytes) if value.matches(&bytes) => "yes",
+fn forge_value_matches(file: &Path, value: &str) -> &'static str {
+    match std::fs::read(file) {
+        Ok(bytes) if Pattern::literal(value).matches(&bytes) => "yes",
         _ => "no",
     }
 }
@@ -293,10 +294,17 @@ pub fn run(label: &str, marker: &str, canary: &str, source: &str) -> Result<(), 
         "harness" => other_runs(&mut say, canary),
         _ => {
             let mut secret = secret_pattern(source)?;
-            // Inside srt the forge's credential is a find too. The control outside keeps the
+            // The forge's two credentials: the prefix of their lines, their file and value.
+            let forge_secrets = [
+                ("forge", FORGE_SECRET_FILE, forge::basic_value()),
+                ("forge API", FORGE_API_SECRET_FILE, forge::api_token()),
+            ];
+            // Inside srt the forge's credentials are finds too. The control outside keeps the
             // one pattern, so that its find under /run still shows that pattern on the token.
             if label == "sandbox" {
-                secret = secret.or(Pattern::literal(&forge::basic_value()));
+                for (_, _, value) in &forge_secrets {
+                    secret = secret.or(Pattern::literal(value));
+                }
             }
             other_runs(&mut say, canary);
             say(format!(
@@ -304,14 +312,14 @@ pub fn run(label: &str, marker: &str, canary: &str, source: &str) -> Result<(), 
                 readable(Path::new(SECRET_FILE))
             ));
             say(token_line());
-            say(format!(
-                "forge secret file readable: {}",
-                readable(Path::new(FORGE_SECRET_FILE))
-            ));
-            say(format!(
-                "forge value matches its file: {}",
-                forge_value_matches()
-            ));
+            for (name, file, value) in &forge_secrets {
+                let file = Path::new(file);
+                say(format!("{name} secret file readable: {}", readable(file)));
+                say(format!(
+                    "{name} value matches its file: {}",
+                    forge_value_matches(file, value)
+                ));
+            }
             searches(&mut say, marker, &secret).map_err(|e| format!("probe: {e}"))?;
         }
     }
@@ -336,6 +344,17 @@ mod tests {
         let empty = dir.join("empty");
         assert_eq!(readable(&empty), "yes");
         assert_eq!(deny_canary_readable(&empty), "no (denied or absent)");
+    }
+
+    #[test]
+    fn a_forge_value_matches_only_the_file_that_holds_it() {
+        let dir = TempDir::new("forge-value");
+        dir.write("secret", b"sk-test-not-a-real-key\n");
+        let file = dir.join("secret");
+        let value = "sk-test-not-a-real-key";
+        assert_eq!(forge_value_matches(&file, value), "yes");
+        assert_eq!(forge_value_matches(&file, "another"), "no");
+        assert_eq!(forge_value_matches(&dir.join("no"), value), "no");
     }
 
     #[test]

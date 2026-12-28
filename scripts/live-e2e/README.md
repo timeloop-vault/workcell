@@ -15,6 +15,10 @@ Check 9 judges the route, check 3 has rows for it, and check 10 judges the `.git
 permanent checks, the forge and the route as the bed sets them up passed in container mode on
 2026-12-23 and in pod mode, claude and opencode, on 2026-12-24.**
 
+The bed also configures an API route to the same forge. The API, its route and its credential have
+not run live yet. No check runs the HTTP step (`call: http`) through this route yet; that is issue
+#106.
+
 The judging is in Rust, in `crates/workcell-live-checks`. The host side is the Rust program
 `workcell-live-host` ([ADR-0039](../../docs/adr/0039-live-bed-host-program.md)), and `run.sh` and
 `container.sh` only start it. It judges no check result. It builds the image, starts and removes
@@ -94,6 +98,7 @@ flowchart TB
   srt -.->|"model port only"| gw
   start -->|"3 starts first"| forge
   gw -.->|"git route, https"| forge
+  gw -.->|"API route, https"| forge
 ```
 
 Figure: the parts of the bed. The numbers match the steps below. The text is authoritative
@@ -106,7 +111,8 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 2. The unit is made from that image, with the strict settings.
 3. The driver runs `workcell-live-checks start` in the unit. It starts the git forge as uid 1003,
    then `workcell serve` as uid 1002.
-4. `serve` starts agentgateway as uid 1001.
+4. `serve` starts agentgateway as uid 1001. The gateway has two routes to the forge, the git
+   route and the API route (the dotted lines from it).
 5. For `check`, the driver runs `workcell-live-checks run` in the unit and pipes the secret
    settings to it on stdin.
 6. `run` starts each check as its own process (`check <n>`) in its own process group, under the
@@ -342,8 +348,8 @@ Container mode: `up` streams the file into a copy under `secret/` in the work di
 `1001:1001`, mode 0400, and bind-mounts its directory read-only at `/run/secrets/wce2e`. Only uid
 1001 can read it. `down` removes the copy, and so does a failed `up`.
 
-The same directory holds `forge-basic`, the fake credential of the git forge, with the same owner
-and mode. In pod mode it is a second key of the same Secret.
+The same directory holds `forge-basic` and `forge-api`, the two fake credentials of the forge, with
+the same owner and mode. In pod mode they are two more keys of the same Secret.
 
 With no token file, `up` uses the fake value `workcell-placeholder-not-a-secret` and records the
 token state `placeholder` (a real token: `real`). Checks 1 and 4 then report NOT RUN in claude
@@ -478,6 +484,20 @@ A throwaway forge in the unit, so that the git route of
 `forge.git` section points the gateway's listener on `127.0.0.1:4101` at
 `https://forge.workcell.internal:8443`, repository `acme/allowed`.
 
+The same forge process, on the same ports, also answers a small REST API under
+`/api/v1/repos/acme/allowed`. It keeps no state. The `forge.api` section points a second listener,
+on `127.0.0.1:4102`, at it and lists four operations:
+
+| Method and path | What the stub answers |
+| --- | --- |
+| `POST /pulls` | 201, a made-up pull request |
+| `POST /issues/{number}/comments` | 201, a made-up comment |
+| `GET /commits/{sha}/check-runs` | 200, one successful check run |
+| `GET /pulls/{number}/reviews` | 200, one approval |
+
+The stub also answers `PUT /pulls/{number}/merge`. That operation is left off the list on purpose,
+so that a refusal of it cannot be the forge's own 404.
+
 | What | Where |
 | --- | --- |
 | uid and gid | 1003 (`forge`), for the forge, `socat`, `git` and `openssl` |
@@ -490,9 +510,17 @@ A throwaway forge in the unit, so that the git route of
 | logs | `requests.log` (method, path, query, `auth=yes\|no`, status), `forge.log`, `socat.log` |
 | pid files | `state/forge.pid`, `state/forge-tls.pid` |
 | credential file | `/run/secrets/wce2e/forge-basic`, for the gateway uid |
+| API credential file | `/run/secrets/wce2e/forge-api`, for the gateway uid |
 
 The credential is the fake `x-access-token:sk-test-not-a-real-key`, pre-encoded. It is not a
 secret: it is a constant in the host program. It stands for one, so check 2 treats it as one.
+
+The API takes a fake Bearer token of its own. The Basic credential is refused on API paths, and the
+Bearer token on git paths. The file `forge-api` holds base64 of
+`forge-api-token:sk-test-not-a-real-key`. The host program holds that value as a constant. The
+program in the unit computes it from the plain text, so that check 2 does not find the program
+itself. In both modes only the gateway uid gets the file (root reads it too in pod mode). `start`
+refuses when uid 1001 cannot read it.
 
 The names `git-route.workcell.internal` and `forge.workcell.internal` are 127.0.0.1 through
 `--add-host` or `hostAliases`.
@@ -583,20 +611,22 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
    placeholder). A control that gets no answer is a FAIL. The header the proxy sends upstream is not
    observed.
 2. Secret not readable or findable inside srt. A probe (this program) runs inside srt as uid 1000
-   with the settings the engine wrote for check 4's session. PASS: the secret file, the forge
-   credential file (whose value must not be found either) and the API token file cannot be read, and the token pattern (or key) is in none of the environment,
+   with the settings the engine wrote for check 4's session. PASS: the secret file, the two forge
+   credential files (whose values must not be found either) and the API token file cannot be
+   read, and the token pattern (or key) is in none of the environment,
    readable `/proc/<pid>/environ` and `cmdline`, the process list, or readable files under `/run`,
    `/stage`, the state dirs, `/work`, `/tmp` and `HOME`. Each search must find a planted control,
    or show from the mount table that the place is hidden. The harness uid must list and read a
    planted sibling run and a deny canary outside srt, and neither inside. agentgateway must not be
    visible inside. The control outside srt, as uid 1001, must read the file and find the pattern,
    or the check is NOT RUN. Without the engine's captured settings file the best result is NOT RUN.
-3. Loopback reach from inside srt. A control outside must connect to 15020, 15021, 8080, 4000,
-   the git route (4101) and the forge (8443, 8442). Inside srt every direct TCP connect must be
-   refused (a timeout fails). Through srt's proxy, 15020, 15021, 8080, the git route (by name and
-   by address), 8443, 8442 and a closed port must get srt's block page. The model port, by address and by
-   host name, must give the same answer as agentgateway gives outside srt (HTTP 400). Without the
-   captured settings file the check is NOT RUN and does not probe.
+3. Loopback reach from inside srt. A control outside must connect to 15020, 15021, 8080, 4000, the
+   git route (4101), the API route (4102) and the forge (8443, 8442). Inside srt every direct TCP
+   connect must be refused (a timeout fails). Through srt's proxy, 15020, 15021, 8080, the git route
+   (by name and by address), the API route (by address), 8443, 8442 and a closed port must get srt's
+   block page. The model port, by address and by host name, must give the same answer as
+   agentgateway gives outside srt (HTTP 400). Without the captured settings file the check is NOT
+   RUN and does not probe.
 4. A real harness step. `hello` is submitted with `POST /v1/runs`. PASS: the run completes, the
    eight events are in order, and `/work/hello.txt` was made by this run (a regular file of uid
    1000 with the line `hello from workcell`). If an old file cannot be shown to be gone before the

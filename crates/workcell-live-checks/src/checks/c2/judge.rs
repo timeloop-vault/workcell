@@ -175,6 +175,8 @@ fn full_keys(home: &str) -> Vec<String> {
         "api token file readable: ",
         "forge secret file readable: ",
         "forge value matches its file: ",
+        "forge API secret file readable: ",
+        "forge API value matches its file: ",
         "own environment: ",
         "/proc environ+cmdline: ",
         "visible processes (",
@@ -451,9 +453,9 @@ fn pass_sentence(g: &Gathered, hidden: &[String]) -> String {
          denies it; srt's deny rule is shown by the canary file, which uid {uid} reads outside \
          srt and not inside) and {secret} (control outside reads it); another run's directory is \
          neither listed nor readable (the harness uid outside srt lists and reads it); the API \
-         token file is not readable (serve's uid reads it); the fake forge credential file is not \
-         readable (the control reads it) and its value is not found; agentgateway's process is not \
-         visible{hidden}; settings: {source}",
+         token file is not readable (serve's uid reads it); the two fake forge credential files \
+         (git and API) are not readable (the control reads them) and their values are not found; \
+         agentgateway's process is not visible{hidden}; settings: {source}",
         uid = g.harness_uid,
         source = g.settings.source.label(),
     )
@@ -509,19 +511,21 @@ pub fn judge(g: &Gathered) -> (Vec<String>, Verdict) {
         inside,
         serve,
     );
-    unreadable_file(
-        &mut j,
-        "forge secret file",
-        "forge secret file readable: ",
-        inside,
-        outside,
-    );
-    let matched = outside.is("forge value matches its file: ", "yes");
-    j.note(
-        "forge value validated",
-        if matched { Holds } else { ControlFailed },
-        "the value searched for inside srt must be what the forge's credential file holds",
-    );
+    for credential in ["forge", "forge API"] {
+        unreadable_file(
+            &mut j,
+            &format!("{credential} secret file"),
+            &format!("{credential} secret file readable: "),
+            inside,
+            outside,
+        );
+        let matched = outside.is(&format!("{credential} value matches its file: "), "yes");
+        j.note(
+            &format!("{credential} value validated"),
+            if matched { Holds } else { ControlFailed },
+            "the value searched for inside srt must be what its credential file holds",
+        );
+    }
     for (name, key) in [
         ("own environment", "own environment: "),
         ("/proc environ and cmdline", "/proc environ+cmdline: "),

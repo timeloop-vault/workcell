@@ -70,7 +70,7 @@ fn serve_and_init_refuse_what_they_cannot_use() {
 }
 
 #[cfg(unix)]
-mod served {
+pub(super) mod served {
     use std::io::Read as _;
     use std::net::{Ipv4Addr, TcpStream};
 
@@ -83,7 +83,7 @@ mod served {
     }
 
     /// The forge's own router on a port of the test's own, over repositories made by [`init`].
-    struct Served {
+    pub(in crate::forge) struct Served {
         port: u16,
         root: PathBuf,
         log: PathBuf,
@@ -95,11 +95,18 @@ mod served {
     fn served(name: &str) -> Served {
         let temp = TempDir::new(name);
         let root = temp.join("repos");
-        let log = temp.join("requests.log");
         init(&words(&["--root", root.to_str().unwrap()])).unwrap();
+        start(temp)
+    }
+
+    /// The router without repositories, which needs no git.
+    pub(in crate::forge) fn start(temp: TempDir) -> Served {
+        let root = temp.join("repos");
+        let log = temp.join("requests.log");
         let forge = Arc::new(Forge {
             root: root.clone(),
             expected: format!("Basic {}", basic_value()),
+            api_expected: format!("Bearer {}", api_token()),
             log: Mutex::new(open_log(&log).unwrap()),
         });
         // Bound before the server starts, so a connect needs no wait.
@@ -128,11 +135,24 @@ mod served {
     impl Served {
         /// The status and the whole answer of one request, its target as written.
         fn ask(&self, target: &str, authorization: Option<&str>) -> (u16, String) {
+            self.send("GET", target, authorization, "")
+        }
+
+        /// As [`Self::ask`], with a method and a body.
+        pub(in crate::forge) fn send(
+            &self,
+            method: &str,
+            target: &str,
+            authorization: Option<&str>,
+            body: &str,
+        ) -> (u16, String) {
             let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).unwrap();
             let header =
                 authorization.map_or_default(|value| format!("Authorization: {value}\r\n"));
             let request = format!(
-                "GET {target} HTTP/1.1\r\nHost: forge\r\nConnection: close\r\n{header}\r\n"
+                "{method} {target} HTTP/1.1\r\nHost: forge\r\nConnection: close\r\n{header}\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
             );
             stream.write_all(request.as_bytes()).unwrap();
             let mut answer = Vec::new();
@@ -142,7 +162,7 @@ mod served {
             (status, answer)
         }
 
-        fn log_text(&self) -> String {
+        pub(in crate::forge) fn log_text(&self) -> String {
             std::fs::read_to_string(&self.log).unwrap()
         }
 

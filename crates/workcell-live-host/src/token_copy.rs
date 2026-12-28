@@ -1,8 +1,8 @@
 //! Container mode's copy of the token and the token-state record, which pod mode uses too (O10,
 //! S2, S4, S6, E1, E5, D1). The copy is under the work dir, and that is all the proof it needs.
 //!
-//! `<work>/secret` (0700, root) holds `wce2e` (0755), which holds `token` and `forge-basic`, both
-//! of the gateway uid with mode 0400.
+//! `<work>/secret` (0700, root) holds `wce2e` (0755), which holds `token`, `forge-basic` and
+//! `forge-api`, all of the gateway uid with mode 0400.
 
 use std::fs;
 use std::io;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Claim;
 use crate::files::{make_dir, remove_tree, write_new};
-use crate::secrets::{FORGE_BASIC, Token, TokenState};
+use crate::secrets::{FORGE_API, FORGE_BASIC, Token, TokenState};
 use crate::stage::{Chown, GATEWAY_ID};
 use crate::teardown::Outcome;
 use crate::work::WorkDir;
@@ -60,6 +60,7 @@ pub fn make(
     for (name, bytes) in [
         ("token", token.secret.expose()),
         ("forge-basic", FORGE_BASIC.as_bytes()),
+        ("forge-api", FORGE_API.as_bytes()),
     ] {
         let file = inner.join(name);
         at(&file, write_new(&file, 0o400, bytes))?;

@@ -8,7 +8,6 @@
 1161 crates/workcell-engine/tests/command.rs
 1165 crates/workcell-engine/tests/control_flow.rs
 1144 crates/workcell-engine/tests/try_catch.rs
-1045 crates/workcell-live-checks/src/checks/c3.rs
 1220 crates/workcell-live-checks/src/checks/c6.rs
 1415 crates/workcell-live-checks/src/checks/c7/fixed.rs
 1520 crates/workcell-live-checks/src/checks/c7/watch.rs

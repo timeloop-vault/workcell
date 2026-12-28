@@ -23,6 +23,11 @@ const PLACEHOLDER: &[u8] = b"workcell-placeholder-not-a-secret";
 /// pre-encoded). Not a secret.
 pub const FORGE_BASIC: &str = "eC1hY2Nlc3MtdG9rZW46c2stdGVzdC1ub3QtYS1yZWFsLWtleQ==";
 
+/// The credential of the forge API route: a fake raw token. It is base64 of
+/// `forge-api-token:sk-test-not-a-real-key`, so that the program inside the unit can compute it
+/// rather than hold it as text. Not a secret.
+pub const FORGE_API: &str = "Zm9yZ2UtYXBpLXRva2VuOnNrLXRlc3Qtbm90LWEtcmVhbC1rZXk=";
+
 /// The content of the secret file without CR and LF. It has no `Debug`, `Display`, `Clone`, `Deref`
 /// or `AsRef`, so it cannot get into output or be copied by accident (S2).
 ///

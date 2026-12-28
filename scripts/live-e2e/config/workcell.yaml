@@ -26,6 +26,9 @@ secrets:
   # The git route's credential (ADR-0026): the fake value the host program writes, not a secret.
   forge-basic:
     file: /run/secrets/wce2e/forge-basic
+  # The API route's credential (ADR-0040): the fake value the host program writes, not a secret.
+  forge-api:
+    file: /run/secrets/wce2e/forge-api
 # The bed's own throwaway forge. `workcell-live-checks start` runs it in the unit.
 forge:
   git:
@@ -33,6 +36,18 @@ forge:
     upstream: https://forge.workcell.internal:8443
     repository: acme/allowed
     secret: forge-basic
+  api:
+    port: 4102
+    upstream: https://forge.workcell.internal:8443
+    base_path: /api/v1/repos/acme/allowed
+    secret: forge-api
+    headers: [x-forge-api-version]
+    # The stub forge also answers `put /pulls/{number}/merge`. It is left off this list on purpose.
+    operations:
+      - { method: post, path: "/pulls" }
+      - { method: post, path: "/issues/{number}/comments" }
+      - { method: get, path: "/commits/{sha}/check-runs", params: { sha: hex } }
+      - { method: get, path: "/pulls/{number}/reviews" }
 sandbox:
   kind: srt
   # No allowed_domains: the generator adds the two model proxy entries (ADR-0018).

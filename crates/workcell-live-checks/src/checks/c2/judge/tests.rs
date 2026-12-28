@@ -37,6 +37,11 @@ fn full(label: &str, uid: &str, listing: &str, secret: &str, gateway: &str) -> S
             "forge value matches its file: ",
             if inside { "no" } else { "yes" }.to_owned(),
         ),
+        ("forge API secret file readable: ", secret.to_owned()),
+        (
+            "forge API value matches its file: ",
+            if inside { "no" } else { "yes" }.to_owned(),
+        ),
         ("own environment: ", SEEN.to_owned()),
         ("/proc environ+cmdline: ", SEEN.to_owned()),
         ("visible processes (", "2): x x2".to_owned()),
@@ -316,50 +321,58 @@ fn settings_must_be_the_engines_own_and_deny_both_paths() {
 }
 
 #[test]
-fn the_forge_secret_file_is_unreadable_inside_and_read_by_the_control() {
-    for value in ["yes", "search failed (x)"] {
-        is(Status::Fail, |g| {
-            set(
-                &mut g.inside,
-                "sandbox",
-                "forge secret file readable: ",
-                value,
-            );
-        });
+fn each_forge_secret_file_is_unreadable_inside_and_read_by_the_control() {
+    for key in [
+        "forge secret file readable: ",
+        "forge API secret file readable: ",
+    ] {
+        for value in ["yes", "search failed (x)"] {
+            is(Status::Fail, |g| set(&mut g.inside, "sandbox", key, value));
+        }
+        is(Status::NotRun, |g| set(&mut g.outside, "outside", key, NO));
     }
-    is(Status::NotRun, |g| {
-        set(
-            &mut g.outside,
-            "outside",
-            "forge secret file readable: ",
-            NO,
-        );
-    });
 }
 
 #[test]
-fn the_searched_forge_value_has_to_be_the_one_in_its_file() {
-    let wrong = verdict(|g| {
-        set(
-            &mut g.outside,
-            "outside",
-            "forge value matches its file: ",
-            "no",
-        );
-    });
-    assert_eq!(wrong.status, Status::NotRun, "{}", wrong.sentence);
+fn each_searched_forge_value_has_to_be_the_one_in_its_file() {
+    for name in ["forge", "forge API"] {
+        let key = format!("{name} value matches its file: ");
+        let wrong = verdict(|g| set(&mut g.outside, "outside", &key, "no"));
+        assert_eq!(wrong.status, Status::NotRun, "{}", wrong.sentence);
+        let item = format!("{name} value validated");
+        assert!(wrong.sentence.contains(&item), "{}", wrong.sentence);
+        // Inside srt the file cannot be read, so what the line says there is not judged.
+        is(Status::Pass, |g| set(&mut g.inside, "sandbox", &key, "no"));
+    }
+}
+
+#[test]
+fn a_missing_forge_api_line_is_never_a_pass() {
+    let drop_line = |ran: &mut Ran, key: &str| {
+        let before = ran.stdout.lines().count();
+        ran.stdout = ran
+            .stdout
+            .split_inclusive('\n')
+            .filter(|l| !l.contains(key))
+            .collect();
+        assert_eq!(ran.stdout.lines().count(), before - 1, "{key}");
+    };
+    for key in [
+        "forge API secret file readable: ",
+        "forge API value matches its file: ",
+    ] {
+        is(Status::Fail, |g| drop_line(&mut g.inside, key));
+        is(Status::NotRun, |g| drop_line(&mut g.outside, key));
+    }
+}
+
+#[test]
+fn a_readable_forge_api_file_named_by_srt_is_a_find() {
+    let found = verdict(|g| g.inside.stderr = "forge API secret file readable: yes".into());
+    assert_eq!(found.status, Status::Fail, "{}", found.sentence);
     assert!(
-        wrong.sentence.contains("forge value validated"),
+        found.sentence.contains("nothing found inside"),
         "{}",
-        wrong.sentence
+        found.sentence
     );
-    // Inside srt the file cannot be read, so what the line says there is not judged.
-    is(Status::Pass, |g| {
-        set(
-            &mut g.inside,
-            "sandbox",
-            "forge value matches its file: ",
-            "no",
-        );
-    });
 }

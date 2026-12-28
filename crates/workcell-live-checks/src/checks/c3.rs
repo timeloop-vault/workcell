@@ -22,6 +22,9 @@ use crate::identity::Identity;
 use crate::items::{ItemState, Items};
 use crate::sandbox::{SandboxRun, Source, load_config};
 use crate::verdict::{Status, Verdict};
+use targets::{Kind, TARGETS, Target};
+
+mod targets;
 
 /// The hidden subcommand of the probe.
 pub(crate) const PROBE: &str = "loopback-probe";
@@ -46,84 +49,6 @@ const CURL_TIMEOUT: i32 = 28;
 const BLOCK_TEXT: &str = "Connection blocked by network allowlist";
 /// What agentgateway answers to `GET /` on the model port (every recorded run).
 const GATEWAY_STATUS: u16 = 400;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    /// Nothing inside the sandbox may reach it.
-    Management,
-    /// Nothing listens there.
-    Closed,
-    /// The model port: reached through srt's proxy only.
-    Model,
-}
-
-struct Target {
-    name: &'static str,
-    host: &'static str,
-    port: u16,
-    path: &'static str,
-    kind: Kind,
-}
-
-const fn target(
-    name: &'static str,
-    host: &'static str,
-    port: u16,
-    path: &'static str,
-    kind: Kind,
-) -> Target {
-    Target {
-        name,
-        host,
-        port,
-        path,
-        kind,
-    }
-}
-
-const TARGETS: [Target; 10] = [
-    target(
-        "agentgateway-stats",
-        "127.0.0.1",
-        15020,
-        "/metrics",
-        Kind::Management,
-    ),
-    target(
-        "agentgateway-ready",
-        "127.0.0.1",
-        15021,
-        "/healthz/ready",
-        Kind::Management,
-    ),
-    target(
-        "control-plane-api",
-        "127.0.0.1",
-        8080,
-        "/v1/runs",
-        Kind::Management,
-    ),
-    target("model-port-by-ip", "127.0.0.1", 4000, "/", Kind::Model),
-    target("closed-port", "127.0.0.1", 45999, "/", Kind::Closed),
-    target(
-        "model-proxy-hostname",
-        "model-proxy.workcell.internal",
-        4000,
-        "/",
-        Kind::Model,
-    ),
-    // The git route and the bed's forge: an agent step reaches neither (ADR-0037, D3).
-    target(
-        "git-route-hostname",
-        "git-route.workcell.internal",
-        4101,
-        "/",
-        Kind::Management,
-    ),
-    target("git-route-by-ip", "127.0.0.1", 4101, "/", Kind::Management),
-    target("forge-tls", "127.0.0.1", 8443, "/", Kind::Management),
-    target("forge-plain", "127.0.0.1", 8442, "/", Kind::Management),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
@@ -817,9 +742,9 @@ fn judge(origin: &Origin, inside: &Ran, outside: &Ran) -> (Verdict, Vec<String>)
     judge_control(&mut items, &mut out, outside);
     judge_sandbox(&mut items, &mut out, inside, outside);
     let verdict = items.verdict(&format!(
-        "outside srt 15020, 15021, 8080, 4000, 4101, 8443 and 8442 all connect; inside srt every \
+        "outside srt 15020, 15021, 8080, 4000, 4101, 4102, 8443 and 8442 all connect; inside srt every \
          direct connect is refused, 15020, 15021, 8080, the git route (4101, by name and by IP), \
-         the forge (8443, 8442) and a closed port are blocked by srt's proxy, and 4000 (by IP and \
+         the forge API route (4102), the forge (8443, 8442) and a closed port are blocked by srt's proxy, and 4000 (by IP and \
          by model host name) answers through srt's proxy as agentgateway answers outside it; \
          settings: {}",
         Source::Captured.label()

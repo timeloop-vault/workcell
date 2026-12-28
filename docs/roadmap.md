@@ -329,8 +329,9 @@ Rule: the next live run records its commit here.
   - Time limit for agent steps. `timeout` is accepted on `run` and `call: http` steps only, so an
     agent that hangs holds up the run.
   - **HTTP step (`call: http`), what is left** (N2). The API route, its config and the step are
-    built (see Done; [ADR-0040](adr/0040-http-step.md), Accepted). What remains is slice 5: the
-    live check, and the sketches of the reference workflow. No real forge has been tried.
+    built (see Done; [ADR-0040](adr/0040-http-step.md), Accepted). What remains is a
+    live check of the step (#106; the live bed has a stub REST API and a route for it, #105), and
+    the redesign of the reference workflow's mark-ready step. No real forge has been tried.
   - **Control flow, what is left** (N3). The engine still refuses `listen`, `fork` and data-flow
     keys on `switch` at run start. The parser refuses catch filters, retry `backoff`, `jitter`,
     `when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the

@@ -8,8 +8,11 @@
 //! `git http-backend` CGI child; the request and the response are held in memory, which is enough
 //! for the small repositories of the bed.
 //!
-//! The credential is a fake constant of this program, not a secret. The log never holds the value
-//! of an `Authorization` header, only whether the expected one was there.
+//! A path under `/api/` is a request to a small REST API instead (`api`), with a Bearer token of
+//! its own. Neither credential is taken on the other's paths.
+//!
+//! Both credentials are fake constants of this program, not secrets. The log never holds the value
+//! of an `Authorization` header, only whether the expected one was there, and never a body.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -30,6 +33,10 @@ use axum::response::{IntoResponse as _, Response};
 
 use crate::remove::{describe, remove_tree};
 
+mod api;
+
+pub(crate) use api::api_token;
+
 /// Hidden: serves the repositories: `--listen <127.0.0.1:port> --root <dir> --log <file>`.
 pub(crate) const SERVE: &str = "forge";
 /// Hidden: makes the repositories and, with `--tls`, the certificates: `--root <dir> [--tls <dir>]`.
@@ -41,7 +48,7 @@ pub(crate) const CLEAN: &str = "forge-clean";
 pub(crate) const HOST: &str = "forge.workcell.internal";
 /// The repositories: the one the git route is configured for, and one it must not reach.
 const REPOSITORIES: [&str; 2] = ["acme/allowed.git", "acme/other.git"];
-/// The one credential the forge takes. It is fake.
+/// The one credential the forge takes for git. It is fake.
 const CREDENTIAL: &str = "x-access-token:sk-test-not-a-real-key";
 
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +119,7 @@ fn values<const N: usize>(args: &[String], names: [&str; N]) -> [Option<String>;
 struct Forge {
     root: PathBuf,
     expected: String,
+    api_expected: String,
     log: Mutex<File>,
 }
 
@@ -228,11 +236,19 @@ fn cgi_response(root: &Path, parts: &Parts, body: &[u8]) -> Response {
 
 async fn handle(State(forge): State<Arc<Forge>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    let is_api = parts.uri.path().starts_with("/api/");
+    let expected = if is_api {
+        &forge.api_expected
+    } else {
+        &forge.expected
+    };
     let authorized = parts
         .headers
         .get(AUTHORIZATION)
-        .is_some_and(|value| value.as_bytes() == forge.expected.as_bytes());
-    let response = if authorized {
+        .is_some_and(|value| value.as_bytes() == expected.as_bytes());
+    let response = if is_api {
+        api::answer(authorized, &parts, body).await
+    } else if authorized {
         match axum::body::to_bytes(body, usize::MAX).await {
             Ok(body) => {
                 let (forge, parts) = (Arc::clone(&forge), parts.clone());
@@ -272,6 +288,7 @@ pub(crate) fn serve(args: &[String]) -> Result<(), ForgeError> {
     let forge = Arc::new(Forge {
         root: PathBuf::from(root),
         expected: format!("Basic {}", basic_value()),
+        api_expected: format!("Bearer {}", api_token()),
         log: Mutex::new(open_log(Path::new(&log)).map_err(io_error("open the log"))?),
     });
     let listener = TcpListener::bind(listen).map_err(io_error("listen"))?;

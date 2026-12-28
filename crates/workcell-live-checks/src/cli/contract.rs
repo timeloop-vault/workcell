@@ -15,7 +15,7 @@ use workcell_live_host::image_run::{bwrap_gate, generate};
 use workcell_live_host::paths::Host;
 use workcell_live_host::pod;
 use workcell_live_host::runner::{Cmd, Done, RunError, Runner};
-use workcell_live_host::secrets::{Owners, TokenState};
+use workcell_live_host::secrets::{FORGE_API, FORGE_BASIC, Owners, TokenState};
 use workcell_live_host::settings::{Bed as HostBed, Settings, SystemPaths};
 use workcell_live_host::signal::Stop;
 use workcell_live_host::token_copy::write_state;
@@ -169,6 +169,13 @@ fn assert_secrets(got: &Secrets, upstream: bool, key: bool, control: bool) {
     assert_eq!(got.upstream.as_deref(), upstream.then_some(UPSTREAM));
     assert_eq!(got.key_pattern, key.then_some(pattern));
     assert_eq!(got.control_url.as_deref(), control.then_some(CONTROL));
+}
+
+/// The host writes the credential files, and the forge in the unit computes what it takes.
+#[test]
+fn the_forge_takes_the_credentials_that_the_host_writes() {
+    assert_eq!(crate::forge::basic_value(), FORGE_BASIC);
+    assert_eq!(crate::forge::api_token(), FORGE_API);
 }
 
 #[test]
