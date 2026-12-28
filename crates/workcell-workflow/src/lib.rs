@@ -24,8 +24,9 @@ pub use diagnostic::{Diagnostic, Problem, check_workflow, parse_workflow_located
 pub use error::WorkflowError;
 pub use model::{
     AgentSession, Catch, Document, Duration, DurationError, DurationParts, FlowDirective, ForTask,
-    Listen, NonZeroExit, PermissionAction, PermissionKind, ResultFormat, Retry, RunShell,
-    SandboxProfile, SemVer, SwitchCase, Task, TaskKind, TryTask, Workflow,
+    HttpCall, HttpMethod, HttpOutput, Listen, NonSuccess, NonZeroExit, OnResume, PermissionAction,
+    PermissionKind, ResultFormat, Retry, RunShell, SandboxProfile, SemVer, SwitchCase, Task,
+    TaskKind, TryTask, Workflow,
 };
 pub use parse::parse_workflow;
 pub use source::{NodePath, Position, Segment, Span};

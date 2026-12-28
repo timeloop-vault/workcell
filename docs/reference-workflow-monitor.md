@@ -4,8 +4,9 @@
 > design against a use case unlike [plan to pull request](reference-workflow.md) and the
 > [coding-agent roster](reference-workflow-roster.md): a short,
 > mostly deterministic run that fires on a schedule or an event, usually finds nothing, and
-> sometimes acts on a home system. The engine refuses the sketch below: `call: http` is outside
-> the subset, `listen` is not executable yet, and `profile` on an HTTP step is a proposal. Beyond
+> sometimes acts on a home system. The engine refuses the sketch below: its `call: http` steps use
+> an older syntax than [ADR-0040](adr/0040-http-step.md), `listen` is not executable yet, and
+> `profile` on an HTTP step is a proposal. Beyond
 > that, the YAML was never parsed or compiled by the engine. The parts that should run are the
 > data flow, `set`, `switch`, `if`, `for`, `try` and `then`
 > ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md),
@@ -109,7 +110,8 @@ The result shape of HTTP steps (`.body`) is illustrative.
 
 ```yaml
 # Target sketch. The engine refuses this file today, for these reasons:
-#   - `call: http` is outside the subset (steps fetch, history, post, send);
+#   - `call: http` steps use an older syntax than ADR-0040 (steps fetch, history, post, send);
+#     the parser refuses it, and an HTTP step does not run yet;
 #   - `listen` is not executable yet (step await-approval);
 #   - `metadata.profile` on an HTTP step is a proposal (only `run` steps take a profile today).
 # The rest uses only supported keys, but this YAML was never parsed or compiled by the engine.
@@ -406,7 +408,7 @@ the roadmap yet.
 | Step | Today | Missing | Item |
 |---|---|---|---|
 | input | Any JSON input, optional run id. | Launcher, TLS for network use. | N4 (done), M1, M6 |
-| fetch, history, send | `call: http` is refused. | HTTP step, service routes. | N2, N5 |
+| fetch, history, send | The sketch's `call: http` syntax is refused. A step in the [ADR-0040](adr/0040-http-step.md) syntax parses but does not run. | HTTP step, service routes. | N2, N5 |
 | evaluate | `set` with jq and `export.as` run. | Nothing, if the jq is in the subset. | N3, N4 (done) |
 | quiet | `switch` with a forward `then`. | Nothing. | N3 (done) |
 | diagnose | Agent step, `result: json`. | Schema check of the JSON. | M5 |
@@ -473,8 +475,8 @@ API and a timeout (M4), so acting with approval works. Then state (M2) and the o
 
 ## Not verified
 
-- The YAML was never parsed or compiled by the engine. Only `call: http`, `listen` and the
-  `profile` field are known to be refused.
+- The YAML was never parsed or compiled by the engine. Only the `call: http` syntax, `listen`
+  and the `profile` field are known to be refused.
 - That the engine's jq has the builtins used (`tonumber?`, `any`, `unique`, `join`, `tojson`, string
   comparison). The engine's jq has no date functions and no `@uri`, and
   that is why the launcher computes `since` and `door_cutoff`. ISO strings compare as text.

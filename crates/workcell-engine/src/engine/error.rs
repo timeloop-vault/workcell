@@ -47,19 +47,19 @@ pub enum EngineError {
         source: DurationError,
     },
 
-    /// A command step's `timeout.after` that cannot be turned into a time span.
+    /// A command or HTTP step's `timeout.after` that cannot be turned into a time span.
     #[error("{path}: `timeout.after` duration: {source}")]
     BadRunTimeout {
-        /// Path of the `run` task.
+        /// Path of the `run` or `call: http` task.
         path: String,
         /// Why the duration cannot be used.
         source: DurationError,
     },
 
-    /// A command step's `timeout.after` of zero.
+    /// A command or HTTP step's `timeout.after` of zero.
     #[error("{path}: `timeout.after` must be greater than zero")]
     ZeroRunTimeout {
-        /// Path of the `run` task.
+        /// Path of the `run` or `call: http` task.
         path: String,
     },
 

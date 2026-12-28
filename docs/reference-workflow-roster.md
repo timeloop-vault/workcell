@@ -465,8 +465,9 @@ overturned, and how much rework came after the human's review.
 - **An agent step can always write its working directory.** Only the permission ceiling keeps the
   reviewer read-only. A file it did write is not in that pass's commit, but the next pass would
   commit it. Roadmap: "Read-only working directory for agent steps".
-- **An agent step has no time limit.** `timeout` is accepted on `run` steps only. An agent that
-  hangs holds up an unattended run, and no cap helps. Roadmap: "Time limit for agent steps".
+- **An agent step has no time limit.** `timeout` is accepted on `run` and `call: http`
+  steps only. An agent that hangs holds up an unattended run, and no cap helps. Roadmap: "Time
+  limit for agent steps".
 - **No schema check of a step's JSON.** A `set` step checks the parts the workflow reads. See the
   first open question.
 

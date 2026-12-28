@@ -13,8 +13,8 @@
 1415 crates/workcell-live-checks/src/checks/c7/fixed.rs
 1520 crates/workcell-live-checks/src/checks/c7/watch.rs
 1179 crates/workcell-workflow/src/edit/tests.rs
-1278 crates/workcell-workflow/src/parse.rs
-1505 crates/workcell-workflow/src/parse/tests.rs
+1253 crates/workcell-workflow/src/parse.rs
+1499 crates/workcell-workflow/src/parse/tests.rs
 1125 crates/workcell-workflow/tests/diagnostics.rs
 1885 crates/workcell-workflow/tests/edits.rs
 1131 crates/workcell/src/api/tests.rs

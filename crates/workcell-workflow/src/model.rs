@@ -2,7 +2,8 @@
 //!
 //! Conditions (`if`, `when`, `while`) and `for.in` are kept as written; the engine evaluates them
 //! at run time. The data-flow expressions (`input.from`, `output.as`, `export.as`, `with.prompt`,
-//! `with.cwd`, the arguments and environment values of a `run` task) are checked at parse time (see
+//! `with.cwd`, the arguments and environment values of a `run` task, and the `metadata.path`,
+//! `with.query` and `with.body` values of a `call: http` task) are checked at parse time (see
 //! [`crate::expr`]) and kept as written.
 //!
 //! Every data-flow field is optional and skipped when absent, so a workflow that uses none of them
@@ -106,6 +107,88 @@ pub enum TaskKind {
     Try(TryTask),
     /// `run: shell`, run a command step.
     Run(RunShell),
+    /// `call: http`, an HTTP call made by the engine itself.
+    Http(HttpCall),
+}
+
+/// A `call: http` task, with its sibling `timeout` and `metadata` (ADR-0040).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HttpCall {
+    /// `with.method`.
+    pub method: HttpMethod,
+    /// The endpoint name of `with.endpoint`.
+    pub endpoint: String,
+    /// The path template of `with.endpoint`, as written, starting with `/`.
+    pub path: String,
+    /// `metadata.path`: placeholder name to value, as written: a whole number, a literal or a
+    /// whole-string expression.
+    pub path_values: BTreeMap<String, Value>,
+    /// `with.query`, as written: each value a number, a boolean, a literal or a whole-string
+    /// expression.
+    pub query: BTreeMap<String, Value>,
+    /// `with.headers`: literal values under names in lower case.
+    pub headers: BTreeMap<String, String>,
+    /// `with.body`, as written. `body: null` is a body; a missing key is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Value>,
+    /// `with.output`: what the step's output holds.
+    pub output: HttpOutput,
+    /// `timeout.after`: optional limit on how long the call may take.
+    pub timeout: Option<Duration>,
+    /// `metadata.nonSuccess`: what a status outside 200 to 299 means.
+    pub non_success: NonSuccess,
+    /// `metadata.onResume`: what happens to a write whose outcome is unknown.
+    pub on_resume: OnResume,
+}
+
+/// What `with.method` may ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HttpMethod {
+    /// `get`.
+    Get,
+    /// `post`.
+    Post,
+    /// `patch`.
+    Patch,
+    /// `put`.
+    Put,
+    /// `delete`.
+    Delete,
+}
+
+/// What `with.output` may ask for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HttpOutput {
+    /// The response body.
+    #[default]
+    Content,
+    /// The status, the headers and the body.
+    Response,
+}
+
+/// What `metadata.nonSuccess` may ask for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NonSuccess {
+    /// The step fails.
+    #[default]
+    Fail,
+    /// Any status is a normal result.
+    Result,
+}
+
+/// What `metadata.onResume` may ask for (ADR-0040, section 6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnResume {
+    /// A write whose outcome is unknown is not sent again. A `get` always runs again. A workflow
+    /// gets this by leaving the key out.
+    #[default]
+    Hold,
+    /// The call is sent again, for a call that is safe to repeat.
+    Rerun,
 }
 
 /// A `run: shell` task, with its sibling `timeout` and `metadata`.

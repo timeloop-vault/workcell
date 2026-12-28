@@ -112,7 +112,10 @@ catch filters (`errors`, `as`, `when`, `exceptWhen`), retry `backoff`, `jitter`,
 `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0. A `wait` and a retry delay
 restart in full after a restart of `serve`, until durable waits (N11). A rerun skips a retry
 delay when the next attempt already has events. The parser rejects top-level
-`input.schema` and `timeout`, `call: http`, and `timeout` and `metadata` on any task but `run`. The
+`input.schema` and `timeout`, and `timeout` and `metadata` on any task but `run` and `call: http`.
+It accepts `call: http` in the syntax of [ADR-0040](adr/0040-http-step.md), and the engine refuses
+such a step at run start as not executable yet. The HTTP steps in the sketch use an older syntax
+(a URL built by an expression, a whole body from one expression), so the parser refuses them. The
 spelling of everything that does not run today is illustrative. The `profile` field on command
 steps sits in `metadata`: `workspace` (the default) or `forge-git`
 ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). The human
@@ -175,6 +178,7 @@ depends on the HTTP step (N2) stays illustrative, such as response bodies like `
 # Command steps run too: no network by default, and the git route with `profile: forge-git`.
 # `clone` and `push` need a cell with `forge.git` configured; shown live in container mode only (N5).
 # The human pauses (`listen`), the HTTP steps and `session` do not run.
+# The parser refuses the HTTP steps as written; ADR-0040 has the accepted syntax.
 document:
   dsl: 1.0.0
   namespace: example
@@ -476,7 +480,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | clone | Runs as a command step with `profile: forge-git`, through the git route, in a cell configured with `forge.git`. Shown live with the generated config in container mode on 2026-12-23, not in pod mode (ADR-0037, "Live results"). | A pod-mode run; a real forge. | forge routes and profiles (N5, partly done); command step (N1, done), git-route spike (N6, done), workspace and git hardening (N10, partly done) |
 | plan | Runs as an agent step with `agent`, `prompt`, `cwd`, `permissions`. `result: json` gives a structured result, and `export.as` puts it into `$context`. The `session` field is refused (`SessionUnsupported`). | Session meaning, a way to ask the human. | The `session` step field, A2A server (N7); run input and step results (N4, done) |
 | approve-plan | `listen` parses but is refused (`NotExecutableYet`). Outcomes are `Completed` and `Failed` only. | The `Waiting` outcome, an approval path, a restart-safe wait. | Approval API and the `Waiting` outcome, control flow (N3), A2A server (N7), durable waits (N11) |
-| create-issue | `call` other than agent-session is rejected. | An HTTP step, an API route with injected Bearer auth (neither is built). | HTTP step (N2), forge routes and profiles (N5) |
+| create-issue | The sketch's `call: http` syntax is rejected. The parser accepts the [ADR-0040](adr/0040-http-step.md) syntax, and the engine refuses it at run start (`NotExecutableYet`). | An HTTP step, an API route with injected Bearer auth (neither is built). | HTTP step (N2), forge routes and profiles (N5) |
 | implement | Runs as an agent step. Data from earlier steps reaches the prompt through `$context` and `$workflow.input`. `if` gates it, and `for` with `while` loops it; each pass has its own step path. | A kept session, "needs input" versus "done", a pause for a human at the cap (today the run fails). | the `session` step field, approval API and the `Waiting` outcome; control flow (N3, done); run input and step results (N4, done) |
 | commit | Runs as a command step, hooks off. Agent steps cannot write `.git/config`, `.git/hooks` and the other protected paths (shown live in container mode on 2026-12-23, not in pod mode). `git commit` with nothing to commit, such as after an agent committed itself, exits non-zero, so the sketch commits only when something is staged. | A pod-mode run of the `.git` protection. Command steps have no `.git` rule. | command step (N1, done), workspace and git hardening (N10, partly done) |
 | test | Runs as a command step in the workspace profile with `nonZeroExit: result`; `if` and the `for` loop read `code`. No network unless `command_allowed_domains` lists the hosts, such as a package registry. It can write all of `.git`. | A pause for a human at the cap. | forge routes and profiles (N5, partly done), approval API and the `Waiting` outcome; command step (N1, done), control flow (N3, done), run input and step results (N4, done) |

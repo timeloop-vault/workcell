@@ -342,10 +342,10 @@ const OUTSIDE_SUBSET: &[Case] = &[
     ),
     case(
         OUTSIDE,
-        tasks!("  - a: { call: http }\n"),
-        (3, 16, "http"),
+        tasks!("  - a: { call: grpc }\n"),
+        (3, 16, "grpc"),
         A,
-        "/do/0/a/call: call `http` is outside the Workcell workflow subset and is not supported",
+        "/do/0/a/call: call `grpc` is outside the Workcell workflow subset and is not supported",
     ),
     case(
         OUTSIDE,

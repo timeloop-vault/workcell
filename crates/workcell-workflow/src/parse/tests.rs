@@ -308,13 +308,7 @@ fn an_agent_step_has_no_sandbox_profile_key() {
 
 #[test]
 fn non_agent_calls_are_outside_the_subset() {
-    for call in [
-        "http",
-        "grpc",
-        "openapi",
-        "asyncapi",
-        "my-function:1.0.0@default",
-    ] {
+    for call in ["grpc", "openapi", "asyncapi", "my-function:1.0.0@default"] {
         let yaml = doc(&format!("  - a:\n      call: {call}\n      with: {{}}\n"));
         match err(&yaml) {
             WorkflowError::OutsideSubset { path, construct } => {

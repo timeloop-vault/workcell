@@ -97,7 +97,8 @@ pub enum Site {
     /// A task's `input.from`.
     TaskInput,
     /// A task definition: `with.prompt`, `with.cwd`, `run.shell.arguments`,
-    /// `run.shell.environment`.
+    /// `run.shell.environment`, and `metadata.path`, `with.query` and `with.body` of
+    /// `call: http`.
     TaskDefinition,
     /// A task's `output.as`.
     TaskOutput,

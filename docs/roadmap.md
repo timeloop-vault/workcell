@@ -322,12 +322,13 @@ Rule: the next live run records its commit here.
     roster. Its Stage A uses only what is built and waits for a trial.
   - Read-only working directory for agent steps. An agent step can always write its `cwd`, so only
     the permission ceiling keeps a reviewer read-only.
-  - Time limit for agent steps. `timeout` is accepted on `run` steps only, so an agent that hangs
-    holds up the run.
+  - Time limit for agent steps. `timeout` is accepted on `run` and `call: http` steps only, so an
+    agent that hangs holds up the run.
   - **HTTP step (`call: http`) through a gateway route** (N2). A deterministic step where the engine
-    makes an HTTP call to the forge through an agentgateway route that injects the token. Today
-    the parser rejects any `call` other than `agent-session`. Designed in
-    [ADR-0040](adr/0040-http-step.md) (Accepted), not built.
+    makes an HTTP call to the forge through an agentgateway route that injects the token. Designed
+    in [ADR-0040](adr/0040-http-step.md) (Accepted). The parser accepts and checks a `call: http`
+    step, and the engine refuses it at run start as not executable yet. Not built: the API route
+    and its config, the HTTP client and running the step.
   - **Control flow, what is left** (N3). The engine still refuses `listen`, `fork` and data-flow
     keys on `switch` at run start. The parser refuses catch filters, retry `backoff`, `jitter`,
     `when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the

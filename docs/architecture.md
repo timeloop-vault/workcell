@@ -57,7 +57,9 @@ Serverless Workflow ([ADR-0008](adr/0008-workflow-format-serverless-workflow-sub
 step is the custom call `agent-session:<version>@default`; a session lives inside one task, and a
 later step can continue it. A command step is `run: shell`: one shell script in its own sandbox,
 with no harness, no secrets and by default no network, in the configured workspace (Figure 14;
-[ADR-0034](adr/0034-command-step.md), Accepted). Every sandboxed step has one of three sandbox
+[ADR-0034](adr/0034-command-step.md), Accepted). An HTTP step is `call: http`; its keys are in
+[ADR-0040](adr/0040-http-step.md). The parser accepts and checks it, but it does not run yet.
+Every sandboxed step has one of three sandbox
 profiles (see "Sandbox profiles" below). The engine is the single decision point for
 harness permission requests
 and answers each one from the step's policy ([ADR-0013](adr/0013-harness-permission-policy.md),
@@ -83,8 +85,8 @@ and a restart of `serve` starts them again in full until durable waits exist (ro
 retry delay is not waited again on a rerun when the next attempt already has events. The parser
 refuses the catch filters (`errors`, `as`, `when`, `exceptWhen`), retry `backoff`, `jitter`,
 `when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the subset.
-The engine refuses `fork`, `listen` and data-flow keys on a `switch` up front as not executable
-yet.
+The engine refuses `fork`, `listen`, `call: http` and data-flow keys on a `switch` up front as
+not executable yet.
 
 Data moves between steps as the Serverless Workflow spec defines
 ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted; Figure 12). The engine
@@ -734,11 +736,11 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
 3. The caller gives `LocalEngine` a run id, the workflow and an input. It decides the run id and
    whether to spawn the call. The input is any JSON and is not validated against a schema.
 4. Before it writes anything, the engine checks the whole tree with `validate` from
-   `workcell-workflow`. `fork`, `listen`, data-flow keys (`input`, `output`, `export`) on a
-   `switch`, a `then` that jumps to the same or an earlier task, a bad wait, retry or command
-   time limit duration, a command step with no workspace configured, a command step that sets a
-   reserved variable and a `forge-git` step without a git route or without a sandbox fail with a
-   typed error. `if`, `switch`, `set`, `for`, `try`, `wait`,
+   `workcell-workflow`. `fork`, `listen`, `call: http`, data-flow keys (`input`, `output`,
+   `export`) on a `switch`, a `then` that jumps to the same or an earlier task, a bad wait, retry
+   or command time limit duration, a command step with no workspace configured, a command step
+   that sets a reserved variable and a `forge-git` step without a git route or without a sandbox
+   fail with a typed error. `if`, `switch`, `set`, `for`, `try`, `wait`,
    `run: shell`, data flow on `do`, `for` and `try`, `exit`, `end` and a forward `then` are
    allowed. It then asks the executor to validate the workflow, still before anything is written.
 5. The engine walks the tasks at run time, one at a time, depth first. There is no plan made up
@@ -1698,7 +1700,9 @@ steps, and it has its own sandbox.
 **The step.** `command` is a literal script and never an expression, so run values cannot become
 script text. `arguments` (a list) and `environment` (a map) take literals or whole-string
 expressions. They reach the script as `$1`, `$2` and so on, and as variables. `timeout` and
-`metadata` are accepted on `run` tasks only. The `metadata` keys are `nonZeroExit` and `profile`.
+`metadata` are accepted on `run` and `call: http` tasks only. On a `run` task, the `metadata` keys
+are `nonZeroExit` and `profile`. The keys for `call: http` are in
+[ADR-0040](adr/0040-http-step.md).
 
 **The sandbox.** The script runs under srt as the harness uid, with no harness and no secrets. A
 command is the workflow author's own action, so the sandbox is as open as srt allows. srt is kept

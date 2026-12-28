@@ -4,10 +4,13 @@
 //! ignoring unknown fields: every key is checked, and anything not accepted is an error that names
 //! its path.
 
+mod call;
+
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value};
 
+use self::call::{build_http, parse_call_name};
 use crate::diagnostic::{Fault, Place};
 use crate::error::WorkflowError;
 use crate::expr::{self, Classified, Site};
@@ -28,7 +31,7 @@ const BUILTIN_VARS: &[&str] = &["context", "input", "output", "task", "workflow"
 const ERROR_VAR: &str = "$error";
 /// Fields every task may carry.
 const COMMON_TASK_KEYS: &[&str] = &["then", "if", "input", "output", "export"];
-/// Serverless Workflow task fields that Workcell leaves out, except on a `run` task.
+/// Serverless Workflow task fields that Workcell leaves out, except on `run` and `call: http`.
 const EXCLUDED_TASK_KEYS: &[&str] = &["timeout", "metadata"];
 /// Serverless Workflow task kinds that Workcell leaves out.
 const EXCLUDED_TASK_KINDS: &[&str] = &["emit", "raise"];
@@ -546,6 +549,7 @@ fn build_task(name: &str, value: &Value, path: &NodePath, extra: &[String]) -> R
         }
     };
     let kind = match kind_key {
+        "call" if obj["call"] == "http" => TaskKind::Http(build_http(name, obj, path, extra)?),
         "call" => TaskKind::AgentSession(build_call(name, obj, path, extra)?),
         "do" => {
             check_task_keys(obj, path, &["do"], &[])?;
@@ -654,7 +658,7 @@ fn build_call(name: &str, obj: &Obj, path: &NodePath, extra: &[String]) -> Res<A
     })
 }
 
-/// `run: shell`. Only a `run` task may carry `timeout` and `metadata`.
+/// `run: shell`. Of the tasks, only `run` and `call: http` may carry `timeout` and `metadata`.
 fn build_run(name: &str, obj: &Obj, path: &NodePath, extra: &[String]) -> Res<RunShell> {
     check_task_keys(obj, path, &["run", "timeout", "metadata"], &[])?;
     let run_path = join(path, "run");
@@ -816,35 +820,6 @@ fn build_result(value: &Value, path: &NodePath) -> Res<ResultFormat> {
             format!("unknown result format `{other}`; only `json` is supported"),
         )),
     }
-}
-
-/// Accept only `agent-session:<major>.<minor>.<patch>@default`.
-fn parse_call_name(call: &str, path: &NodePath) -> Res<SemVer> {
-    let (function, rest) = match call.split_once(':') {
-        Some((f, r)) => (f, Some(r)),
-        None => (call, None),
-    };
-    if function != "agent-session" {
-        let mut refused = outside(path, format!("call `{call}`"));
-        refused.place.part = Part::Value;
-        return Err(refused);
-    }
-    let expected = "expected `agent-session:<major>.<minor>.<patch>@default`";
-    let Some((version, catalog)) = rest.and_then(|r| r.split_once('@')) else {
-        return Err(invalid(path, format!("bad call name `{call}`; {expected}")));
-    };
-    if catalog != "default" {
-        return Err(invalid(
-            path,
-            format!("unknown catalog `{catalog}`; {expected}"),
-        ));
-    }
-    parse_semver(version).ok_or_else(|| {
-        invalid(
-            path,
-            format!("bad function version `{version}`; {expected}"),
-        )
-    })
 }
 
 fn build_permissions(

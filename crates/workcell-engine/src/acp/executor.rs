@@ -170,12 +170,13 @@ impl AcpExecutor {
                         self.validate_tasks(tasks, &catch_list_path(&path))?;
                     }
                 }
-                // The first four hold no tasks and no agent settings. The static workflow checks
-                // refuse `fork` and `listen` before the executor is asked.
+                // None of these holds tasks or agent settings. The static workflow checks
+                // refuse `fork`, `listen` and `call: http` before the executor is asked.
                 TaskKind::Set(_)
                 | TaskKind::Switch(_)
                 | TaskKind::Wait(_)
                 | TaskKind::Run(_)
+                | TaskKind::Http(_)
                 | TaskKind::Fork(_)
                 | TaskKind::Listen(_) => {}
             }

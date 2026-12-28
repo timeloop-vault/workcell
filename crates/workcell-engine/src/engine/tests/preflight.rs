@@ -117,6 +117,15 @@ async fn a_command_step_anywhere_cannot_set_a_reserved_variable() {
     }
 }
 
+#[tokio::test]
+async fn an_http_step_is_refused_before_anything_runs() {
+    let tasks = "  - a: { call: http, with: { method: get, endpoint: 'forge:/pulls' } }\n";
+    assert_eq!(
+        refusal(tasks, None).await,
+        "/do/1/a: `call: http` is not executable yet"
+    );
+}
+
 /// A `run` task body that asks for the git route.
 const FORGE_STEP: &str = "run: { shell: { command: 'true' } }, metadata: { profile: forge-git }";
 

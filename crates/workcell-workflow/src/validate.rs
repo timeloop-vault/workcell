@@ -48,16 +48,16 @@ pub enum ValidateError {
     /// A `timeout.after` that cannot be turned into a time span the engine can wait for.
     #[error("{path}: `timeout.after` duration: {source}")]
     BadRunTimeout {
-        /// Path of the `run` task.
+        /// Path of the `run` or `call: http` task.
         path: String,
         /// Why the duration cannot be used.
         source: DurationError,
     },
 
-    /// A `timeout.after` of zero, which no command could meet.
+    /// A `timeout.after` of zero, which no command or call could meet.
     #[error("{path}: `timeout.after` must be greater than zero")]
     ZeroRunTimeout {
-        /// Path of the `run` task.
+        /// Path of the `run` or `call: http` task.
         path: String,
     },
 
@@ -103,8 +103,8 @@ fn fault(at: NodePath, part: Part, error: ValidateError) -> Refused {
 }
 
 /// Reject, anywhere in the tree, what this slice cannot execute: unsupported constructs, data flow
-/// on switches, a `wait` duration that cannot be slept, a `run` timeout that cannot be used, and a
-/// `then` that does not jump forward.
+/// on switches, a `wait` duration that cannot be slept, a `run` or `call: http` timeout that
+/// cannot be used, and a `then` that does not jump forward.
 ///
 /// `list_path` is the step path of the list, for the error texts; `list_at` is its path in the
 /// document.
@@ -196,12 +196,12 @@ fn validate_list(tasks: &[Task], list_path: &str, list_at: &NodePath) -> Result<
                 continue;
             }
             TaskKind::Run(spec) => {
-                if let Some(after) = &spec.timeout {
-                    check_timeout(after, &path).map_err(|error| {
-                        fault(under(&at, &["timeout", "after"]), Part::Value, error)
-                    })?;
-                }
+                check_step_timeout(spec.timeout.as_ref(), &path, &at)?;
                 continue;
+            }
+            TaskKind::Http(spec) => {
+                check_step_timeout(spec.timeout.as_ref(), &path, &at)?;
+                return Err(unsupported("`call: http`".to_owned(), "call"));
             }
             TaskKind::Fork(_) => "fork",
             TaskKind::Listen(_) => "listen",
@@ -211,7 +211,16 @@ fn validate_list(tasks: &[Task], list_path: &str, list_at: &NodePath) -> Result<
     Ok(())
 }
 
-/// A command step's time limit must convert, and must leave the command some time.
+/// [`check_timeout`] on the `timeout.after` of the task at `at`, when it has one.
+fn check_step_timeout(after: Option<&Duration>, path: &str, at: &NodePath) -> Result<(), Refused> {
+    let Some(after) = after else {
+        return Ok(());
+    };
+    check_timeout(after, path)
+        .map_err(|error| fault(under(at, &["timeout", "after"]), Part::Value, error))
+}
+
+/// A step's time limit must convert, and must leave the step some time.
 fn check_timeout(after: &Duration, path: &str) -> Result<(), ValidateError> {
     let limit =
         std::time::Duration::try_from(after).map_err(|source| ValidateError::BadRunTimeout {
