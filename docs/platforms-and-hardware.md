@@ -306,8 +306,8 @@ through a tunnel.
 - **O6 is the main mechanism.** O1 and O7 also fit all five cases. O6 is the only option that
   fits all five while the harness stays inside the Linux sandbox and model traffic stays inside
   the cell. It keeps ADR-0003 holding inside the cell and is made of parts that exist.
-- **O4 is the smallest thing for plain builds.** It needs the HTTP step, which is built but never
-  run live, and a credential that may start runs.
+- **O4 is the smallest thing for plain builds.** It needs the HTTP step, which is built and has
+  run live against a stub forge only, and a credential that may start runs.
 - **O3 and O7 are held back** until a case shows that O6 and O4 are not enough. O3 would serve a
   deterministic step with no agent and no CI system. O7 would serve work that needs the whole
   native environment around the harness.

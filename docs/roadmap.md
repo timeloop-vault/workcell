@@ -28,8 +28,8 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
   [Figure 14](architecture.md#figure-14-a-command-step-next-to-an-agent-step).
 - The HTTP step (`call: http`, roadmap N2) in the engine, wired into `serve`
   ([ADR-0040](adr/0040-http-step.md), Accepted). It is tested against a stub server in the engine's
-  tests. It has never run live or against a real forge. The live bed's check 11 runs it through the
-  forge API route; its live runs are still to be recorded. See
+  tests. The live bed's check 11 runs it through the forge API route to a stub forge; it passed in
+  container mode and in pod mode on 2026-12-28. It has never run against a real forge. See
   [Figure 15](architecture.md#figure-15-resume-and-rerun-of-an-http-step).
 - Control flow in the engine (roadmap N3): `if`, `switch`, forward `then`, `exit`, `end` and `set`
   ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted), and `for`, `try` with `retry`,
@@ -175,10 +175,23 @@ are the main properties that it alone proves:
   port listen on 127.0.0.1 only (check 9 A).
 - Step profiles: a `forge-git` step reaches only the route, a workspace step cannot use it, and
   srt enforces the allow lists (check 9 G, H, I).
+- HTTP step: a `call: http` read and write reach the stub forge through the API route, which adds the
+  credential. An unlisted operation is refused, and a command step does not reach the route (check 11
+  A to D).
 - `.git` protection: under real srt, normal git works and the attacks on protected paths are
   refused (check 10 C to F). The attacks run in a probe, not inside an agent step.
 
-The last live runs in pod mode were on 2026-12-27, on k3s, with the Rust host program
+The last live runs in pod mode were on 2026-12-28, on k3s, with check 11
+([result](../scripts/live-e2e/README.md#result-of-the-pod-runs-with-check-11-2026-12-28)).
+They ran on commit `f595768`:
+
+- Claude mode: checks 1 to 4 and 6 to 11 passed. Check 5 runs in opencode mode only.
+- Opencode mode: checks 1 to 11 passed.
+
+With the container run of the same day, this completes slice 5 of
+[ADR-0040](adr/0040-http-step.md) and the work of #106.
+
+The pod mode runs before that were on 2026-12-27, with the Rust host program
 ([result](../scripts/live-e2e/README.md#result-of-pod-mode-from-the-rust-host-program-2026-12-27)).
 They ran on bd3b9fa with the change of slice 6b, before it was committed:
 
@@ -207,12 +220,15 @@ The container run before that was on 2026-12-27, in claude mode, with the Rust h
 checks 1 to 4 and 6 to 10 passed. It ran on the branch before its final commits were made. After the
 run only docs and one test changed, so the program is that of the commit that adds this entry.
 
-The last live run in container mode was on 2026-12-28, in claude mode, with the forge API route in
-the bed
+The last live run in container mode was on 2026-12-28, in claude mode, with check 11, the HTTP step
+([result](../scripts/live-e2e/README.md#result-of-the-container-run-with-check-11-2026-12-28)):
+checks 1 to 4 and 6 to 11 passed. It ran on commit `f595768`. Four deliberate breaks each made
+check 11 fail.
+
+An earlier container run the same day had the forge API route in the bed, before check 11 existed
 ([result](../scripts/live-e2e/README.md#result-of-the-container-run-with-the-forge-api-route-2026-12-28)):
 checks 1 to 4 and 6 to 10 passed. It ran on the branch's commit `c73ef7b`, on top of main at
-`f49d5c7`. The rebase after the run brought in test code only. Check 11, the HTTP step, did not
-exist then. Its live runs are still to be recorded (#106).
+`f49d5c7`. The rebase after the run brought in test code only.
 
 Rule: the next live run records its commit here.
 
@@ -337,9 +353,9 @@ Rule: the next live run records its commit here.
   - Time limit for agent steps. `timeout` is accepted on `run` and `call: http` steps only, so an
     agent that hangs holds up the run.
   - **HTTP step (`call: http`), what is left** (N2). The API route, its config and the step are
-    built (see Done; [ADR-0040](adr/0040-http-step.md), Accepted). The live bed's check 11 exists.
-    What remains is to record its live runs (#106), and
-    the redesign of the reference workflow's mark-ready step. No real forge has been tried.
+    built (see Done; [ADR-0040](adr/0040-http-step.md), Accepted). The live bed's check 11 passed in
+    both modes on 2026-12-28. What remains is the redesign of the reference workflow's mark-ready
+    step. No real forge has been tried.
   - **Control flow, what is left** (N3). The engine still refuses `listen`, `fork` and data-flow
     keys on `switch` at run start. The parser refuses catch filters, retry `backoff`, `jitter`,
     `when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the
@@ -354,8 +370,6 @@ Rule: the next live run records its commit here.
       - a repository created during a step;
       - behaviour after a kill (check 7 stops `serve` in order, it does not kill it);
       - a volume-mounted workspace with a `lost+found` directory;
-    - the recorded live runs of check 11, for the API route and its caller, the HTTP step (N2)
-      ([ADR-0040](adr/0040-http-step.md), Accepted);
     - the residual risks that ADR-0037 accepts (see its "Consequences");
     - a live check that an agent step with a planted link fails before the sandbox starts (today
       only product tests show the guard's refusals);

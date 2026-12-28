@@ -18,8 +18,9 @@ permanent checks, the forge and the route as the bed sets them up passed in cont
 The bed also configures an API route to the same forge. Checks 2 and 3 cover its credential and its
 port, and passed with them in container mode on 2026-12-28
 ([result](#result-of-the-container-run-with-the-forge-api-route-2026-12-28)).
-Pod mode has not run with it. Check 11 runs the HTTP step (`call: http`) through this route. It has
-not run live yet; its live runs are still to be recorded (issue #106).
+Check 11 runs the HTTP step (`call: http`) through this route. It passed in container mode on
+2026-12-28, with four deliberate breaks ([result](#result-of-the-container-run-with-check-11-2026-12-28)),
+and in pod mode, claude and opencode, the same day ([result](#result-of-the-pod-runs-with-check-11-2026-12-28)).
 
 The judging is in Rust, in `crates/workcell-live-checks`. The host side is the Rust program
 `workcell-live-host` ([ADR-0039](../../docs/adr/0039-live-bed-host-program.md)), and `run.sh` and
@@ -28,14 +29,15 @@ the unit, and pipes secrets to the checks. It also holds the host-side safety lo
 deleted, whether `up` completed, the shared AppArmor profile.
 
 [CHECKS.md](CHECKS.md) maps every assertion of the earlier shell and JavaScript checks to its
-place in the Rust port, and lists where the port is looser. The dated result sections at the end
-of this file were made with the earlier scripts, except the five of the Rust port: container mode on
-2026-12-23, 2026-12-24 and 2026-12-27, and pod mode on 2026-12-24 and 2026-12-27.
+place in the Rust port, and lists where the port is looser. Of the dated result sections at the end
+of this file, those before
+[the Rust checks on 2026-12-23](#result-of-the-rust-checks-in-container-mode-on-2026-12-23) were
+made with the earlier scripts.
 
 **What is proven live for the Rust port: container mode with Claude Code, and pod mode on k3s with
 Claude Code and with opencode.** Every check that applies passed. The Rust host program is proven
 as driver of both modes by the runs of 2026-12-27. The deliberate breaks, which show that a check
-can fail, were made in container mode only, on 2026-12-23. See
+can fail, were made in container mode only, on 2026-12-23 and, for check 11, on 2026-12-28. See
 [pod mode on 2026-12-27](#result-of-pod-mode-from-the-rust-host-program-2026-12-27),
 [container mode on 2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27),
 [the result of 2026-12-24](#result-of-the-rust-checks-in-pod-mode-on-2026-12-24) and
@@ -726,7 +728,9 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 11. The HTTP step, `call: http`, through the forge API route
     ([ADR-0040](../../docs/adr/0040-http-step.md)). It needs no model and no token. It runs the
     `c11-*` workflows through `serve`, asks the gateway and the forge from outside any sandbox and
-    reads the forge's log. It has not run live yet.
+    reads the forge's log. Passed in container mode
+    ([result](#result-of-the-container-run-with-check-11-2026-12-28)) and in pod mode
+    ([result](#result-of-the-pod-runs-with-check-11-2026-12-28)) on 2026-12-28.
     - A: a read, then a write that holds a value of the read, and both results in the run output.
     - B: the forge got exactly those two requests with the credential. The gateway replaces a
       client's own `Authorization`; the forge itself refuses that token (the control).
@@ -755,6 +759,7 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
         step -->|"A: read, then write"| gw
         gw -->|"B: injects the credential"| forge
         client -->|"B: own token is replaced"| gw
+        client -->|"B, C: controls, asked directly"| forge
         step -.-x|"C: unlisted merge refused at run start"| gw
         client -.-x|"C: no route for the merge"| gw
         cmd -.-x|"D: direct connect refused"| gw
@@ -785,6 +790,9 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
   ([2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27)) and in pod mode
   with Claude Code and opencode ([2026-12-27](#result-of-pod-mode-from-the-rust-host-program-2026-12-27)).
   No deliberate break was made in pod mode.
+- Check 11 passed live in container mode, with deliberate breaks
+  ([2026-12-28](#result-of-the-container-run-with-check-11-2026-12-28)), and in pod mode without
+  them ([2026-12-28](#result-of-the-pod-runs-with-check-11-2026-12-28)).
 - What `stop-check` does was run live ([2026-12-27](#result-of-stopping-a-check-run-2026-12-27)),
   but not every case. Its own limits are under
   [Stopping a check](#stopping-a-check-in-both-modes) (issue 77).
@@ -851,9 +859,11 @@ asks the model host from the unit, outside the sandbox, with no credential, and 
 try. Any HTTP answer is enough. At the limit it warns and goes on, so a real egress problem still
 fails checks 1 and 4.
 
-The result sections below, except the last one, were made with the earlier scripts (shell and
-JavaScript under `in-pod/`, `Dockerfile.pod`, `Dockerfile.container`, colima). They are history.
-Their names, paths and behaviour are not those of the bed described above.
+The result sections below, up to
+[the Rust checks on 2026-12-23](#result-of-the-rust-checks-in-container-mode-on-2026-12-23), were
+made with the earlier scripts (shell and JavaScript under `in-pod/`, `Dockerfile.pod`,
+`Dockerfile.container`, colima). They are history. Their names, paths and behaviour are not those of
+the bed described above.
 
 ## Result of the pod run on 2026-12-20
 
@@ -1677,16 +1687,19 @@ no guard, so it was ended by hand. That FAIL under `run` was not run out live.
 
 After the killed client, the run went on inside the container and was ended by hand.
 
-### Breaks planned for check 11
+### Breaks made for check 11, 2026-12-28
 
-These are planned and not made yet. The verdicts are read from the code, not observed.
+Made in container mode on `f595768`
+([result](#result-of-the-container-run-with-check-11-2026-12-28)).
+Each break was undone, and check 11 passed again after every restore. The full set of checks was
+not run for the breaks: check 11 was run alone, and the table also names what checks 2 and 9 gave.
 
-| What to break | Expected verdict |
+| What was broken | Verdict |
 | --- | --- |
-| (a) Add `{ method: put, path: "/pulls/{number}/merge" }` to `forge.api.operations` in `config/workcell.yaml`, then `up` and `check` | FAIL, item C: the start is accepted, and the gateway answers the merge 200, not 404 |
-| (b) In a copy, make the `forge-git` profile also allow `127.0.0.1:4102` (`launch/profile.rs`), then a new `up` | FAIL, item D: that step gets an answer through srt's proxy. The direct connect stays refused. Check 9 item E fails too |
-| (c) After `up`, in container mode, give the work dir's `secret/wce2e/forge-api` mode 0444 | FAIL, item E: the harness uid reads the file. Check 2 still passes, as srt denies the file inside |
-| (d) After `up`, write a wrong value into that file and restart `serve` | FAIL, items A and B: the forge answers 401. E's control fails too. Check 2 should be NOT RUN, as its control of the value fails |
+| (a) `{ method: put, path: "/pulls/{number}/merge" }` added to `forge.api.operations` in `config/workcell.yaml`, then `up` | check 11 FAIL, item C only: the start was accepted with 202, and the gateway answered the merge 200 |
+| (b) `127.0.0.1:4102` added to the list of the `forge-git` profile in `launch/profile.rs`, rebuilt, then `up` | check 11 FAIL, item D only: through srt's proxy the gateway answered 404; the direct connect was still refused. Check 9 FAIL, item E |
+| (c) the `forge-api` file given mode 0444 | check 11 FAIL, item E only. Check 2 still PASS, as srt's deny rule still hides the file inside the sandbox |
+| (d) a wrong value written into the `forge-api` file, `serve` restarted | check 11 FAIL, items A and B (the forge answered 401), and E's control failed. Check 2 NOT RUN, as its control of the value failed |
 
 Break (b) needs a code change. The config loader refuses `127.0.0.1:4102` in
 `command_allowed_domains`, and a host name alone would not change the probe, which asks by address.
@@ -1942,3 +1955,66 @@ and outside any sandbox. They are not a permanent check.
 So the gateway injected its own credential, also over a client's, and reached the forge over TLS.
 
 Not run: the HTTP step (`call: http`) itself (issue #106), pod mode, opencode mode and a real forge.
+
+## Result of the container run with check 11, 2026-12-28
+
+The first live run of the HTTP step (`call: http`). Test bed: a test VM with Debian 13, kernel
+6.12.121 and Docker 29.10.2, container mode with Claude Code and a real subscription token.
+Versions: bubblewrap 0.12.0, srt 0.0.83, agentgateway 1.8.1, Claude Code 2.1.353, claude-agent-acp
+0.118.1. It ran on commit `f59576805915db8e73a7b8580b89d97e1b8e291b`, from a clean clone. The
+results are those of the first run, with no repeats.
+
+| Check | Result |
+| --- | --- |
+| Checks 1 to 4 and 6 to 11 | PASS |
+| Check 5 | NOT RUN (container mode has no opencode mode) |
+
+What check 11 showed, by item:
+
+- A: the read and the write ran as steps, and a later step held both answers.
+- B: the forge logged exactly those two requests, with the credential, answered 200 and 201. A fake
+  client token sent to the gateway was replaced. The forge itself refuses that fake token.
+- C: the start was refused with HTTP 422 `workflow_not_runnable`, naming the unlisted operation,
+  and the forge saw nothing. The gateway answered 404 for the same merge. The forge itself serves
+  it (the control).
+- D: in the workspace step and in the `forge-git` step the direct connect to port 4102 was refused,
+  and srt's proxy blocked the request (403).
+- E: the harness uid could not read the credential file. The gateway uid could.
+
+Four deliberate breaks showed that check 11 can fail
+([breaks](#breaks-made-for-check-11-2026-12-28)). After the runs `down` and `purge` removed the bed.
+
+Not shown: a real forge, the TLS hop to one, and the scope of a real token. The body of the write
+is shown only by the stub's echoed answer.
+
+Pod mode ran later the same day ([result](#result-of-the-pod-runs-with-check-11-2026-12-28)).
+
+## Result of the pod runs with check 11, 2026-12-28
+
+The first pod mode runs with the forge API credential and the HTTP step. Test bed: the test VM of
+the container run above, with Debian 13, kernel 6.12.121, k3s v1.35.0+k3s1 (containerd
+2.1.5-k3s1) and Docker 29.10.2 for the image build. Versions: bubblewrap 0.12.0, srt 0.0.83,
+agentgateway 1.8.1, Claude Code 2.1.353, claude-agent-acp 0.118.1, opencode 2.6.6. Both ran on
+commit `f59576805915db8e73a7b8580b89d97e1b8e291b`, from a clean clone. One run per mode, with no
+failure, repeat or deliberate break.
+
+| Check | claude mode | opencode mode |
+| --- | --- | --- |
+| Checks 1 to 4 | PASS | PASS |
+| Check 5 | NOT RUN (opencode mode only) | PASS |
+| Checks 6 to 10 | PASS | PASS |
+| Check 11, items A to E with their controls | PASS | PASS |
+
+Check 11 gave the same evidence in both modes, and the same as in container mode.
+
+The pod's Secret had the keys `forge-api`, `forge-basic` and `token`, and its mount was read-only.
+The file `forge-api` was owned by uid 0 and group 1001, with mode 0440 (in container mode it is
+0400, owner and group 1001). Read directly in the pod: uid 1001 could read it, uids 1000 and 1002
+could not.
+
+`purge` also removed the seccomp profiles directory that the bed had made on the node. The record of
+[2026-12-24](#result-of-the-rust-checks-in-pod-mode-on-2026-12-24) says that it stayed behind. After
+the runs the VM was as before, compared by state listings.
+
+Not shown: deliberate breaks in pod mode (container mode only), a real forge, the TLS hop to one,
+and the scope of a real token.
