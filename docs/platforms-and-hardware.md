@@ -8,7 +8,8 @@ built.
 Research date: 2026-12-23. Every source below was read on that date. Facts checked at a primary
 source are marked **Verified**. Everything else is marked **Inference** or **Not verified**.
 Nothing in this document was tested on a machine. Where only a run can settle a point, the
-[roadmap](roadmap.md) proposes a spike.
+[roadmap](roadmap.md) proposes a spike. Later research on the program that runs in an environment
+is in [dev-machines.md](dev-machines.md).
 
 ## The question
 

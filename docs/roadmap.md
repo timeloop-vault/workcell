@@ -382,7 +382,8 @@ Rule: the next live run records its commit here.
 - Platforms and hardware: work that needs Windows, macOS or particular hardware. The design is in
   [`platforms-and-hardware.md`](platforms-and-hardware.md), with the decision in
   [ADR-0033](adr/0033-linux-cells-and-named-external-environments.md). Nothing is built in the
-  product. Stages 0 and 1 are done (see Done).
+  product. Stages 0 and 1 are done (see Done). What can run on such a machine, and what stages 2
+  and 5 should check there, is researched in [`dev-machines.md`](dev-machines.md).
   - Stage 2, CI over HTTP: an HTTP step starts a run in an existing CI system on a pushed commit,
     records the run id, polls and cancels. Starting a run has its own endpoint credential in the
     gateway, not a wider forge token. For a run that holds secrets, the CI definition is outside
