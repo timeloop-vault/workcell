@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "sessions_root": "/var/lib/workcell/sessions",
+  "sandbox": {
+    "kind": "srt",
+    "command": "srt",
+    "weaker_nested": false,
+    "allowed_domains": [
+      "model-proxy.workcell.internal"
+    ],
+    "deny_read": [
+      "/run/secrets/example-model-key",
+      "/run/secrets/example-forge-basic",
+      "/run/secrets/example-forge-api-token"
+    ],
+    "model_loopback_port": 4000
+  },
+  "git_route": {
+    "host": "git-route.workcell.internal",
+    "port": 4101
+  },
+  "forge_api": {
+    "port": 4102,
+    "base_path": "/api/v1.0/repos/acme/allowed",
+    "operations": [
+      {
+        "method": "post",
+        "path": "/pulls"
+      },
+      {
+        "method": "post",
+        "path": "/issues/{number}/comments"
+      },
+      {
+        "method": "get",
+        "path": "/commits/{sha}/check-runs",
+        "params": {
+          "sha": "hex"
+        }
+      }
+    ],
+    "headers": [
+      "x-forge-api-version"
+    ]
+  },
+  "http_timeout_seconds": 30,
+  "agents": {
+    "coder": {
+      "harness": "claude-code",
+      "command": "claude-agent-acp",
+      "args": [],
+      "env_passthrough": [
+        "CLAUDE_CODE_EXECUTABLE"
+      ],
+      "env_fixed": {
+        "ANTHROPIC_BASE_URL": "http://model-proxy.workcell.internal:4000",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_OAUTH_TOKEN": "workcell-placeholder-not-a-secret"
+      },
+      "permissions": {
+        "read": "allow"
+      }
+    }
+  }
+}

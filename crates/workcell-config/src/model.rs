@@ -9,7 +9,7 @@ use std::fmt;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use workcell_engine::{HarnessKind, HarnessUser, PermissionAction, PermissionKind};
+use workcell_engine::{ForgeOperation, HarnessKind, HarnessUser, PermissionAction, PermissionKind};
 
 /// The whole Workcell config: the content of `workcell.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -39,6 +39,9 @@ pub struct WorkcellConfig {
     /// The time limit of a command step that names none, in seconds. Optional; above zero.
     #[serde(default)]
     pub command_timeout_seconds: Option<u64>,
+    /// The time limit of an HTTP step that names none, in seconds. Optional; above zero.
+    #[serde(default)]
+    pub http_timeout_seconds: Option<u64>,
     /// Hosts command steps may reach under the srt sandbox. Optional; empty (no network) when
     /// absent. Agent steps use `sandbox.allowed_domains`.
     #[serde(default)]
@@ -54,12 +57,39 @@ pub struct WorkcellConfig {
     pub forge: Option<Forge>,
 }
 
-/// The `forge` section.
+/// The `forge` section. It needs `git`, `api` or both.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Forge {
-    /// The git route of one repository.
-    pub git: ForgeGit,
+    /// The git route of one repository. Optional.
+    #[serde(default)]
+    pub git: Option<ForgeGit>,
+    /// The API route of `call: http` steps. Optional.
+    #[serde(default)]
+    pub api: Option<ForgeApi>,
+}
+
+/// The `forge.api` section: the calls a `call: http` step may make, served by the gateway on a
+/// loopback listener of its own, with the credential injected there
+/// (docs/adr/0040-http-step.md). It needs `model_proxy.gateway` and a sandbox.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForgeApi {
+    /// The loopback port of the API route. It may not be the model port, the git port, the
+    /// egress port, 15020 or 15021.
+    pub port: u16,
+    /// The API's base URL, with the rules of `forge.git.upstream`.
+    pub upstream: String,
+    /// The path every operation path is relative to.
+    pub base_path: String,
+    /// Name of the entry in `secrets` whose file holds the token. Not the one of
+    /// `forge.git` or `model_proxy.gateway`.
+    pub secret: String,
+    /// Header names a workflow may set besides `accept`; at most four. Empty when absent.
+    #[serde(default)]
+    pub headers: Vec<String>,
+    /// The allowed calls.
+    pub operations: Vec<ForgeOperation>,
 }
 
 /// The `forge.git` section: git smart HTTP to one repository, served by the gateway on a

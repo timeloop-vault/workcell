@@ -29,7 +29,7 @@ shellcheck:
 
 # Run the ignored tests that need git, setsid and AGENTGATEWAY_BIN (not part of check).
 outside-tests:
-    cargo test --workspace --no-fail-fast --test gateway_headers --test command --test command_step --test git_guard --lib -- --ignored
+    cargo test --workspace --no-fail-fast --test gateway_headers --test forge_api_gateway --test command --test command_step --test git_guard --lib -- --ignored
 
 # Needs `rustup target add wasm32-unknown-unknown` once.
 # Build the workflow crate for wasm32 (not part of check).

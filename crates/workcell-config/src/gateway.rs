@@ -6,6 +6,7 @@
 
 use crate::error::{GatewayError, GenerateError};
 use crate::forge::{GitRoutePlan, Route};
+use crate::forge_api::{self, ApiPlan, Gateways};
 use crate::model::{
     GatewayAuth, GatewayEgress, GatewayLaunchSettings, GatewayProvider, SecretSource,
     WorkcellConfig,
@@ -97,8 +98,12 @@ impl GatewayPlan {
     }
 
     /// The agentgateway config: LF line endings, one trailing newline. With `git`, it also has
-    /// the git listener and its routes.
-    pub fn render(&self, git: Option<&GitRoutePlan>) -> Result<String, GenerateError> {
+    /// the git listener and its routes, and with `api` those of the forge API.
+    pub fn render(
+        &self,
+        git: Option<&GitRoutePlan>,
+        api: Option<&ApiPlan>,
+    ) -> Result<String, GenerateError> {
         let provider = match self.provider {
             GatewayProvider::Anthropic => "anthropic",
             GatewayProvider::OpenAiCompatible => "openAI",
@@ -154,17 +159,12 @@ impl GatewayPlan {
                     normalize: PATH_NORMALIZE,
                 },
             },
-            gateways: Gateways {
-                models: Listener {
-                    port: self.port,
-                    bind_address: "127.0.0.1",
-                },
-                git: git.map(|git| Listener {
-                    port: git.port,
-                    bind_address: "127.0.0.1",
-                }),
-            },
-            routes: git.map(GitRoutePlan::routes),
+            gateways: Gateways::loopback(
+                self.port,
+                git.map(|git| git.port),
+                api.map(|api| api.engine.port),
+            ),
+            routes: forge_api::routes(git, api),
             llm: Llm {
                 gateways: "models",
                 policies,
@@ -357,20 +357,6 @@ struct FrontendPolicies<'a> {
 #[derive(Serialize)]
 struct HttpPolicies<'a> {
     normalize: [&'a str; 4],
-}
-
-#[derive(Serialize)]
-struct Gateways<'a> {
-    models: Listener<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    git: Option<Listener<'a>>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Listener<'a> {
-    port: u16,
-    bind_address: &'a str,
 }
 
 #[derive(Serialize)]

@@ -71,7 +71,6 @@
   /* Box, badge and arrow styling: variables and currentColor only. */
   .box { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
   .deny { fill: var(--surface); stroke: var(--accent-2); stroke-width: 2.5; }
-  .later { fill: var(--surface); stroke: var(--muted); stroke-width: 2; stroke-dasharray: 8 6; }
   .zone { fill: none; stroke: var(--muted); stroke-width: 2; stroke-dasharray: 8 6; }
   .guard { fill: var(--accent); }
   .badge { fill: var(--accent); }
@@ -149,10 +148,10 @@
           <rect class="box" x="304" y="340" width="176" height="66" rx="12"/>
           <text class="label" x="392" y="366">Git route</text>
           <text class="small" x="392" y="388">one repository</text>
-          <rect class="later" x="304" y="426" width="176" height="60" rx="12"/>
+          <rect class="box" x="304" y="426" width="176" height="60" rx="12"/>
           <text class="label" x="392" y="444">API route</text>
-          <text class="small" x="392" y="461">engine only; not built</text>
-          <text class="small" x="392" y="477">in this change</text>
+          <text class="small" x="392" y="461">built (ADR-0040),</text>
+          <text class="small" x="392" y="477">no caller yet</text>
 
           <!-- outside -->
           <rect class="box" x="520" y="96" width="132" height="66" rx="12"/>
@@ -187,7 +186,7 @@
         is allowed,
         a stub with a cross is refused, a dashed arrow is future work.</figcaption>
       </figure>
-      <p class="source">Renders ADR-0037 sections D1, D2 and D3; the text is authoritative.</p>
+      <p class="source">Renders ADR-0037 sections D1, D2 and D3, and the API route of ADR-0040; the text is authoritative.</p>
     </div>
     <ol class="steps">
       <li><strong>The step kind picks the profile.</strong> Every agent step gets the agent

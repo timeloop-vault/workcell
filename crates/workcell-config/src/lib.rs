@@ -23,6 +23,7 @@
 
 mod error;
 mod forge;
+mod forge_api;
 mod gateway;
 mod generate;
 mod model;
@@ -32,14 +33,15 @@ pub use error::{
     ConfigError, ForgeError, GatewayError, GenerateError, GitIdentityError, ModelProxyUrlError,
     WriteError,
 };
+pub use forge_api::ForgeApiSectionError;
 pub use generate::{
     AGENTGATEWAY_CONFIG_PATH, CLAUDE_ASK_ALL_JSON, CLAUDE_SETTINGS_PATH, ENGINE_JSON_PATH,
     GIT_ROUTE_HOST, GeneratedFile, OPENCODE_ASK_ALL_JSON, OPENCODE_CONFIG_PATH, generate,
     generate_for, write_tree,
 };
 pub use model::{
-    Agent, Forge, ForgeGit, Gateway, GatewayAuth, GatewayEgress, GatewayProvider, GitIdentity,
-    HarnessKey, HarnessSettings, ModelProxy, SandboxKind, SandboxSettings, SecretSource,
-    WorkcellConfig, harness_name, parse_harness,
+    Agent, Forge, ForgeApi, ForgeGit, Gateway, GatewayAuth, GatewayEgress, GatewayProvider,
+    GitIdentity, HarnessKey, HarnessSettings, ModelProxy, SandboxKind, SandboxSettings,
+    SecretSource, WorkcellConfig, harness_name, parse_harness,
 };
 pub use validate::{CONFIG_VERSION, load};

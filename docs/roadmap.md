@@ -327,8 +327,8 @@ Rule: the next live run records its commit here.
   - **HTTP step (`call: http`) through a gateway route** (N2). A deterministic step where the engine
     makes an HTTP call to the forge through an agentgateway route that injects the token. Designed
     in [ADR-0040](adr/0040-http-step.md) (Accepted). The parser accepts and checks a `call: http`
-    step, and the engine refuses it at run start as not executable yet. Not built: the API route
-    and its config, the HTTP client and running the step.
+    step, and the engine refuses it at run start as not executable yet. The API route and its
+    config are built. Not built: the HTTP client and running the step.
   - **Control flow, what is left** (N3). The engine still refuses `listen`, `fork` and data-flow
     keys on `switch` at run start. The parser refuses catch filters, retry `backoff`, `jitter`,
     `when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of 0 as outside the
@@ -343,8 +343,8 @@ Rule: the next live run records its commit here.
       - a repository created during a step;
       - behaviour after a kill (check 7 stops `serve` in order, it does not kill it);
       - a volume-mounted workspace with a `lost+found` directory;
-    - the API route, with the HTTP step (N2), designed in [ADR-0040](adr/0040-http-step.md)
-      (Accepted) and not built;
+    - a caller and a live check for the API route, which is built: the HTTP step (N2), designed in
+      [ADR-0040](adr/0040-http-step.md) (Accepted) and not built;
     - the residual risks that ADR-0037 accepts (see its "Consequences");
     - a live check that an agent step with a planted link fails before the sandbox starts (today
       only product tests show the guard's refusals);

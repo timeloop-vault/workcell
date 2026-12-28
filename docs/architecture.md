@@ -304,10 +304,14 @@ value. `push: false` leaves out the push endpoint. Steps reach the route by name
 the container. `serve` refuses to start when the engine config has a `git_route` and its name does
 not resolve to 127.0.0.1 only (10 s limit), whether or not `serve` launches the gateway (ADR-0037,
 D3). The generated route ran under srt in container mode against a fake forge (ADR-0037, "Live
-results"). Not measured: a real forge. Not built: the API route listener and the HTTP step that
-would call it (design in [ADR-0040](adr/0040-http-step.md), Accepted). Every
+results"). Not measured: a real forge. The API route is built too: with a `forge.api` section the
+generator writes another loopback listener, `api`, with one route per operation. agentgateway
+injects `Authorization: Bearer` from the file and passes on only allowed headers. It was tested
+with a real agentgateway v1.8.1 and a plain-HTTP stub forge, so the TLS hop is not covered
+([ADR-0040](adr/0040-http-step.md), "Measured in slice 2"). Not built: the HTTP step (`call: http`)
+that would call it, the engine's HTTP client, the run-start checks and a live check. Every
 generated gateway file normalises paths (ADR-0026, rule 2). agentgateway 1.8.1 takes that setting
-for the whole file only, so it applies to the model listener too (ADR-0037, D3).
+for the whole file only, so it applies to every listener (ADR-0037, D3).
 
 **Controlled egress.** The route out for the harness's own traffic to other hosts. The decision is
 two layers ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Only the
@@ -342,11 +346,20 @@ refused: `localhost` and names under it, loopback and unspecified addresses, num
 are not a plain dotted quad (also under a wildcard), and entries with `%`, whitespace, control or
 non-ASCII characters (ADR-0037, D2). Under srt a model proxy host of that kind is refused too, and
 the git route's port must differ from the model port and the gateway's proxy and readiness ports.
-`engine.json` can also hold `forge_api` (`port`, `base_path`, `operations`, `headers`; never the
-secret) and `http_timeout_seconds` (greater than zero; 60 when unset), for the HTTP step of
-[ADR-0040](adr/0040-http-step.md). The engine's loader checks the port, the paths and the
-operations, and refuses `forge_api` with `sandbox: none`. The generator does not write these keys
-yet, and no step uses them.
+
+`engine.json` can hold `forge_api` (`port`, `base_path`, `operations`, `headers`; never the secret)
+and `http_timeout_seconds` (above zero; 60 when unset). For `forge_api` the loader refuses
+`sandbox: none`, port 0, the model, git route, gateway proxy or readiness port, a bad `base_path`
+or operation path, an empty list and an operation listed twice. In `workcell.yaml`, `forge.api` has
+`port`, `upstream`, `base_path`, `secret` (a `file` source, not the git route's or the model's),
+`headers` (at most four) and `operations` (`method`, `path`, `params`). It works with or without
+`forge.git`, and needs `model_proxy.gateway` and a sandbox
+([ADR-0040](adr/0040-http-step.md), section 4). Nothing calls the route yet.
+
+Workcell does not know the forge, so it cannot judge an operation. Do not list merge, delete,
+settings, secret or CI start operations. Give the API route a separate, narrower token than git
+([ADR-0040](adr/0040-http-step.md), section 3).
+
 One harness is selected per config, in the file or with
 `--harness`, so switching harness needs no edit to any agent. The generator writes the same
 ask-for-everything permission config for the selected harness only and carries the agents'
@@ -373,7 +386,9 @@ model proxy (Claude Code, or opencode with `openai-compatible`; the engine adds
 same file always carries the header allowlist on the model route. With
 `model_proxy.gateway.egress` (`port`, `hosts`) it also carries a CONNECT egress listener pinned to
 port 443. With `forge.git` it also carries the git listener and its routes, `engine.json` gets
-`git_route` (`host`, `port`), and a file-source forge secret joins `deny_read`. A `launch` block
+`git_route` (`host`, `port`), and a file-source forge secret joins `deny_read`. With `forge.api` it
+carries the `api` listener and its routes, `engine.json` gets `forge_api`, and the token file joins
+`deny_read`. A `launch` block
 (`command`, `config`, `user`) goes to `engine.json` for `serve`
 ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). The MCP proxy config
 and the MCP stdio wrapper are not generated yet, so ADR-0009's baseline is still not complete. The
@@ -442,7 +457,7 @@ flowchart LR
             MCPP["MCP proxy: not built"]
             MODP["Model listener on 127.0.0.1: holds the model credential"]
             GITR["Git route on 127.0.0.1: holds the forge credential"]
-            APIR["API route: not built"]
+            APIR["API route on 127.0.0.1: holds the forge API token, no caller yet"]
             EGR["Edge egress: target, not built"]
         end
     end
@@ -463,6 +478,7 @@ flowchart LR
     ENG -->|"14. run: shell step, profile forge-git"| GITC
     GITC -->|"15. git smart HTTP, no credential"| GITR
     GITR -->|"16. Basic auth injected"| FORGE
+    APIR -->|"17. Bearer token injected"| FORGE
 ```
 
 *Figure 1: a request enters the control plane, the engine drives a sandboxed harness, and the
@@ -515,6 +531,9 @@ by default, and only the git route with the forge-git profile.*
 14. A `run` step with `metadata: { profile: forge-git }` runs in the forge-git profile.
 15. git in that sandbox speaks smart HTTP to the git route, by name, and sends no credential.
 16. The route injects the forge credential and forwards to the one repository on the forge.
+17. The API route injects the forge API token and forwards only the operations the operator lists.
+    Nothing calls it yet: the HTTP step is not built
+    ([ADR-0040](adr/0040-http-step.md), Accepted).
 
 The harness's only routes out are the ACP link to the engine, the model proxy, and srt's proxy to
 the hosts on its allowlist. The MCP proxy and the edge egress will be added to these. No route
@@ -534,7 +553,7 @@ flowchart LR
     EJ["engine.json: agent table, sessions_root, sandbox"]
     CCS["claude-code/.claude/settings.json: reference copy"]
     OCJ["opencode/opencode.json: reference copy"]
-    PXY["agentgateway/config.yaml: only with model_proxy gateway, git routes with forge.git, keys by reference"]
+    PXY["agentgateway/config.yaml: only with model_proxy gateway, git routes with forge.git, API routes with forge.api, keys by reference"]
     MPX["MCP proxy config: later, not built. Egress listener: only with gateway egress set"]
     ENG["Workflow engine"]
     SESS["Session home: .claude/settings.json, written by the engine"]
@@ -572,7 +591,8 @@ harness files in the tree are reference copies.*
    adds the model base URL and placeholder token to the agent's pairs and the proxy host to the
    allowed domains. With a `gateway` section it also writes `sandbox.model_loopback_port` for a
    harness that uses the model proxy and, for a file-source secret, adds that path to `deny_read`.
-   With `forge.git` it writes `git_route`. Secret values never appear in it.
+   With `forge.git` it writes `git_route`, with `forge.api` it writes `forge_api`, and it carries
+   `http_timeout_seconds` when set. Secret values never appear in it.
 4. It writes `claude-code/.claude/settings.json` only if Claude Code is the selected harness. The
    content is the ask-for-everything form of ADR-0013. This file is a reference copy for review
    (step 10); nothing reads it.
@@ -586,7 +606,9 @@ harness files in the tree are reference copies.*
    the first consumer of the named secrets
    ([ADR-0018](adr/0018-model-proxy-over-one-loopback-port.md), Accepted). With `forge.git` the
    same file has the git listener on `127.0.0.1` and its routes
-   ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted).
+   ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). With
+   `forge.api` it has the `api` listener and its routes
+   ([ADR-0040](adr/0040-http-step.md), Accepted).
 7. Config for the MCP proxy is a later slice and is not built. The egress listener is written
    only when `model_proxy.gateway.egress` is set (off by default; ADR-0023). The model route
    always carries the header allowlist.
@@ -1339,8 +1361,9 @@ Target, partly built. [ADR-0024](adr/0024-a-workcell-runs-one-task.md) is Accept
 covered by tests: the command step, the workspace (Figure 14), the three sandbox profiles, the git
 route and the `.git` protection against agent steps
 ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). Clone and push
-ran live through the built parts in container mode and in pod mode. Not built: the API route and
-the HTTP step (design in [ADR-0040](adr/0040-http-step.md), Accepted).
+ran live through the built parts in container mode and in pod mode. The API route is built and
+tested against a real agentgateway, with a stub forge. Not built: the HTTP step, so nothing calls
+the route yet (design in [ADR-0040](adr/0040-http-step.md), Accepted).
 
 ```mermaid
 flowchart LR
@@ -1363,7 +1386,7 @@ flowchart LR
         subgraph AGW["agentgateway: holds the forge token"]
             MODL["Model listener on 127.0.0.1"]
             GITR["Forge git route on 127.0.0.1"]
-            APIR["Forge API route: not built"]
+            APIR["Forge API route on 127.0.0.1"]
         end
     end
     LAUNCH -->|"1. start run, answer input"| CP
@@ -1377,13 +1400,13 @@ flowchart LR
     ENG -.->|"9. HTTP step, not built"| APIR
     MODL -->|"10. model credential injected"| MODEL
     GITR -->|"11. Basic auth injected"| FORGE
-    APIR -.->|"12. Bearer token injected, not built"| FORGE
+    APIR -->|"12. Bearer token injected"| FORGE
     ENG -->|"13. before an agent step"| GUARD
 ```
 
 *Figure 11: a launcher starts one cell for one task. The engine runs agent steps and two kinds of
-deterministic step in separate sandboxes. Only the engine and the forge-git sandbox reach a forge
-route, and the forge token stays in agentgateway. Dashed edges are not built.*
+deterministic step in separate sandboxes. Only the forge-git sandbox reaches the git route, only the
+engine is to call the API route, and the forge credentials stay in agentgateway. Dashed edges are not built.*
 
 1. The launcher starts the run with its input (`POST /v1/runs` today, with the bearer token of
    Figure 13; A2A send-message as the target) and later sends the human's answers.
@@ -1397,12 +1420,12 @@ route, and the forge token stays in agentgateway. Dashed edges are not built.*
 7. The harness calls the model through the model listener, as in Figure 1 (edge 5).
 8. Git in the forge-git sandbox speaks smart HTTP to the git route and sends no credential.
 9. For an HTTP step (create issue, open pull request, post comment, watch checks) the engine
-   itself calls the API route. It holds a reference, not the token.
+   itself is to call the API route (not built). It holds a reference, not the token.
 10. The model listener injects the model credential and calls the model API.
 11. The git route injects Basic auth and forwards to the forge. It is limited to the cell's one
     repository path.
-12. The API route injects a Bearer token and forwards to the forge. It is limited to that
-    repository's paths.
+12. The API route injects a Bearer token and forwards to the forge. It is limited to the listed
+    operations under `base_path`, which the operator sets to the cell's repository.
 13. Before an agent step the git guard protects `.git` (see "`.git` in agent steps").
 
 There is no edge from the agent sandbox or the workspace sandbox to either forge route. The
@@ -1417,7 +1440,7 @@ network profile is set per step kind through the srt allow-list:
 **Confused deputy.** A route that injects a token acts for whoever can call it. If an agent
 sandbox could reach the API route, a prompt-injected agent could open pull requests or post
 comments with the cell's token. So the API route is on no sandbox's allow-list, and only the
-engine process calls it. The same holds for the git route and the workspace sandbox. That closes
+engine process is to call it. The same holds for the git route and the workspace sandbox. That closes
 the confused deputy for sandboxed steps only. Two residual risks remain.
 
 - The push step runs git over a `.git` that an agent may have influenced. Git in command steps runs
@@ -1632,9 +1655,9 @@ authoritative.
   covered by tests, shown live in container mode and in pod mode: the three sandbox profiles,
   the git route with the forge credential in agentgateway only, and the `.git` deny list for agent
   steps. No sandbox profile
-  lists a forge API route, which is not built. That closes the confused deputy for sandboxed steps
-  only. The forge routes are unauthenticated loopback listeners, so a process that runs outside srt
-  can reach them. Command steps have no `.git` rule, so a later git step must not rely on `.git`
+  lists the forge API route, which is built and has no caller yet. That closes the confused
+  deputy for sandboxed steps only. The forge routes are unauthenticated loopback listeners, so a
+  process that runs outside srt can reach them. Command steps have no `.git` rule, so a later git step must not rely on `.git`
   being clean; confinement bounds it (ADR-0037, D6 and its residual risks).
 - `serve` refuses to start when the workflows directory, a config file or a program it starts
   lies inside a directory an agent can write, or when its `PATH` or an agent's fixed `PATH` has an
@@ -1955,8 +1978,8 @@ policy (ADR-0013).
   ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), M2). The generated files
   ran under srt in container mode on 2026-12-23 (ADR-0037, "Live results"). The live bed's checks 9
   (git route) and 10 (`.git` protection) are permanent and passed there, and in pod mode on
-  2026-12-24. Still open: a real forge, and the API route with the HTTP step (design in
-  [ADR-0040](adr/0040-http-step.md), Accepted; not built).
+  2026-12-24. The API route is built. Still open: a real forge, and the HTTP step with a live check
+  of the route (design in [ADR-0040](adr/0040-http-step.md), Accepted; not built).
 - **Forge route exposure.** The forge routes are unauthenticated loopback listeners, so any
   process in the container outside srt can use them
   ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).

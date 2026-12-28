@@ -4,8 +4,8 @@
 //! the agentgateway config when `model_proxy.gateway` is set.
 //! Secret values never reach any file. The reference to the gateway's key (a file path or a
 //! variable name) appears in the agentgateway config, and a file path also in the srt
-//! `deny_read` list of `engine.json`. The forge credential of `forge.git` is referenced the same
-//! way.
+//! `deny_read` list of `engine.json`. The forge credentials of `forge.git` and `forge.api` are
+//! referenced the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
@@ -18,6 +18,7 @@ use workcell_engine::{
 
 use crate::error::{GenerateError, WriteError};
 use crate::forge::{self, GitRoutePlan};
+use crate::forge_api::{self, ApiPlan};
 use crate::gateway::{self, GatewayPlan};
 use crate::model::{Agent, GatewayProvider, HarnessSettings, SandboxKind, WorkcellConfig};
 use crate::validate::model_proxy_host;
@@ -92,6 +93,7 @@ pub fn generate_for(
         return Err(GenerateError::ClaudeCodeNeedsAnthropic);
     }
     let git = forge::plan(config, gateway.as_ref())?;
+    let api = forge_api::plan(config, gateway.as_ref())?;
     let opencode_json = opencode_config_json(gateway.as_ref(), proxy_url)?;
     let engine = EngineConfig {
         version: ENGINE_CONFIG_VERSION,
@@ -102,10 +104,10 @@ pub fn generate_for(
         harness_user: config.harness_user,
         workspace: config.workspace.clone(),
         command_timeout_seconds: config.command_timeout_seconds,
-        http_timeout_seconds: None,
         command_allowed_domains: config.command_allowed_domains.clone(),
+        forge_api: api.as_ref().map(|api| api.engine.clone()),
+        http_timeout_seconds: config.http_timeout_seconds,
         gateway: gateway_config(gateway.as_ref(), proxy_host.as_deref()),
-        forge_api: None,
         git_route: git.as_ref().map(|git| GitRouteConfig {
             host: GIT_ROUTE_HOST.to_string(),
             port: git.port,
@@ -120,6 +122,7 @@ pub fn generate_for(
             },
             gateway.as_ref(),
             git.as_ref(),
+            api.as_ref(),
             harness,
         ),
         agents: config
@@ -154,7 +157,7 @@ pub fn generate_for(
     if let Some(plan) = &gateway {
         files.push(GeneratedFile {
             path: AGENTGATEWAY_CONFIG_PATH.to_string(),
-            contents: plan.render(git.as_ref())?,
+            contents: plan.render(git.as_ref(), api.as_ref())?,
         });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -192,12 +195,13 @@ fn uses_model_proxy(harness: HarnessKind, gateway: Option<&GatewayPlan>) -> bool
 /// is appended to an srt domain list when not already there. With a gateway, a harness that
 /// uses the model proxy (see `uses_model_proxy`) also gets the gateway's port as
 /// `model_loopback_port`, and a file-source key path joins the deny-read list for both harnesses,
-/// as does the file of the forge credential. `sandbox: none` is left as it is.
+/// as do the files of the forge credentials. `sandbox: none` is left as it is.
 fn sandbox_config(
     config: &WorkcellConfig,
     proxy_host: Option<&str>,
     gateway: Option<&GatewayPlan>,
     git: Option<&GitRoutePlan>,
+    api: Option<&ApiPlan>,
     harness: HarnessKind,
 ) -> SandboxConfig {
     let extra_domains: Vec<String> = proxy_host.map(str::to_string).into_iter().collect();
@@ -208,6 +212,7 @@ fn sandbox_config(
         .and_then(GatewayPlan::secret_file)
         .into_iter()
         .chain(git.and_then(GitRoutePlan::secret_file))
+        .chain(api.map(ApiPlan::secret_file))
         .collect();
     let Some(settings) = &config.sandbox else {
         return srt_config(

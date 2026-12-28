@@ -12,26 +12,23 @@
 //! rewrites them, and every other port it hands to the gateway, to ports it has claimed, so it
 //! does not collide with another gateway or test run. It has no time limits of its own.
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::Write;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use workcell_config::{AGENTGATEWAY_CONFIG_PATH, generate_for, load};
 use workcell_engine::HarnessKind;
-use workcell_testkit::{TempDir, claim_port, spawning};
+use workcell_testkit::{TempDir, claim_port};
+
+use support::{FIXED_READY, FIXED_STATS, agentgateway_bin, read_request, send, start_gateway};
 
 const FAKE_KEY: &str = "sk-test-not-a-real-key";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
-const SESSION_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-/// The addresses the generator fixes. Unit tests in `src/gateway.rs` pin them.
-const FIXED_READY: &str = "127.0.0.1:15021";
-const FIXED_STATS: &str = "127.0.0.1:15020";
-
 /// Headers the gateway or the HTTP stack adds on its own. They are not part of the allowlist
 /// and are ignored. Any other header the stub receives that the variant does not expect fails.
 const IGNORED: &[&str] = &[
@@ -64,55 +61,6 @@ struct Variant {
     kind: Kind,
 }
 
-struct Gateway(Child);
-
-impl Drop for Gateway {
-    fn drop(&mut self) {
-        self.0.kill().ok();
-        self.0.wait().ok();
-    }
-}
-
-/// Reads one HTTP request from `stream`: the lowercased headers (the request line is skipped)
-/// and the body is drained by Content-Length.
-fn read_request(stream: &mut TcpStream) -> Option<Headers> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let end = loop {
-        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i + 4;
-        }
-        let n = stream.read(&mut chunk).ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
-    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
-    let mut headers = Headers::new();
-    for line in head.split("\r\n").skip(1).filter(|l| !l.is_empty()) {
-        let (name, value) = line.split_once(':')?;
-        headers
-            .entry(name.trim().to_ascii_lowercase())
-            .or_default()
-            .push(value.trim().to_owned());
-    }
-    let length: usize = headers
-        .get("content-length")
-        .and_then(|v| v.first())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let mut have = buf.len() - end;
-    while have < length {
-        let n = stream.read(&mut chunk).ok()?;
-        if n == 0 {
-            break;
-        }
-        have += n;
-    }
-    Some(headers)
-}
-
 /// Starts the stub upstream. Each request's headers are pushed to the returned list before the
 /// answer is sent, so a client that has its answer can read them.
 fn start_stub() -> (u16, Arc<Mutex<Vec<Headers>>>) {
@@ -125,7 +73,11 @@ fn start_stub() -> (u16, Arc<Mutex<Vec<Headers>>>) {
             let Ok(mut stream) = stream else { continue };
             let record = Arc::clone(&record);
             std::thread::spawn(move || {
-                while let Some(headers) = read_request(&mut stream) {
+                while let Some(request) = read_request(&mut stream) {
+                    let mut headers = Headers::new();
+                    for (name, value) in request.headers {
+                        headers.entry(name).or_default().push(value);
+                    }
                     record.lock().unwrap().push(headers);
                     let body = r#"{"id":"stub","type":"message","role":"assistant","model":"stub","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
                     let reply = format!(
@@ -140,51 +92,6 @@ fn start_stub() -> (u16, Arc<Mutex<Vec<Headers>>>) {
         }
     });
     (port, seen)
-}
-
-/// Sends one request with `headers` and returns the raw answer.
-fn send(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> String {
-    use std::fmt::Write as _;
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let mut req = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
-    for (n, v) in headers {
-        write!(req, "{n}: {v}\r\n").unwrap();
-    }
-    write!(
-        req,
-        "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
-    .unwrap();
-    stream.write_all(req.as_bytes()).unwrap();
-    let mut out = Vec::new();
-    stream.read_to_end(&mut out).ok();
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Waits until the gateway answers 200 on its readiness port. Fails only when the gateway exits
-/// first, with what it wrote to `log`.
-fn wait_ready(child: &mut Gateway, port: u16, log: &Path) {
-    loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            let output = fs::read(log).unwrap_or_default();
-            panic!(
-                "agentgateway exited before it was ready on port {port}: {status}\n{}",
-                String::from_utf8_lossy(&output)
-            );
-        }
-        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
-            s.write_all(b"GET /healthz/ready HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-                .ok();
-            let mut out = String::new();
-            s.read_to_string(&mut out).ok();
-            if out.starts_with("HTTP/1.1 200") {
-                return;
-            }
-        }
-        // Only spaces out the polls; it cannot change the result.
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 /// The ports the rendered config uses in place of the generated ones.
@@ -316,25 +223,7 @@ fn run_variant(bin: &str, variant: &Variant) {
         stub: stub_port,
     };
     let config = render(variant, tmp.path(), &ports);
-    // A file, not a pipe: the gateway never blocks on it and nothing has to drain it.
-    let log = tmp.join("gateway.log");
-    let output = fs::File::create(&log).unwrap();
-
-    let child = {
-        // A child forked while a port is being claimed would hold that listener until its exec.
-        let _no_listener = spawning();
-        Command::new(bin)
-            .arg("-f")
-            .arg(&config)
-            .env("SESSION_KEY", SESSION_KEY)
-            .stdin(Stdio::null())
-            .stdout(output.try_clone().unwrap())
-            .stderr(output)
-            .spawn()
-            .expect("cannot start AGENTGATEWAY_BIN")
-    };
-    let mut gateway = Gateway(child);
-    wait_ready(&mut gateway, ready.port(), &log);
+    let _gateway = start_gateway(bin, &config, &tmp.join("gateway.log"), ready.port());
 
     let (path, body) = match variant.kind {
         Kind::OpenAi => (
@@ -353,7 +242,7 @@ fn run_variant(bin: &str, variant: &Variant) {
     ];
     for (case, client) in requests.iter().enumerate() {
         let before = seen.lock().unwrap().len();
-        let answer = send(model_port, path, client, body);
+        let (_, answer) = send(model_port, "POST", path, client, body);
         let got = {
             let all = seen.lock().unwrap();
             assert!(
@@ -400,9 +289,7 @@ fn run_variant(bin: &str, variant: &Variant) {
 #[test]
 #[ignore = "needs a real agentgateway, named by AGENTGATEWAY_BIN; run with `just outside-tests`"]
 fn the_header_allowlist_is_active_in_a_real_agentgateway() {
-    let bin = std::env::var_os("AGENTGATEWAY_BIN")
-        .expect("AGENTGATEWAY_BIN must name an agentgateway executable");
-    let bin = bin.to_string_lossy().into_owned();
+    let bin = agentgateway_bin();
     let variants = [
         Variant {
             name: "anthropic-api-key",

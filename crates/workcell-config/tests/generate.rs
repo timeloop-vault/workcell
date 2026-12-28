@@ -210,6 +210,14 @@ fn golden_forge_git_fetch_only() {
 }
 
 #[test]
+fn golden_forge_api() {
+    check_golden(
+        "forge-api/expected",
+        &forge_files("forge-api", HarnessKind::ClaudeCode),
+    );
+}
+
+#[test]
 fn the_forge_secret_is_only_ever_a_reference() {
     for (fixture, reference) in [
         ("forge-git", "/run/secrets/example-forge-basic"),
@@ -701,6 +709,7 @@ fn every_accepted_gateway_fixture_generates_an_engine_config_that_loads() {
         loaded.insert(name);
     }
     for name in [
+        "forge-api",
         "forge-git",
         "forge-git-fetch-only",
         "gateway",

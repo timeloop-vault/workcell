@@ -457,7 +457,8 @@ run `git config`. An agent that commits by itself needs `GIT_AUTHOR_NAME`, `GIT_
 `agents.<name>.git_identity` (`name`, `email`) and the generator writes all four; or pass them
 through with `harnesses.<name>.env`.
 
-The API route is not built. No sandbox profile lists it; only the engine process is to call it.
+The API route is built (`forge.api`), but nothing calls it yet. No sandbox profile lists it; only
+the engine process is to call it.
 That closes the confused deputy for sandboxed steps: an agent step cannot reach a route that
 injects the forge token. Two residual risks remain. First, the push step runs git over a `.git`
 that an agent could influence: `test` can write all of it, and some holes stay open against agent
@@ -466,7 +467,7 @@ D6). Second, the forge routes are unauthenticated loopback listeners, so any pro
 container that runs outside srt can reach them. The design relies on every agent step and every
 command step running under srt. See [ADR-0003](adr/0003-no-secrets-in-the-sandbox.md).
 
-Still missing: proof in a pod, the HTTP step and the API route.
+Still missing: proof in a pod and the HTTP step.
 
 ## Gap analysis
 
@@ -480,13 +481,13 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | clone | Runs as a command step with `profile: forge-git`, through the git route, in a cell configured with `forge.git`. Shown live with the generated config in container mode on 2026-12-23, not in pod mode (ADR-0037, "Live results"). | A pod-mode run; a real forge. | forge routes and profiles (N5, partly done); command step (N1, done), git-route spike (N6, done), workspace and git hardening (N10, partly done) |
 | plan | Runs as an agent step with `agent`, `prompt`, `cwd`, `permissions`. `result: json` gives a structured result, and `export.as` puts it into `$context`. The `session` field is refused (`SessionUnsupported`). | Session meaning, a way to ask the human. | The `session` step field, A2A server (N7); run input and step results (N4, done) |
 | approve-plan | `listen` parses but is refused (`NotExecutableYet`). Outcomes are `Completed` and `Failed` only. | The `Waiting` outcome, an approval path, a restart-safe wait. | Approval API and the `Waiting` outcome, control flow (N3), A2A server (N7), durable waits (N11) |
-| create-issue | The sketch's `call: http` syntax is rejected. The parser accepts the [ADR-0040](adr/0040-http-step.md) syntax, and the engine refuses it at run start (`NotExecutableYet`). | An HTTP step, an API route with injected Bearer auth (neither is built). | HTTP step (N2), forge routes and profiles (N5) |
+| create-issue | The sketch's `call: http` syntax is rejected. The parser accepts the [ADR-0040](adr/0040-http-step.md) syntax, and the engine refuses it at run start (`NotExecutableYet`). | An HTTP step. The API route with injected Bearer auth is built. | HTTP step (N2), forge routes and profiles (N5) |
 | implement | Runs as an agent step. Data from earlier steps reaches the prompt through `$context` and `$workflow.input`. `if` gates it, and `for` with `while` loops it; each pass has its own step path. | A kept session, "needs input" versus "done", a pause for a human at the cap (today the run fails). | the `session` step field, approval API and the `Waiting` outcome; control flow (N3, done); run input and step results (N4, done) |
 | commit | Runs as a command step, hooks off. Agent steps cannot write `.git/config`, `.git/hooks` and the other protected paths (shown live in container mode on 2026-12-23, not in pod mode). `git commit` with nothing to commit, such as after an agent committed itself, exits non-zero, so the sketch commits only when something is staged. | A pod-mode run of the `.git` protection. Command steps have no `.git` rule. | command step (N1, done), workspace and git hardening (N10, partly done) |
 | test | Runs as a command step in the workspace profile with `nonZeroExit: result`; `if` and the `for` loop read `code`. No network unless `command_allowed_domains` lists the hosts, such as a package registry. It can write all of `.git`. | A pause for a human at the cap. | forge routes and profiles (N5, partly done), approval API and the `Waiting` outcome; command step (N1, done), control flow (N3, done), run input and step results (N4, done) |
 | review | Read-only `permissions` work (they may only narrow). Sessions are not reused. The reply text is the step result; `export.as` keeps it in `$context`. A `switch` can branch on the result, and `then: exit` ends a loop pass (N3, done). | Nothing for the control flow. | control flow (N3, done); run input and step results (N4, done) |
 | push | Runs as a command step with `profile: forge-git`; agentgateway injects the credential. Shown live with the generated config in container mode on 2026-12-23, not in pod mode (ADR-0037, "Live results"). | A pod-mode run; a real forge. | forge routes and profiles (N5, partly done); command step (N1, done), git-route spike (N6, done) |
-| open-pr | Nothing. The result path exists (`output`, `export`, `$context`), but no HTTP step produces a result. | An HTTP step, an API route. | HTTP step (N2), forge routes and profiles (N5); run input and step results (N4, done) |
+| open-pr | Nothing. The result path exists (`output`, `export`, `$context`), but no HTTP step produces a result. | An HTTP step. | HTTP step (N2), forge routes and profiles (N5); run input and step results (N4, done) |
 | intent-check | Runs as an agent step with read-only permissions. The ask is passed in as `$workflow.input.ask`, and the comment text is the step result (`.text`). | Nothing for the data flow. | run input and step results (N4, done) |
 | post-intent-comment | Nothing. An earlier step's text can be read from `$context`, but there is no HTTP step to send it. | An HTTP step. | HTTP step (N2); run input and step results (N4, done) |
 | watch | `wait`, `for` with `while`, `try`, `switch`, `if`, `set` and `then: exit/end` run. A loop that hits its cap fails the run. | A top-level `timeout`, a wait that survives a restart of serve (a wait restarts in full today), a pause for a human at the cap. | control flow (N3, done), durable waits (N11) |
@@ -501,7 +502,7 @@ and in ADR-0024; the roadmap shows each tag beside its title.
 | N2 | HTTP step (`call: http`) through a gateway route |
 | N3 | Control flow: execute `switch`, `for`, `if`, `then: <task>`, `wait`, `try`, with loop caps (done: `if`, `switch`, `then`, `set`, `for` with `while`, `try` with `retry`, `wait`, container data flow; see ADR-0028, Accepted) |
 | N4 | Run input and structured step results (done) |
-| N5 | Forge routes and per-step network profiles (partly done: profiles and git route, shown live in container mode only) |
+| N5 | Forge routes and per-step network profiles (partly done: profiles and git route, shown live in container mode only; the API route, with no caller yet) |
 | N6 | Spike: git smart HTTP through agentgateway with injected auth (done: spikes/git-route/) |
 | N7 | A2A server on the control plane |
 | N8 | Event stream on the control plane |

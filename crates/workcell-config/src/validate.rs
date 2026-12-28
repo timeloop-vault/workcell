@@ -195,8 +195,8 @@ fn check_no_loopback(list: &'static str, entries: &[String]) -> Result<(), Confi
     }
 }
 
-/// The `sessions_root`, `workspace`, `command_timeout_seconds`, `command_allowed_domains`,
-/// `harness_user`, `sandbox`, `model_proxy` and `forge` sections.
+/// The `sessions_root`, `workspace`, `command_timeout_seconds`, `http_timeout_seconds`,
+/// `command_allowed_domains`, `harness_user`, `sandbox`, `model_proxy` and `forge` sections.
 fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
     if let Some(root) = &config.sessions_root
         && !is_absolute(root)
@@ -208,6 +208,9 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
     }
     if config.command_timeout_seconds == Some(0) {
         return Err(ConfigError::ZeroCommandTimeout);
+    }
+    if config.http_timeout_seconds == Some(0) {
+        return Err(ConfigError::ZeroHttpTimeout);
     }
     if has_empty_domain(&config.command_allowed_domains) {
         return Err(ConfigError::EmptyCommandAllowedDomain);
@@ -264,7 +267,15 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
     }
     model_proxy_host(config)?;
     let gateway = crate::gateway::plan(config)?;
+    if config
+        .forge
+        .as_ref()
+        .is_some_and(|forge| forge.git.is_none() && forge.api.is_none())
+    {
+        return Err(ConfigError::EmptyForge);
+    }
     crate::forge::plan(config, gateway.as_ref())?;
+    crate::forge_api::plan(config, gateway.as_ref())?;
     Ok(())
 }
 

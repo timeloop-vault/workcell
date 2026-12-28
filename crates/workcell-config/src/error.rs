@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use thiserror::Error;
 use workcell_engine::EngineConfigError;
 
+use crate::forge_api::ForgeApiSectionError;
+
 /// Why a Workcell config was refused.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -123,6 +125,14 @@ pub enum ConfigError {
     #[error("command_timeout_seconds must be greater than zero")]
     ZeroCommandTimeout,
 
+    /// `http_timeout_seconds` is 0.
+    #[error("http_timeout_seconds must be greater than zero")]
+    ZeroHttpTimeout,
+
+    /// The `forge` section has neither `git` nor `api`.
+    #[error("forge needs git, api or both")]
+    EmptyForge,
+
     /// `harness_user.uid` or `harness_user.gid` is outside `1..=65535` (0 would be root).
     #[error("harness_user.{field} must be between 1 and 65535 (the harness is never root)")]
     InvalidHarnessUser {
@@ -203,6 +213,10 @@ pub enum ConfigError {
     /// `forge.git` is not usable.
     #[error("forge.git is not valid: {0}")]
     Forge(#[from] ForgeError),
+
+    /// `forge.api` is not usable.
+    #[error("forge.api is not valid: {0}")]
+    ForgeApi(#[from] ForgeApiSectionError),
 }
 
 /// Why a `git_identity` section was refused. None of these messages quotes the value.
@@ -490,6 +504,10 @@ pub enum GenerateError {
     /// The forge section is not usable (a config built without [`crate::load`]).
     #[error("forge.git is not valid: {0}")]
     Forge(#[from] ForgeError),
+
+    /// The forge API section is not usable (a config built without [`crate::load`]).
+    #[error("forge.api is not valid: {0}")]
+    ForgeApi(#[from] ForgeApiSectionError),
 
     /// The agentgateway config could not be serialised.
     #[error("could not build the agentgateway config: {0}")]

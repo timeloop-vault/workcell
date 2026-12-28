@@ -4,6 +4,8 @@
 //! The generated routes hold a reference to the forge credential (a file path or a variable
 //! name), never the value.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 
 use crate::error::ForgeError;
@@ -33,14 +35,14 @@ pub(crate) struct GitRoutePlan {
     push: bool,
 }
 
-/// The git route plan for `config`: `None` without a `forge` section, an error when the section
+/// The git route plan for `config`: `None` without a `forge.git` section, an error when the section
 /// breaks a rule. `gateway` is the plan of the same config. Messages never quote a URL or a
 /// secret source.
 pub(crate) fn plan(
     config: &WorkcellConfig,
     gateway: Option<&GatewayPlan>,
 ) -> Result<Option<GitRoutePlan>, ForgeError> {
-    let Some(git) = config.forge.as_ref().map(|forge| &forge.git) else {
+    let Some(git) = config.forge.as_ref().and_then(|forge| forge.git.as_ref()) else {
         return Ok(None);
     };
     let Some(gateway) = gateway else {
@@ -101,7 +103,7 @@ pub(crate) fn plan(
 
 /// The host and port of an `https` URL with no path, query or user information. One trailing
 /// slash is accepted, as for `model_proxy.url`.
-fn upstream(url: &str) -> Result<(String, u16), ForgeError> {
+pub(crate) fn upstream(url: &str) -> Result<(String, u16), ForgeError> {
     let rest = url
         .strip_prefix("https://")
         .ok_or(ForgeError::UpstreamNotHttps)?;
@@ -177,12 +179,10 @@ impl GitRoutePlan {
         query: Option<[QueryMatch<'a>; 1]>,
     ) -> Route<'a> {
         Route {
-            name,
+            name: name.into(),
             gateways: LISTENER,
             matches: [Match {
-                path: PathMatch {
-                    exact: format!("/{}.git/{endpoint}", self.repository),
-                },
+                path: PathMatch::exact(format!("/{}.git/{endpoint}", self.repository)),
                 method,
                 query,
             }],
@@ -204,6 +204,7 @@ impl GitRoutePlan {
                         },
                     },
                 },
+                transformations: None,
             },
         }
     }
@@ -213,28 +214,48 @@ impl GitRoutePlan {
 
 #[derive(Serialize)]
 pub(crate) struct Route<'a> {
-    name: &'a str,
-    gateways: &'a str,
-    matches: [Match<'a>; 1],
-    backends: [Backend; 1],
-    policies: RoutePolicies<'a>,
+    pub(crate) name: Cow<'a, str>,
+    pub(crate) gateways: &'a str,
+    pub(crate) matches: [Match<'a>; 1],
+    pub(crate) backends: [Backend; 1],
+    pub(crate) policies: RoutePolicies<'a>,
 }
 
 #[derive(Serialize)]
-struct Match<'a> {
-    path: PathMatch,
-    method: &'a str,
+pub(crate) struct Match<'a> {
+    pub(crate) path: PathMatch,
+    pub(crate) method: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    query: Option<[QueryMatch<'a>; 1]>,
+    pub(crate) query: Option<[QueryMatch<'a>; 1]>,
+}
+
+/// Exactly one of the two fields is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PathMatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    regex: Option<String>,
+}
+
+impl PathMatch {
+    pub(crate) fn exact(path: String) -> Self {
+        Self {
+            exact: Some(path),
+            regex: None,
+        }
+    }
+
+    pub(crate) fn regex(regex: String) -> Self {
+        Self {
+            exact: None,
+            regex: Some(regex),
+        }
+    }
 }
 
 #[derive(Serialize)]
-struct PathMatch {
-    exact: String,
-}
-
-#[derive(Serialize)]
-struct QueryMatch<'a> {
+pub(crate) struct QueryMatch<'a> {
     name: &'a str,
     value: RegexMatch<'a>,
 }
@@ -245,21 +266,33 @@ struct RegexMatch<'a> {
 }
 
 #[derive(Serialize)]
-struct Backend {
-    host: String,
+pub(crate) struct Backend {
+    pub(crate) host: String,
 }
 
 #[derive(Serialize)]
-struct RoutePolicies<'a> {
+pub(crate) struct RoutePolicies<'a> {
     #[serde(rename = "backendTLS")]
-    backend_tls: BackendTls<'a>,
+    pub(crate) backend_tls: BackendTls<'a>,
     #[serde(rename = "backendAuth")]
-    backend_auth: Auth<'a>,
+    pub(crate) backend_auth: Auth<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) transformations: Option<RouteTransformations>,
 }
 
 #[derive(Serialize)]
-struct BackendTls<'a> {
-    hostname: &'a str,
+pub(crate) struct BackendTls<'a> {
+    pub(crate) hostname: &'a str,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RouteTransformations {
+    pub(crate) request: RequestReplace,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RequestReplace {
+    pub(crate) replace: String,
 }
 
 #[cfg(test)]
@@ -518,7 +551,6 @@ mod tests {
         for forge in [
             format!("forge:\n  git:\n{GIT}    extra: 1\n"),
             format!("forge:\n  git:\n{GIT}  extra: 1\n"),
-            "forge: {}\n".to_string(),
         ] {
             let yaml = format!("{SAMPLE}{SECRET}{PROXY}{forge}");
             assert!(
@@ -526,5 +558,7 @@ mod tests {
                 "{forge}"
             );
         }
+        let empty = format!("{SAMPLE}{SECRET}{PROXY}forge: {{}}\n");
+        assert!(matches!(load(&empty).unwrap_err(), ConfigError::EmptyForge));
     }
 }

@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-27
+- Amended: 2026-12-28, by the finding on assumption 1 (see "Measured in slice 2").
 
 ## Context
 
@@ -476,3 +477,31 @@ sends a write before slice 4, so the resume rule is never missing. The first sli
 4 passes a limit, `nonSuccess: result` and `$error.status` move to a slice of their own.
 `parse.rs` and `gateway.rs` are on the file size allowlist and may only shrink, so slices 1 and 2
 add new modules.
+
+## Measured in slice 2
+
+2026-12-28, agentgateway v1.8.1, with a plain-HTTP stub forge. The TLS hop to a forge is not
+covered. The numbers are the assumptions of section 7.
+
+1. **Differs from the wording.** The gateway cleans up a path before it matches it. So a
+   non-canonical spelling of a listed path (`x/../`, `//`, `%70ulls`, a backslash) is forwarded as
+   the clean listed path. `%2f`, `%5c` and `%00` get 400, not 404. The forge received only listed
+   methods and clean listed paths. The project owner accepted this on 2026-12-28, because the
+   engine is to check every path value (section 2) and so never sends such a spelling.
+2. Holds. The generated allow-list is one `filterKeys` expression, not the enumerated form. A
+   broken expression fails open, and agentgateway's `--validate-only` does not notice. A permanent
+   test guards it.
+3. Holds.
+4. Holds.
+5. Holds.
+6. Holds for the git and API listeners. The model listener forwards other POST paths to the model
+   upstream. Checking that is already on the [roadmap](../roadmap.md).
+
+Also measured: unlisted query parameters pass unchanged.
+
+Slice 2 was split in two, the engine's loader and then the generator, because of the size limit.
+The main rules that go beyond section 4: an empty operation list is refused, operations that differ only
+in placeholder names count as the same, and the API route's secret may not be the model gateway's
+either, so that the model key never goes to the forge. `forge.api` works without `forge.git`; a
+`forge` section with neither is refused. The loader does not check the stats or egress port,
+since `engine.json` holds neither. The generator does.
