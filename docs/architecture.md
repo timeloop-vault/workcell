@@ -342,6 +342,11 @@ refused: `localhost` and names under it, loopback and unspecified addresses, num
 are not a plain dotted quad (also under a wildcard), and entries with `%`, whitespace, control or
 non-ASCII characters (ADR-0037, D2). Under srt a model proxy host of that kind is refused too, and
 the git route's port must differ from the model port and the gateway's proxy and readiness ports.
+`engine.json` can also hold `forge_api` (`port`, `base_path`, `operations`, `headers`; never the
+secret) and `http_timeout_seconds` (greater than zero; 60 when unset), for the HTTP step of
+[ADR-0040](adr/0040-http-step.md). The engine's loader checks the port, the paths and the
+operations, and refuses `forge_api` with `sandbox: none`. The generator does not write these keys
+yet, and no step uses them.
 One harness is selected per config, in the file or with
 `--harness`, so switching harness needs no edit to any agent. The generator writes the same
 ask-for-everything permission config for the selected harness only and carries the agents'

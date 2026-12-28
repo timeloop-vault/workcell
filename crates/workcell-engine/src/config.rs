@@ -23,11 +23,21 @@ use crate::acp::{
 use crate::command::COMMAND_SESSION_NAME;
 use crate::model::{PermissionAction, PermissionKind};
 
+mod forge_api;
+
+pub use forge_api::{
+    ForgeApiConfig, ForgeApiError, ForgeMethod, ForgeOperation, ParamKind, PathSegment,
+    check_base_path, check_operations,
+};
+
 /// The only engine config version this engine reads.
 pub const ENGINE_CONFIG_VERSION: u32 = 1;
 
 /// The time limit of a command step that names none, when `command_timeout_seconds` is not set.
 pub const DEFAULT_COMMAND_TIMEOUT_SECONDS: u64 = 600;
+
+/// The time limit of an HTTP step that names none, when `http_timeout_seconds` is not set.
+pub const DEFAULT_HTTP_TIMEOUT_SECONDS: u64 = 60;
 
 /// The harness an agent runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +300,9 @@ pub struct EngineConfig {
     /// The forge git route. Optional; the key is absent when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_route: Option<GitRouteConfig>,
+    /// The forge API route. Optional; the key is absent when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge_api: Option<ForgeApiConfig>,
     /// Absolute path of the directory the run works in. Optional; the key is absent when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
@@ -297,6 +310,10 @@ pub struct EngineConfig {
     /// key is absent when not set, and the limit is then [`DEFAULT_COMMAND_TIMEOUT_SECONDS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_timeout_seconds: Option<u64>,
+    /// The time limit of an HTTP step that names none, in seconds, above zero. Optional; the key
+    /// is absent when not set, and the limit is then [`DEFAULT_HTTP_TIMEOUT_SECONDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_timeout_seconds: Option<u64>,
     /// Hosts command steps may reach under srt. Optional; the key is absent when empty, and
     /// command steps then have no network. Agent steps use `sandbox.allowed_domains`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -345,6 +362,14 @@ pub enum EngineConfigError {
     /// `command_timeout_seconds` is 0.
     #[error("command_timeout_seconds must be greater than zero")]
     ZeroCommandTimeout,
+
+    /// `http_timeout_seconds` is 0.
+    #[error("http_timeout_seconds must be greater than zero")]
+    ZeroHttpTimeout,
+
+    /// `forge_api` breaks one of its rules.
+    #[error(transparent)]
+    ForgeApi(#[from] ForgeApiError),
 
     /// `sandbox.model_loopback_port` is 0.
     #[error("sandbox.model_loopback_port must not be 0")]
@@ -654,6 +679,9 @@ impl EngineConfig {
         if config.command_timeout_seconds == Some(0) {
             return Err(EngineConfigError::ZeroCommandTimeout);
         }
+        if config.http_timeout_seconds == Some(0) {
+            return Err(EngineConfigError::ZeroHttpTimeout);
+        }
         if let SandboxConfig::Srt {
             command,
             allowed_domains,
@@ -669,6 +697,7 @@ impl EngineConfig {
         }
         check_no_loopback("command_allowed_domains", &config.command_allowed_domains)?;
         config.check_git_route()?;
+        config.check_forge_api()?;
         for (name, agent) in &config.agents {
             // Ignoring case: on some file systems the two names are one directory.
             if name.eq_ignore_ascii_case(COMMAND_SESSION_NAME) {
@@ -699,6 +728,31 @@ impl EngineConfig {
             return Ok(());
         };
         route.validate()?;
+        match self
+            .loopback_ports()
+            .into_iter()
+            .find(|(_, port)| *port == Some(route.port))
+        {
+            Some((field, _)) => Err(EngineConfigError::GitRoutePortClash { field }),
+            None => Ok(()),
+        }
+    }
+
+    /// The rules of `forge_api`. Its port must differ from the git route's too.
+    fn check_forge_api(&self) -> Result<(), EngineConfigError> {
+        let Some(api) = &self.forge_api else {
+            return Ok(());
+        };
+        let git_port = self.git_route.as_ref().map(|route| route.port);
+        let others = self
+            .loopback_ports()
+            .into_iter()
+            .chain([("git_route.port", git_port)]);
+        Ok(api.validate(&self.sandbox, others)?)
+    }
+
+    /// The ports of the loopback listeners other than the two forge routes, by field name.
+    fn loopback_ports(&self) -> [(&'static str, Option<u16>); 3] {
         let model_port = match &self.sandbox {
             SandboxConfig::Srt {
                 model_loopback_port,
@@ -706,7 +760,7 @@ impl EngineConfig {
             } => *model_loopback_port,
             SandboxConfig::None {} => None,
         };
-        let others = [
+        [
             ("sandbox.model_loopback_port", model_port),
             (
                 "gateway.proxy_port",
@@ -720,14 +774,7 @@ impl EngineConfig {
                     .and_then(|gateway| gateway.readiness_addr().ok())
                     .map(|addr| addr.port()),
             ),
-        ];
-        match others
-            .into_iter()
-            .find(|(_, port)| *port == Some(route.port))
-        {
-            Some((field, _)) => Err(EngineConfigError::GitRoutePortClash { field }),
-            None => Ok(()),
-        }
+        ]
     }
 
     /// Check that this host can run the config: [`validate`](Self::validate)'s rules do not depend
@@ -762,6 +809,15 @@ impl EngineConfig {
         Duration::from_secs(
             self.command_timeout_seconds
                 .unwrap_or(DEFAULT_COMMAND_TIMEOUT_SECONDS),
+        )
+    }
+
+    /// The time limit of an HTTP step that names none.
+    #[must_use]
+    pub fn http_timeout(&self) -> Duration {
+        Duration::from_secs(
+            self.http_timeout_seconds
+                .unwrap_or(DEFAULT_HTTP_TIMEOUT_SECONDS),
         )
     }
 

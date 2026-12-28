@@ -102,8 +102,10 @@ pub fn generate_for(
         harness_user: config.harness_user,
         workspace: config.workspace.clone(),
         command_timeout_seconds: config.command_timeout_seconds,
+        http_timeout_seconds: None,
         command_allowed_domains: config.command_allowed_domains.clone(),
         gateway: gateway_config(gateway.as_ref(), proxy_host.as_deref()),
+        forge_api: None,
         git_route: git.as_ref().map(|git| GitRouteConfig {
             host: GIT_ROUTE_HOST.to_string(),
             port: git.port,
