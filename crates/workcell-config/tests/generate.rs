@@ -710,14 +710,8 @@ fn every_accepted_gateway_fixture_generates_an_engine_config_that_loads() {
                 continue;
             }
             let files = generate_for(&config, harness).unwrap();
-            let mut text = find(&files, ENGINE_JSON_PATH).contents.clone();
-            // The engine does not load `endpoints` until slice 2 of ADR-0041: check the rest.
-            if name == "endpoints" {
-                let mut engine = json(&text);
-                engine.as_object_mut().unwrap().remove("endpoints").unwrap();
-                text = engine.to_string();
-            }
-            if let Err(error) = EngineConfig::from_json(&text) {
+            let text = &find(&files, ENGINE_JSON_PATH).contents;
+            if let Err(error) = EngineConfig::from_json(text) {
                 panic!("{name} for {harness:?}: {error}");
             }
         }

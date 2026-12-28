@@ -13,7 +13,7 @@ use workcell_engine::{
 use common::flow::{
     ROUNDS, count, do_at, failed, for_in, items, prompt_of, refused, status, step_at, task_at,
 };
-use common::http_stub::{Reply, Stub, api, engine, response};
+use common::http_stub::{Reply, Stub, engine, response, routes};
 use common::{FakeExecutor, agent, events, workflow};
 
 const A: &str = "/do/0/a";
@@ -277,7 +277,7 @@ async fn a_server_that_never_answers_times_the_step_out() {
                 engine(&log, &exec, stub.port())
             } else {
                 LocalEngine::new(log.clone(), exec.clone())
-                    .with_http(api(stub.port()), Duration::from_millis(millis))
+                    .with_http(routes(stub.port()), Duration::from_millis(millis))
             };
             engine.run("r", &w, json!({})).await.unwrap();
             let requests = stub.finish();
@@ -337,7 +337,7 @@ async fn a_call_that_is_not_allowed_is_refused_before_anything_is_logged() {
     assert!(matches!(error, EngineError::HttpRefused(_)), "{error:?}");
     assert_eq!(
         error.to_string(),
-        "/do/1/a: `GET /issues` is not a listed operation"
+        "/do/1/a: `GET /issues` is not a listed operation of endpoint `forge`"
     );
     assert_eq!((events(&log, "r").len(), exec.calls().len()), (0, 0));
     assert_eq!(stub.finish().len(), 0);

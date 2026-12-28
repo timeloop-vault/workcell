@@ -5,11 +5,8 @@ use workcell_workflow::path::{
     catch_list_path, for_pass_path, nested_list_path, task_path, try_attempt_path,
 };
 
-use crate::config::{ForgeApiConfig, ForgeMethod, ForgeOperation};
+use crate::config::{FORGE, ForgeApiConfig, ForgeMethod, ForgeOperation, HttpRoutes};
 use crate::model::{HttpCall, HttpMethod, Task, TaskKind};
-
-/// The one endpoint name a workflow may use.
-const FORGE: &str = "forge";
 
 /// The header a workflow may set without the operator listing it.
 const ACCEPT: &str = "accept";
@@ -17,7 +14,7 @@ const ACCEPT: &str = "accept";
 /// Why a call is not allowed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CallRefused {
-    /// The endpoint name is not `forge`.
+    /// The name is neither `forge` nor a configured endpoint.
     #[error("unknown endpoint name `{name}`")]
     UnknownEndpoint {
         /// The name the workflow used.
@@ -29,8 +26,10 @@ pub enum CallRefused {
     NoForgeApi,
 
     /// No listed operation has this method and path template.
-    #[error("`{method} {path}` is not a listed operation")]
+    #[error("`{method} {path}` is not a listed operation of endpoint `{endpoint}`")]
     UnlistedOperation {
+        /// The call's endpoint name.
+        endpoint: String,
         /// The call's method.
         method: ForgeMethod,
         /// The call's path template.
@@ -38,11 +37,24 @@ pub enum CallRefused {
     },
 
     /// A header that is neither `accept` nor listed. The value is left out.
-    #[error("header `{name}` is not allowed")]
+    #[error("header `{name}` is not allowed for endpoint `{endpoint}`")]
     UnlistedHeader {
+        /// The call's endpoint name.
+        endpoint: String,
         /// The header's name.
         name: String,
     },
+}
+
+/// Why the endpoint `name` has no route.
+pub(crate) fn no_route(name: &str) -> CallRefused {
+    if name == FORGE {
+        CallRefused::NoForgeApi
+    } else {
+        CallRefused::UnknownEndpoint {
+            name: name.to_owned(),
+        }
+    }
 }
 
 /// A `call: http` task that a run must not start with.
@@ -64,14 +76,14 @@ pub struct HttpCheckError {
 pub fn check_http_calls(
     tasks: &[Task],
     list_path: &str,
-    api: Option<&ForgeApiConfig>,
+    routes: &HttpRoutes,
 ) -> Result<(), HttpCheckError> {
-    let check = |tasks, list_path: &str| check_http_calls(tasks, list_path, api);
+    let check = |tasks, list_path: &str| check_http_calls(tasks, list_path, routes);
     for (index, task) in tasks.iter().enumerate() {
         let path = task_path(list_path, index, task);
         match &task.kind {
             TaskKind::Http(call) => {
-                if let Err(source) = check_call(call, api) {
+                if let Err(source) = check_call(call, routes) {
                     return Err(HttpCheckError { path, source });
                 }
             }
@@ -92,14 +104,11 @@ pub fn check_http_calls(
 /// The rules of one call: the only place they live. Returns the route and the operation it uses.
 pub(super) fn check_call<'a>(
     call: &HttpCall,
-    api: Option<&'a ForgeApiConfig>,
+    routes: &'a HttpRoutes,
 ) -> Result<(&'a ForgeApiConfig, &'a ForgeOperation), CallRefused> {
-    if call.endpoint != FORGE {
-        return Err(CallRefused::UnknownEndpoint {
-            name: call.endpoint.clone(),
-        });
-    }
-    let api = api.ok_or(CallRefused::NoForgeApi)?;
+    let api = routes
+        .route(&call.endpoint)
+        .ok_or_else(|| no_route(&call.endpoint))?;
     let method = match call.method {
         HttpMethod::Get => ForgeMethod::Get,
         HttpMethod::Post => ForgeMethod::Post,
@@ -113,6 +122,7 @@ pub(super) fn check_call<'a>(
         .iter()
         .find(|o| o.method == method && o.path == call.path)
         .ok_or_else(|| CallRefused::UnlistedOperation {
+            endpoint: call.endpoint.clone(),
             method,
             path: call.path.clone(),
         })?;
@@ -123,7 +133,10 @@ pub(super) fn check_call<'a>(
             || api.headers.iter().any(|h| h.eq_ignore_ascii_case(name))
     };
     if let Some(name) = call.headers.keys().find(|name| !allowed(name)) {
-        return Err(CallRefused::UnlistedHeader { name: name.clone() });
+        return Err(CallRefused::UnlistedHeader {
+            endpoint: call.endpoint.clone(),
+            name: name.clone(),
+        });
     }
     Ok((api, operation))
 }

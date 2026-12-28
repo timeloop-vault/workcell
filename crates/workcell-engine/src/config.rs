@@ -21,9 +21,12 @@ use env_rules::{
     is_proxy_name,
 };
 
+mod endpoints;
 pub(crate) mod env_rules;
 mod forge_api;
 
+pub(crate) use endpoints::FORGE;
+pub use endpoints::{EndpointConfig, EndpointConfigError, EndpointTrust, HttpRoutes};
 pub use forge_api::{
     ForgeApiConfig, ForgeApiError, ForgeMethod, ForgeOperation, ParamKind, PathSegment,
     check_base_path, check_operations,
@@ -323,6 +326,9 @@ pub struct EngineConfig {
     pub command_allowed_domains: Vec<String>,
     /// Agent name to its config.
     pub agents: BTreeMap<String, AgentConfig>,
+    /// The named API routes, by endpoint name. Optional; the key is absent when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub endpoints: BTreeMap<String, EndpointConfig>,
 }
 
 /// Why an engine config could not be loaded or written.
@@ -373,6 +379,10 @@ pub enum EngineConfigError {
     /// `forge_api` breaks one of its rules.
     #[error(transparent)]
     ForgeApi(#[from] ForgeApiError),
+
+    /// An entry of `endpoints` breaks one of its rules.
+    #[error(transparent)]
+    Endpoint(#[from] EndpointConfigError),
 
     /// `sandbox.model_loopback_port` is 0.
     #[error("sandbox.model_loopback_port must not be 0")]
@@ -701,6 +711,7 @@ impl EngineConfig {
         check_no_loopback("command_allowed_domains", &config.command_allowed_domains)?;
         config.check_git_route()?;
         config.check_forge_api()?;
+        config.check_endpoints()?;
         for (name, agent) in &config.agents {
             // Ignoring case: on some file systems the two names are one directory.
             if name.eq_ignore_ascii_case(COMMAND_SESSION_NAME) {
@@ -752,6 +763,18 @@ impl EngineConfig {
             .into_iter()
             .chain([("git_route.port", git_port)]);
         Ok(api.validate(&self.sandbox, others)?)
+    }
+
+    /// The rules of `endpoints`. Their ports must differ from those of both forge routes too.
+    fn check_endpoints(&self) -> Result<(), EngineConfigError> {
+        let git_port = self.git_route.as_ref().map(|route| route.port);
+        let api_port = self.forge_api.as_ref().map(|api| api.port);
+        let others: Vec<_> = self
+            .loopback_ports()
+            .into_iter()
+            .chain([("git_route.port", git_port), ("forge_api.port", api_port)])
+            .collect();
+        Ok(endpoints::check(&self.endpoints, &self.sandbox, &others)?)
     }
 
     /// The ports of the loopback listeners other than the two forge routes, by field name.

@@ -59,7 +59,7 @@ step is the custom call `agent-session:<version>@default`; a session lives insid
 later step can continue it. A command step is `run: shell`: one shell script in its own sandbox,
 with no harness, no secrets and by default no network, in the configured workspace (Figure 14;
 [ADR-0034](adr/0034-command-step.md), Accepted). An HTTP step is `call: http`: the engine itself
-makes one request per attempt to the forge API route (Figure 15;
+makes one request per attempt to the forge API route or a named endpoint's route (Figure 15;
 [ADR-0040](adr/0040-http-step.md), Accepted).
 Every sandboxed step has one of three sandbox
 profiles (see "Sandbox profiles" below). The engine is the single decision point for
@@ -86,8 +86,8 @@ waits exist (roadmap N11). A retry delay is not waited again on a rerun when the
 already has events. The parser refuses the catch filters (`errors`, `as`, `when`, `exceptWhen`),
 retry `backoff`, `jitter`, `when` and `exceptWhen`, `limit.attempt.duration` and a retry `count` of
 0 as outside the subset. The engine refuses `fork`, `listen` and data-flow keys on a `switch` up
-front as not executable yet. It refuses an HTTP step up front when `engine.json` has no `forge_api`
-or the call is not allowed by it.
+front as not executable yet. It refuses an HTTP step up front when its endpoint is not configured
+(`forge` needs `forge_api`), or its operation or a header is not listed for that endpoint.
 
 Data moves between steps as the Serverless Workflow spec defines
 ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md), Accepted; Figure 12). The engine
@@ -314,9 +314,9 @@ with a real agentgateway v1.8.1 and a plain-HTTP stub forge ([ADR-0040](adr/0040
 "Measured in slice 2"). Requests sent by hand in the live bed on 2026-12-28 went through it to the
 bed's stub forge over TLS; no permanent check covers that yet. The engine calls it for an HTTP step
 (`call: http`): the run-start check, the request builder and the HTTP client are in
-`crates/workcell-engine/src/http/`, and the step is in `engine/http_step.rs`. `serve` wires it
-when `engine.json` has `forge_api`. It is tested against a stub server in the engine's tests. The
-step has never run live or against a real forge. Every generated gateway file normalises paths (ADR-0026,
+`crates/workcell-engine/src/http/`, and the step is in `engine/http_step.rs`. `serve` passes it
+`forge_api` and `endpoints`. It is tested against a stub server in the engine's tests. The step has
+never run live or against a real forge. Every generated gateway file normalises paths (ADR-0026,
 rule 2). agentgateway 1.8.1 takes that setting for the whole file only, so it applies to every
 listener (ADR-0037, D3). Named endpoints get listeners of the same kind (see "Generator").
 
@@ -376,9 +376,14 @@ plus a required `environment`: `none`, or `{ trust: disposable | dedicated }`. A
 `endpoint-<name>` with one route per operation, and its secret file joins `deny_read`. No srt
 allowlist has the port. `engine.json` gets `endpoints`, a map from name to `port`, `base_path`,
 `operations`, `headers` (absent when empty) and `trust` (`disposable`, `dedicated` or `none`),
-never the upstream or the secret. The engine cannot use endpoints yet. Its loader refuses unknown
-fields, so it refuses an `engine.json` with `endpoints`: such a config can be generated but not
-served until slice 2 of ADR-0041. Output for a config without endpoints is unchanged.
+never the upstream or the secret. Output for a config without endpoints is unchanged.
+
+The engine reads `endpoints`, and a `call: http` step can name one. The loader checks each name,
+port (different from the model, gateway proxy and readiness, `git_route` and `forge_api` ports and
+those of the other endpoints; the generator also checks the stats and egress ports), `base_path`
+and operation list, and refuses `sandbox: none`.
+Header names are checked by the generator only. Each call goes to the port and `base_path` of its
+own endpoint. The write and resume rules of ADR-0040 are the same for every endpoint.
 
 One harness is selected per config, in the file or with
 `--harness`, so switching harness needs no edit to any agent. The generator writes the same
@@ -460,6 +465,7 @@ flowchart LR
     EXT["External clients, for example a launcher"]
     UP["Upstreams: model APIs, MCP servers"]
     FORGE["Forge: git host"]
+    HAPI["HTTP APIs of named endpoints, for example a CI system"]
     subgraph POD["Pod: the single container"]
         APIT["API token file: staged by the deployment"]
         CP["Control plane"]
@@ -479,6 +485,7 @@ flowchart LR
             MODP["Model listener on 127.0.0.1: holds the model credential"]
             GITR["Git route on 127.0.0.1: holds the forge credential"]
             APIR["API route on 127.0.0.1: holds the forge API token"]
+            EPR["Endpoint routes on 127.0.0.1: one per endpoint, each with its token"]
             EGR["Edge egress: target, not built"]
         end
     end
@@ -501,14 +508,16 @@ flowchart LR
     GITR -->|"16. Basic auth injected"| FORGE
     APIR -->|"17. Bearer token injected"| FORGE
     ENG -->|"18. call: http step"| APIR
+    ENG -->|"18. call: http step"| EPR
+    EPR -->|"19. Bearer token injected"| HAPI
 ```
 
 *Figure 1: a request enters the control plane, the engine drives a sandboxed harness, and the
 harness reaches the outside through the secret-injecting model proxy or, for its other traffic,
 through srt's allowlisting proxy. The dashed edges 4, 6 and 9 (the MCP proxy and the edge egress)
 are targets, not built. A command step runs in its own sandbox. It reaches nothing outside
-by default, and only the git route with the forge-git profile. The listeners of named `endpoints`
-are not drawn: they are generated, but the engine cannot call them yet (ADR-0041).*
+by default, and only the git route with the forge-git profile. Only the engine calls the API route
+and the endpoint routes.*
 
 1. External clients call the control plane over A2A, MCP or REST. Only REST is built so far
    (Figure 8). Every REST request carries a bearer token (Figure 13).
@@ -555,8 +564,10 @@ are not drawn: they are generated, but the engine cannot call them yet (ADR-0041
 15. git in that sandbox speaks smart HTTP to the git route, by name, and sends no credential.
 16. The route injects the forge credential and forwards to the one repository on the forge.
 17. The API route injects the forge API token and forwards only the operations the operator lists.
-18. For a `call: http` step the engine itself calls the API route, from `serve`'s process,
-    outside srt (Figure 15; [ADR-0040](adr/0040-http-step.md), Accepted).
+18. For a `call: http` step the engine itself calls the API route, or the route of the named
+    endpoint, from `serve`'s process, outside srt (Figure 15;
+    [ADR-0040](adr/0040-http-step.md) and [ADR-0041](adr/0041-ci-over-http.md), Accepted).
+19. An endpoint route injects that endpoint's token and forwards only its listed operations.
 
 The harness's only routes out are the ACP link to the engine, the model proxy, and srt's proxy to
 the hosts on its allowlist. The MCP proxy and the edge egress will be added to these. No route
@@ -748,7 +759,7 @@ flowchart LR
     IF{"if is true or absent?"}
     KIND["Execute by kind: agent step, command step, HTTP step, set, switch, for, try, wait"]
     CMD["CommandRunner: sh in its own sandbox, by profile (Figure 14)"]
-    HTTP["HTTP client: one request to the forge API route (Figure 15)"]
+    HTTP["HTTP client: one request to the route of its endpoint (Figure 15)"]
     THEN["Apply then: continue, forward jump, exit, end"]
     SKP["Record skipped, with a reason"]
     EXE["StepExecutor trait"]
@@ -796,7 +807,7 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
    `export`) on a `switch`, a `then` that jumps to the same or an earlier task, a bad wait, retry
    or command time limit duration, a command step with no workspace configured, a command step
    that sets a reserved variable, a `forge-git` step without a git route or without a sandbox and
-   an HTTP step that `forge_api` does not allow (or with no `forge_api`) fail with a typed error.
+   an HTTP step that its endpoint does not allow (or with no such endpoint) fail with a typed error.
    `if`, `switch`, `set`, `for`, `try`, `wait`, `run: shell`, `call: http`, data flow on `do`, `for`
    and `try`, `exit`, `end` and a forward `then` are allowed. It then asks the executor to validate
    the workflow, still before anything is written.
@@ -1233,7 +1244,7 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
 4. The engine appends the run's events to the SQLite log. The log is the only state.
 5. For an `agent-session` step the engine asks `AcpExecutor` to run it (Figure 5). A command step
    goes to the `CommandRunner` instead (Figure 14, not drawn here). For an HTTP step the engine
-   itself calls the forge API route (Figure 15, not drawn here).
+   itself calls the route of the step's endpoint (Figure 15, not drawn here).
 6. The executor starts the harness inside srt and drives it over ACP on stdio. There is no
    approver, so every `ask` is a deny (Figure 3).
 7. The harness sends model calls through srt's proxy to the one allow-listed loopback port
@@ -1404,6 +1415,7 @@ flowchart LR
     LAUNCH["Launcher: an IDE, a scheduler or a script"]
     MODEL["Model API"]
     FORGE["Forge: git host with pull requests"]
+    HAPI["HTTP APIs of named endpoints, for example a CI system"]
     subgraph POD["Cell: one container, one task"]
         CP["Control plane: REST, A2A, event stream"]
         ENG["Workflow engine"]
@@ -1417,10 +1429,11 @@ flowchart LR
         subgraph SBG["srt sandbox: forge-git command"]
             GCMD["clone, push"]
         end
-        subgraph AGW["agentgateway: holds the forge token"]
+        subgraph AGW["agentgateway: holds the forge and endpoint tokens"]
             MODL["Model listener on 127.0.0.1"]
             GITR["Forge git route on 127.0.0.1"]
             APIR["Forge API route on 127.0.0.1"]
+            EPR["Endpoint routes on 127.0.0.1"]
         end
     end
     LAUNCH -->|"1. start run, answer input"| CP
@@ -1432,15 +1445,17 @@ flowchart LR
     HARN -->|"7. model calls, placeholder token"| MODL
     GCMD -->|"8. smart HTTP, no credential"| GITR
     ENG -->|"9. HTTP step"| APIR
+    ENG -->|"9. HTTP step"| EPR
     MODL -->|"10. model credential injected"| MODEL
     GITR -->|"11. Basic auth injected"| FORGE
     APIR -->|"12. Bearer token injected"| FORGE
     ENG -->|"13. before an agent step"| GUARD
+    EPR -->|"14. Bearer token injected"| HAPI
 ```
 
 *Figure 11: a launcher starts one cell for one task. The engine runs agent steps and two kinds of
 deterministic step in separate sandboxes. Only the forge-git sandbox reaches the git route, only the
-engine calls the API route, and the forge credentials stay in agentgateway.*
+engine calls the API route and the endpoint routes, and their credentials stay in agentgateway.*
 
 1. The launcher starts the run with its input (`POST /v1/runs` today, with the bearer token of
    Figure 13; A2A send-message as the target) and later sends the human's answers.
@@ -1454,13 +1469,16 @@ engine calls the API route, and the forge credentials stay in agentgateway.*
 7. The harness calls the model through the model listener, as in Figure 1 (edge 5).
 8. Git in the forge-git sandbox speaks smart HTTP to the git route and sends no credential.
 9. For an HTTP step (create issue, open pull request, post comment, watch checks) the engine
-   itself calls the API route. It holds a reference, not the token.
+   itself calls the API route. It holds a reference, not the token. A step that names an endpoint,
+   for example to start a CI run, goes to that endpoint's route.
 10. The model listener injects the model credential and calls the model API.
 11. The git route injects Basic auth and forwards to the forge. It is limited to the cell's one
     repository path.
 12. The API route injects a Bearer token and forwards to the forge. It is limited to the listed
     operations under `base_path`, which the operator sets to the cell's repository.
 13. Before an agent step the git guard protects `.git` (see "`.git` in agent steps").
+14. An endpoint route injects that endpoint's token. It is limited to the endpoint's listed
+    operations.
 
 There is no edge from the agent sandbox or the workspace sandbox to either forge route. The
 network profile is set per step kind through the srt allow-list:
@@ -1474,7 +1492,8 @@ network profile is set per step kind through the srt allow-list:
 **Confused deputy.** A route that injects a token acts for whoever can call it. If an agent
 sandbox could reach the API route, a prompt-injected agent could open pull requests or post
 comments with the cell's token. So the API route is on no sandbox's allow-list, and only the
-engine process calls it. The same holds for the git route and the workspace sandbox. That closes
+engine process calls it. The same holds for the endpoint routes, and for the git route and the
+workspace sandbox. That closes
 the confused deputy for sandboxed steps only. Two residual risks remain.
 
 - The push step runs git over a `.git` that an agent may have influenced. Git in command steps runs
@@ -1690,9 +1709,9 @@ authoritative.
   covered by tests, shown live in container mode and in pod mode: the three sandbox profiles,
   the git route with the forge credential in agentgateway only, and the `.git` deny list for agent
   steps. No sandbox profile
-  lists the forge API route; only the engine calls it. That closes the confused
-  deputy for sandboxed steps only. The forge routes are unauthenticated loopback listeners, so a
-  process that runs outside srt can reach them. Command steps have no `.git` rule, so a later git step must not rely on `.git`
+  lists the forge API route or an endpoint route; only the engine calls them. That closes the
+  confused deputy for sandboxed steps only. The forge and endpoint routes are unauthenticated
+  loopback listeners, so a process that runs outside srt can reach them. Command steps have no `.git` rule, so a later git step must not rely on `.git`
   being clean; confinement bounds it (ADR-0037, D6 and its residual risks).
 - `serve` refuses to start when the workflows directory, a config file or a program it starts
   lies inside a directory an agent can write, or when its `PATH` or an agent's fixed `PATH` has an
@@ -1873,8 +1892,8 @@ authoritative.
 
 ## Figure 15: resume and rerun of an HTTP step
 
-A write is a `post`, `patch`, `put` or `delete`. The forge has no idempotency key, so a write that
-may have been carried out is not sent again unprompted
+A write is a `post`, `patch`, `put` or `delete`. The forge or the endpoint has no idempotency key,
+so a write that may have been carried out is not sent again unprompted
 ([ADR-0040](adr/0040-http-step.md), section 6).
 
 ```mermaid
@@ -1906,13 +1925,14 @@ Only a write with an unknown outcome, without `onResume: rerun`, is held back.*
    failures keep their type, and `$error.status` holds an answered status.
 5. A `get`, and a write with `onResume: rerun`, run again. So does a write that was not sent, or
    that was answered with an error status, when a failed run is run again. A 5xx can still mean
-   that the forge carried it out.
+   that the forge or the endpoint carried it out.
 
 A `try` with `retry` around the step uses a new step path for each attempt, so it can send a write
 again, also one with an unknown outcome. So can a `catch` that calls again. Look the object up
 first.
 
-Renders: [ADR-0040](adr/0040-http-step.md), section 6, and
+Renders: [ADR-0040](adr/0040-http-step.md), section 6,
+[ADR-0041](adr/0041-ci-over-http.md), section 3, and
 `crates/workcell-engine/src/engine/http_step.rs`. Non-normative: the text is authoritative.
 
 ## Platforms and hardware
@@ -2059,8 +2079,8 @@ policy (ADR-0013).
   (git route) and 10 (`.git` protection) are permanent and passed there, and in pod mode on
   2026-12-24. The API route and the HTTP step are built. Still open: a real forge, and a live check
   of the route with the step (slice 5 of [ADR-0040](adr/0040-http-step.md)).
-- **Forge route exposure.** The forge routes are unauthenticated loopback listeners, so any
-  process in the container outside srt can use them
+- **Forge route exposure.** The forge routes and the endpoint routes are unauthenticated
+  loopback listeners, so any process in the container outside srt can use them
   ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).
 - **A2A payload convention.** A2A has no way to mark a message as an approval request rather than
   a free question, so the payload needs a convention (a structured data part). The task state

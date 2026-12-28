@@ -8,12 +8,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use workcell_engine::{EngineConfig, ForgeApiConfig, ForgeOperation};
+use workcell_engine::{EndpointConfig, EndpointTrust, ForgeOperation};
 
-use crate::error::GenerateError;
 use crate::forge_api::{self, ApiPlan, ForgeApiSectionError, RouteError};
 use crate::gateway::GatewayPlan;
 use crate::model::{ForgeApi, WorkcellConfig};
@@ -62,9 +61,8 @@ impl Endpoint {
 }
 
 /// The `environment` of an endpoint: `none`, or `{ trust: disposable | dedicated }`. Workcell
-/// cannot tell whether `none` is true. Serialised as the one word `engine.json` holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+/// cannot tell whether `none` is true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointEnvironment {
     /// The endpoint makes no machine run code.
     None,
@@ -72,6 +70,17 @@ pub enum EndpointEnvironment {
     Disposable,
     /// The code runs on a machine kept for this work.
     Dedicated,
+}
+
+impl EndpointEnvironment {
+    /// The one word `engine.json` holds.
+    fn trust(self) -> EndpointTrust {
+        match self {
+            Self::None => EndpointTrust::None,
+            Self::Disposable => EndpointTrust::Disposable,
+            Self::Dedicated => EndpointTrust::Dedicated,
+        }
+    }
 }
 
 // Neither message quotes the value: it could be a URL or a path.
@@ -243,44 +252,18 @@ pub(crate) fn plan(
     Ok(plans)
 }
 
-/// `engine.json` with endpoints: the engine config, then `endpoints` as the last key. The engine
-/// does not load this key yet, and refuses a file that has it.
-#[derive(Serialize)]
-struct EngineFile<'a> {
-    #[serde(flatten)]
-    engine: &'a EngineConfig,
-    endpoints: BTreeMap<&'a str, EngineEndpoint<'a>>,
-}
-
-/// One endpoint as `engine.json` holds it: no upstream and no secret.
-#[derive(Serialize)]
-struct EngineEndpoint<'a> {
-    #[serde(flatten)]
-    route: &'a ForgeApiConfig,
-    trust: EndpointEnvironment,
-}
-
-/// The text of `engine.json`. Without endpoints it is the engine's own rendering.
-pub(crate) fn engine_json(
-    engine: &EngineConfig,
-    plans: &[EndpointPlan],
-) -> Result<String, GenerateError> {
-    if plans.is_empty() {
-        return Ok(engine.to_json()?);
-    }
-    let endpoints = plans
+/// The `endpoints` map of `engine.json`: no upstream and no secret.
+pub(crate) fn engine_endpoints(plans: &[EndpointPlan]) -> BTreeMap<String, EndpointConfig> {
+    plans
         .iter()
         .map(|plan| {
-            let entry = EngineEndpoint {
-                route: &plan.api.engine,
-                trust: plan.environment,
+            let entry = EndpointConfig {
+                route: plan.api.engine.clone(),
+                trust: plan.environment.trust(),
             };
-            (plan.name.as_str(), entry)
+            (plan.name.clone(), entry)
         })
-        .collect();
-    let mut text = serde_json::to_string_pretty(&EngineFile { engine, endpoints })?;
-    text.push('\n');
-    Ok(text)
+        .collect()
 }
 
 #[cfg(test)]

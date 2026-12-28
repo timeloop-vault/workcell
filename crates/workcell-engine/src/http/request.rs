@@ -10,13 +10,14 @@ use thiserror::Error;
 use super::MAX_BODY_BYTES;
 use super::check::{CallRefused, check_call};
 use crate::config::{
-    ForgeApiConfig, ForgeApiError, ForgeMethod, ForgeOperation, ParamKind, PathSegment,
+    ForgeApiError, ForgeMethod, ForgeOperation, HttpRoutes, ParamKind, PathSegment,
 };
 use crate::model::HttpCall;
 
 /// A request that passed every rule. It is for `127.0.0.1`, so it names only the port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpRequest {
+    endpoint: String,
     port: u16,
     method: ForgeMethod,
     target: String,
@@ -72,8 +73,8 @@ impl HttpRequest {
     /// # Errors
     ///
     /// Returns a [`RequestError`] when the call is not allowed or a value cannot be sent.
-    pub fn new(call: &HttpCall, api: Option<&ForgeApiConfig>) -> Result<Self, RequestError> {
-        let (api, operation) = check_call(call, api)?;
+    pub fn new(call: &HttpCall, routes: &HttpRoutes) -> Result<Self, RequestError> {
+        let (api, operation) = check_call(call, routes)?;
         let mut target = fill_path(&api.base_path, operation, &call.path_values)?;
         let path_len = target.len();
         append_query(&mut target, &call.query)?;
@@ -85,6 +86,7 @@ impl HttpRequest {
             return Err(RequestError::BodyTooLarge { size });
         }
         Ok(Self {
+            endpoint: call.endpoint.clone(),
             port: api.port,
             method: operation.method,
             target,
@@ -92,6 +94,12 @@ impl HttpRequest {
             headers: call.headers.clone(),
             body,
         })
+    }
+
+    /// The endpoint name.
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
     }
 
     /// The loopback port of the route.

@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use workcell_engine::HarnessKind;
+use workcell_engine::{EngineConfig, HarnessKind};
 
 use super::*;
 use crate::error::ConfigError;
@@ -333,13 +333,12 @@ fn an_empty_map_changes_nothing() {
     }
 }
 
-/// Slice 2 of ADR-0041 teaches the engine to load `endpoints` and changes this test.
 #[test]
-fn todays_engine_refuses_an_engine_json_with_endpoints() {
+fn the_engine_loads_an_engine_json_with_endpoints() {
     let files = generated(&full(), HarnessKind::ClaudeCode);
-    let error = EngineConfig::from_json(text(&files, ENGINE_JSON_PATH)).unwrap_err();
-    assert!(
-        error.to_string().contains("unknown field `endpoints`"),
-        "{error}"
+    let engine = EngineConfig::from_json(text(&files, ENGINE_JSON_PATH)).unwrap();
+    assert_eq!(
+        engine.endpoints.keys().collect::<Vec<_>>(),
+        ["assets", "build"]
     );
 }

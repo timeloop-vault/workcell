@@ -25,7 +25,7 @@ use workcell_workflow::path::ROOT_LIST;
 use workcell_workflow::validate;
 
 use crate::command::CommandRunner;
-use crate::config::ForgeApiConfig;
+use crate::config::HttpRoutes;
 use crate::event_log::{Event, EventLog, NewEvent};
 pub use crate::events::SkipReason;
 use crate::events::{EventPayload, RunCompleted, RunStarted, fold};
@@ -102,17 +102,18 @@ struct Commands {
     workspace: PathBuf,
 }
 
-/// What HTTP steps need: the forge API route, and the time limit of a step that names none.
+/// What HTTP steps need: the routes by endpoint name, and the time limit of a step that names
+/// none.
 #[derive(Debug)]
 struct Http {
-    api: ForgeApiConfig,
+    routes: HttpRoutes,
     default_timeout: Duration,
 }
 
 impl<X: StepExecutor> LocalEngine<X> {
     /// Create an engine that records to `log` and runs agent steps with `executor`. It refuses
     /// command steps until [`Self::with_commands`] gives it a workspace, and HTTP steps until
-    /// [`Self::with_http`] gives it a route.
+    /// [`Self::with_http`] gives it routes.
     pub fn new(log: EventLog, executor: X) -> Self {
         Self {
             log,
@@ -130,12 +131,12 @@ impl<X: StepExecutor> LocalEngine<X> {
         self
     }
 
-    /// Run HTTP steps against the route of `api`. A step without `timeout.after` has
+    /// Run HTTP steps against `routes`, by endpoint name. A step without `timeout.after` has
     /// `default_timeout`.
     #[must_use]
-    pub fn with_http(mut self, api: ForgeApiConfig, default_timeout: Duration) -> Self {
+    pub fn with_http(mut self, routes: HttpRoutes, default_timeout: Duration) -> Self {
         self.http = Some(Http {
-            api,
+            routes,
             default_timeout,
         });
         self
@@ -175,8 +176,9 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         validate(workflow)?;
         let commands = self.commands.as_ref().map(|commands| &commands.runner);
         check_command_steps(&workflow.tasks, ROOT_LIST, commands)?;
-        let api = self.http.as_ref().map(|http| &http.api);
-        check_http_calls(&workflow.tasks, ROOT_LIST, api)?;
+        let no_routes = HttpRoutes::default();
+        let routes = self.http.as_ref().map_or(&no_routes, |http| &http.routes);
+        check_http_calls(&workflow.tasks, ROOT_LIST, routes)?;
         self.executor
             .validate(workflow)
             .map_err(EngineError::ExecutorRejected)

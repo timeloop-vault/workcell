@@ -1,6 +1,7 @@
-//! `workcell serve` hands the engine config's `forge_api` to the engine: a `call: http` run
-//! reaches a stub of the route, and without the route it is refused. Waits end on a line, a
-//! request or an HTTP answer, never on a time limit.
+//! `workcell serve` hands the engine config's `forge_api` and `endpoints` to the engine: a
+//! `call: http` run reaches a stub of the route it names, and a run that names a route the config
+//! does not have is refused. Waits end on a line, a request or an HTTP answer, never on a time
+//! limit.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -47,6 +48,11 @@ struct Server {
 
 impl Server {
     fn start(tag: &str, forge_port: Option<u16>) -> Self {
+        Self::start_with(tag, forge_port, None, "forge:/pulls")
+    }
+
+    /// `serve` with a workflow that gets `call`. `build_port` adds the named endpoint `build`.
+    fn start_with(tag: &str, forge_port: Option<u16>, build_port: Option<u16>, call: &str) -> Self {
         let dir = TempDir::new(tag);
         for name in ["workflows", "sessions"] {
             std::fs::create_dir_all(dir.join(name)).unwrap();
@@ -66,11 +72,21 @@ impl Server {
                 "operations": [{"method": "get", "path": "/pulls"}]
             });
         }
+        if let Some(port) = build_port {
+            config["endpoints"] = json!({"build": {
+                "port": port,
+                "base_path": "/repos/acme/ci-definitions",
+                "operations": [{"method": "get", "path": "/pulls"}],
+                "trust": "disposable"
+            }});
+        }
         std::fs::write(dir.join("engine.json"), config.to_string()).unwrap();
-        let workflow = "document: { dsl: 1.0.0, namespace: example, name: demo, version: 0.1.0 }\n\
-                        do:\n  - list:\n      call: http\n      \
-                        with: { method: get, endpoint: 'forge:/pulls' }\n      \
-                        timeout: { after: PT24H }\n";
+        let workflow = format!(
+            "document: {{ dsl: 1.0.0, namespace: example, name: demo, version: 0.1.0 }}\n\
+             do:\n  - list:\n      call: http\n      \
+             with: {{ method: get, endpoint: '{call}' }}\n      \
+             timeout: {{ after: PT24H }}\n"
+        );
         std::fs::write(dir.join("workflows").join("demo.yaml"), workflow).unwrap();
         std::fs::write(dir.join("token"), TOKEN).unwrap();
         // serve refuses a token file that group or others can access.
@@ -131,6 +147,19 @@ impl Server {
         let body = json!({"workflow": "demo", "run_id": "r"}).to_string();
         self.request("POST", "/v1/runs", &body)
     }
+
+    /// The run once it has left the state `running`.
+    fn finished_run(&self) -> Value {
+        loop {
+            let (_, body) = self.request("GET", "/v1/runs/r", "");
+            let run: Value = serde_json::from_str(&body).unwrap();
+            if run["state"] != "running" {
+                return run;
+            }
+            // The API has no event to wait on; poll.
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 impl Drop for Server {
@@ -146,15 +175,7 @@ fn an_http_step_of_a_served_run_calls_the_configured_route_once() {
     let server = Server::start("serve-http", Some(port));
     let (status, body) = server.post_run();
     assert_eq!(status, 202, "{body}");
-    let run = loop {
-        let (_, body) = server.request("GET", "/v1/runs/r", "");
-        let run: Value = serde_json::from_str(&body).unwrap();
-        if run["state"] != "running" {
-            break run;
-        }
-        // The API has no event to wait on; poll.
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let run = server.finished_run();
     assert_eq!(run["state"], "completed", "{run}");
     assert_eq!(run["output"], "ok");
     let sent: Vec<String> = requests.try_iter().collect();
@@ -167,6 +188,30 @@ fn an_http_workflow_is_not_runnable_when_the_config_has_no_forge_api() {
     let (status, body) = server.post_run();
     assert_eq!(status, 422, "{body}");
     for part in ["workflow_not_runnable", "/do/0/list", "forge_api"] {
+        assert!(body.contains(part), "{body}");
+    }
+}
+
+#[test]
+fn an_http_step_of_a_served_run_calls_a_named_endpoint_once() {
+    let (port, requests) = stub();
+    let server = Server::start_with("serve-endpoint", None, Some(port), "build:/pulls");
+    let (status, body) = server.post_run();
+    assert_eq!(status, 202, "{body}");
+    let run = server.finished_run();
+    assert_eq!(run["state"], "completed", "{run}");
+    assert_eq!(run["output"], "ok");
+    let sent: Vec<String> = requests.try_iter().collect();
+    assert_eq!(sent, ["GET /repos/acme/ci-definitions/pulls HTTP/1.1"]);
+}
+
+#[test]
+fn an_http_workflow_is_not_runnable_when_the_config_lacks_the_named_endpoint() {
+    let (port, _requests) = stub();
+    let server = Server::start_with("serve-no-endpoint", None, Some(port), "deploy:/pulls");
+    let (status, body) = server.post_run();
+    assert_eq!(status, 422, "{body}");
+    for part in ["workflow_not_runnable", "/do/0/list", "deploy"] {
         assert!(body.contains(part), "{body}");
     }
 }

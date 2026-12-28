@@ -14,7 +14,7 @@ use crate::events::{RunState, StepStarted};
 use crate::executor::{StepError, StepExecutor};
 use crate::expr::Site;
 use crate::http::{
-    CallRefused, HttpCheckError, HttpRequest, HttpResponse, Outcome, RequestError, SendError, send,
+    HttpCheckError, HttpRequest, HttpResponse, Outcome, RequestError, SendError, no_route, send,
 };
 use crate::model::{HttpCall, HttpMethod, HttpOutput, NonSuccess, OnResume, Task, TaskKind};
 
@@ -64,7 +64,7 @@ impl<X: StepExecutor> LocalEngine<X> {
         let Some(http) = &self.http else {
             return Err(EngineError::HttpRefused(HttpCheckError {
                 path: path.to_owned(),
-                source: CallRefused::NoForgeApi,
+                source: no_route(&call.endpoint),
             }));
         };
         // `validate` converted this duration before the run started.
@@ -84,8 +84,8 @@ impl<X: StepExecutor> LocalEngine<X> {
             .and_then(|input| {
                 cx.scope.input = input;
                 let mut resolved = resolve_call(call, &cx.scope)?;
-                let request = HttpRequest::new(&resolved, Some(&http.api))
-                    .map_err(|error| refused(&error))?;
+                let request =
+                    HttpRequest::new(&resolved, &http.routes).map_err(|error| refused(&error))?;
                 request.path().clone_into(&mut resolved.path);
                 Ok((resolved, request))
             });
@@ -175,7 +175,7 @@ fn judge(
 /// How a call without a response failed.
 fn send_failure(call: &HttpCall, error: &SendError) -> StepFailure {
     let message = match error {
-        SendError::Connect(source) => format!("{error}: {source}"),
+        SendError::Connect { source, .. } => format!("{error}: {source}"),
         _ => error.to_string(),
     };
     let (status, unknown) = match error.outcome() {

@@ -144,13 +144,14 @@ pub fn generate_for(
                 )
             })
             .collect(),
+        endpoints: endpoints::engine_endpoints(&endpoints),
     };
     // Refuse a config the engine would refuse to load (for example a credential-named
     // pass-through in `harnesses.<h>.env`).
     engine.validate()?;
     let mut files = vec![GeneratedFile {
         path: ENGINE_JSON_PATH.to_string(),
-        contents: endpoints::engine_json(&engine, &endpoints)?,
+        contents: engine.to_json()?,
     }];
     files.push(match harness {
         HarnessKind::ClaudeCode => pretty_file(CLAUDE_SETTINGS_PATH, CLAUDE_ASK_ALL_JSON)?,

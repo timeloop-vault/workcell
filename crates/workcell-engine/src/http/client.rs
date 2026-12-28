@@ -1,6 +1,6 @@
-//! Sends one [`HttpRequest`] to the forge API route on loopback (ADR-0040, sections 2, 5 and 6).
-//! One new connection per call, and no pool, TLS, proxy, redirect or retry, so a request is never
-//! sent twice.
+//! Sends one [`HttpRequest`] to the route of its endpoint on loopback (ADR-0040, sections 2, 5
+//! and 6). One new connection per call, and no pool, TLS, proxy, redirect or retry, so a request
+//! is never sent twice.
 
 use std::collections::BTreeMap;
 use std::future::{Future, poll_fn};
@@ -101,8 +101,14 @@ pub enum SendError {
     BadRequest,
 
     /// No connection to the route.
-    #[error("cannot connect to the forge API route")]
-    Connect(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("cannot connect to the route of endpoint `{endpoint}`")]
+    Connect {
+        /// The endpoint name.
+        endpoint: String,
+        /// Why.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 
     /// The timeout expired before a status arrived.
     #[error("timed out {}", if *.sent { "waiting for the response" } else { "while connecting" })]
@@ -130,7 +136,9 @@ impl SendError {
     #[must_use]
     pub fn outcome(&self) -> Outcome {
         match self {
-            Self::BadRequest | Self::Connect(_) | Self::Timeout { sent: false } => Outcome::NotSent,
+            Self::BadRequest | Self::Connect { .. } | Self::Timeout { sent: false } => {
+                Outcome::NotSent
+            }
             Self::Timeout { sent: true } | Self::NoResponse(_) => Outcome::Unknown,
             Self::Body { status, .. } if is_success(*status) => Outcome::Unknown,
             Self::Body { status, .. } => Outcome::Answered(*status),
@@ -217,14 +225,24 @@ async fn send_until(
     }
 }
 
+fn connect_error(
+    request: &HttpRequest,
+    error: impl std::error::Error + Send + Sync + 'static,
+) -> SendError {
+    SendError::Connect {
+        endpoint: request.endpoint().to_owned(),
+        source: error.into(),
+    }
+}
+
 async fn attempt(request: &HttpRequest, progress: &Progress) -> Result<HttpResponse, SendError> {
     let message = message(request)?;
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, request.port()))
         .await
-        .map_err(|error| SendError::Connect(error.into()))?;
+        .map_err(|error| connect_error(request, error))?;
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
         .await
-        .map_err(|error| SendError::Connect(error.into()))?;
+        .map_err(|error| connect_error(request, error))?;
 
     let exchange = async {
         progress.set(Progress::SENDING);

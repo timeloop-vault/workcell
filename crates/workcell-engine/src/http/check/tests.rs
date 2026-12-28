@@ -7,8 +7,8 @@ const HEAD: &str = "document: { dsl: '1.0.0', namespace: n, name: w, version: '1
 
 const PULLS: &str = "method: get, endpoint: 'forge:/pulls'";
 
-fn api() -> ForgeApiConfig {
-    serde_json::from_value(json!({
+fn api() -> HttpRoutes {
+    let forge = serde_json::from_value(json!({
         "port": 4100,
         "base_path": "/repos/acme/allowed",
         "headers": ["x-forge-api-version"],
@@ -17,12 +17,17 @@ fn api() -> ForgeApiConfig {
             {"method": "get", "path": "/issues/{number}"}
         ]
     }))
-    .unwrap()
+    .unwrap();
+    HttpRoutes {
+        forge: Some(forge),
+        ..HttpRoutes::default()
+    }
 }
 
-fn check(tasks: &str, api: Option<&ForgeApiConfig>) -> Result<(), HttpCheckError> {
+fn check(tasks: &str, api: Option<&HttpRoutes>) -> Result<(), HttpCheckError> {
     let workflow = parse_workflow(&format!("{HEAD}{tasks}")).unwrap();
-    check_http_calls(&workflow.tasks, "/do", api)
+    let none = HttpRoutes::default();
+    check_http_calls(&workflow.tasks, "/do", api.unwrap_or(&none))
 }
 
 fn task(with: &str) -> String {
@@ -54,6 +59,7 @@ fn everything_else_is_refused_with_the_task_path() {
         name: name.to_owned(),
     };
     let unlisted = |method, path: &str| CallRefused::UnlistedOperation {
+        endpoint: "forge".to_owned(),
         method,
         path: path.to_owned(),
     };
@@ -84,6 +90,7 @@ fn everything_else_is_refused_with_the_task_path() {
         task(&format!("{PULLS}, headers: {{ x-secret: hunter2 }}")),
         Some(&api),
         CallRefused::UnlistedHeader {
+            endpoint: "forge".to_owned(),
             name: "x-secret".to_owned(),
         },
     ));
@@ -124,4 +131,82 @@ fn a_bad_call_is_found_at_every_depth() {
     for (tasks, path) in cases {
         assert_eq!(check(&tasks, Some(&api)).unwrap_err().path, path, "{tasks}");
     }
+}
+
+/// The forge route and two named endpoints, `build` and `deploy`.
+fn named() -> HttpRoutes {
+    let endpoint = |port: u16, path: &str| {
+        let entry = json!({
+            "port": port,
+            "base_path": "/acme",
+            "headers": [format!("x-{path}")],
+            "operations": [{"method": "get", "path": format!("/{path}")}],
+            "trust": "disposable"
+        });
+        serde_json::from_value(entry).unwrap()
+    };
+    HttpRoutes {
+        endpoints: [
+            ("build".to_owned(), endpoint(4102, "jobs")),
+            ("deploy".to_owned(), endpoint(4103, "releases")),
+        ]
+        .into(),
+        ..api()
+    }
+}
+
+#[test]
+fn a_named_endpoint_allows_only_what_it_lists() {
+    let routes = named();
+    let jobs = task("method: get, endpoint: 'build:/jobs', headers: { X-Jobs: '1' }");
+    assert_eq!(check(&jobs, Some(&routes)), Ok(()));
+
+    let unlisted = |endpoint: &str, path: &str| CallRefused::UnlistedOperation {
+        endpoint: endpoint.to_owned(),
+        method: ForgeMethod::Get,
+        path: path.to_owned(),
+    };
+    let header = |name: &str| CallRefused::UnlistedHeader {
+        endpoint: "build".to_owned(),
+        name: name.to_owned(),
+    };
+    let cases = [
+        // Listed by `forge` only, then by `deploy` only.
+        ("endpoint: 'build:/pulls'", unlisted("build", "/pulls")),
+        (
+            "endpoint: 'build:/releases'",
+            unlisted("build", "/releases"),
+        ),
+        ("endpoint: 'forge:/jobs'", unlisted("forge", "/jobs")),
+        (
+            "endpoint: 'build:/jobs', headers: { x-releases: '1' }",
+            header("x-releases"),
+        ),
+        (
+            "endpoint: 'build:/jobs', headers: { x-forge-api-version: '1' }",
+            header("x-forge-api-version"),
+        ),
+    ];
+    for (with, expected) in cases {
+        let err = check(&task(&format!("method: get, {with}")), Some(&routes)).unwrap_err();
+        assert!(err.to_string().contains("endpoint `"), "{err}");
+        assert_eq!(err.source, expected, "{with}");
+    }
+}
+
+#[test]
+fn named_endpoints_do_not_depend_on_the_forge_route() {
+    let routes = HttpRoutes {
+        forge: None,
+        ..named()
+    };
+    let jobs = task("method: get, endpoint: 'build:/jobs'");
+    assert_eq!(check(&jobs, Some(&routes)), Ok(()));
+    let err = check(&task(PULLS), Some(&routes)).unwrap_err();
+    assert_eq!(err.source, CallRefused::NoForgeApi);
+
+    // With no route at all, a name other than `forge` is unknown.
+    let err = check(&jobs, None).unwrap_err();
+    let name = "build".to_owned();
+    assert_eq!(err.source, CallRefused::UnknownEndpoint { name });
 }

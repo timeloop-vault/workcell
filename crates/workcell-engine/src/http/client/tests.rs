@@ -9,11 +9,18 @@ use serde_json::json;
 use workcell_testkit::claim_port;
 
 use super::*;
-use crate::config::ForgeApiConfig;
+use crate::config::{ForgeApiConfig, HttpRoutes};
 use crate::model::TaskKind;
 
 /// The phase a new [`Progress`] is in.
 const CONNECTING: u32 = 0;
+
+fn routes(api: ForgeApiConfig) -> HttpRoutes {
+    HttpRoutes {
+        forge: Some(api),
+        ..HttpRoutes::default()
+    }
+}
 
 fn request(port: u16) -> HttpRequest {
     let yaml = "document: { dsl: '1.0.0', namespace: n, name: w, version: '1.0.0' }\n\
@@ -29,7 +36,7 @@ fn request(port: u16) -> HttpRequest {
         "operations": [{"method": "get", "path": "/pulls"}]
     }))
     .unwrap();
-    HttpRequest::new(call, Some(&api)).unwrap()
+    HttpRequest::new(call, &routes(api)).unwrap()
 }
 
 /// Run a call against a server that reads the request head, writes `reply` and then stays silent.

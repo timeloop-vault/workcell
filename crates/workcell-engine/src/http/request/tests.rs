@@ -1,7 +1,15 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::config::ForgeApiConfig;
 use crate::model::{HttpMethod, HttpOutput, NonSuccess, OnResume};
+
+fn routes(api: ForgeApiConfig) -> HttpRoutes {
+    HttpRoutes {
+        forge: Some(api),
+        ..HttpRoutes::default()
+    }
+}
 
 fn api() -> ForgeApiConfig {
     serde_json::from_value(json!({
@@ -37,7 +45,7 @@ fn call(path: &str, values: &[(&str, Value)]) -> HttpCall {
 }
 
 fn build(call: &HttpCall) -> Result<HttpRequest, RequestError> {
-    HttpRequest::new(call, Some(&api()))
+    HttpRequest::new(call, &routes(api()))
 }
 
 fn labels() -> HttpCall {
@@ -66,9 +74,44 @@ fn the_parts_of_a_request() {
 #[test]
 fn a_refused_call_builds_nothing() {
     assert_eq!(
-        HttpRequest::new(&labels(), None),
+        HttpRequest::new(&labels(), &HttpRoutes::default()),
         Err(RequestError::Refused(CallRefused::NoForgeApi))
     );
+}
+
+#[test]
+fn a_request_has_the_port_and_base_path_of_its_own_endpoint() {
+    let endpoint = |port: u16, base_path: &str| {
+        let entry = json!({
+            "port": port,
+            "base_path": base_path,
+            "operations": [
+                {"method": "post", "path": "/labels/{label}", "params": {"label": "name"}}
+            ],
+            "trust": "none"
+        });
+        serde_json::from_value(entry).unwrap()
+    };
+    let routes = HttpRoutes {
+        forge: Some(api()),
+        endpoints: [
+            ("build".to_owned(), endpoint(4102, "/acme/build")),
+            ("deploy".to_owned(), endpoint(4103, "/acme/deploy")),
+        ]
+        .into(),
+    };
+    for (name, port, base_path) in [
+        ("forge", 4100, "/repos/acme/allowed"),
+        ("build", 4102, "/acme/build"),
+        ("deploy", 4103, "/acme/deploy"),
+    ] {
+        let mut call = labels();
+        call.endpoint = name.to_owned();
+        let request = HttpRequest::new(&call, &routes).unwrap();
+        assert_eq!(request.endpoint(), name);
+        assert_eq!(request.port(), port);
+        assert_eq!(request.path(), format!("{base_path}/labels/bug"));
+    }
 }
 
 /// The matcher is written by hand for these patterns. A new pattern needs a new matcher.

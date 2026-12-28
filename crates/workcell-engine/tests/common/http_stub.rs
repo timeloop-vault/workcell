@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use workcell_engine::config::ForgeApiConfig;
+use workcell_engine::config::{ForgeApiConfig, HttpRoutes};
 use workcell_engine::{EventLog, LocalEngine};
 use workcell_testkit::claim_port;
 
@@ -156,7 +156,15 @@ pub fn api(port: u16) -> ForgeApiConfig {
     .unwrap()
 }
 
+/// The routes with [`api`] as `forge`.
+pub fn routes(port: u16) -> HttpRoutes {
+    HttpRoutes {
+        forge: Some(api(port)),
+        ..HttpRoutes::default()
+    }
+}
+
 /// An engine whose HTTP steps go to `port`, with a default timeout that cannot fire.
 pub fn engine(log: &EventLog, exec: &FakeExecutor, port: u16) -> LocalEngine<FakeExecutor> {
-    LocalEngine::new(log.clone(), exec.clone()).with_http(api(port), NEVER)
+    LocalEngine::new(log.clone(), exec.clone()).with_http(routes(port), NEVER)
 }

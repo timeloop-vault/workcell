@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use workcell_engine::config::ForgeApiConfig;
+use workcell_engine::config::{ForgeApiConfig, HttpRoutes};
 use workcell_engine::http::{
     BodyProblem, HttpRequest, HttpResponse, MAX_BODY_BYTES, Outcome, SendError, send,
 };
@@ -40,6 +40,13 @@ struct Seen {
     after: io::Result<Vec<u8>>,
 }
 
+fn routes(api: ForgeApiConfig) -> HttpRoutes {
+    HttpRoutes {
+        forge: Some(api),
+        ..HttpRoutes::default()
+    }
+}
+
 fn request(port: u16, method: &str, body: bool) -> HttpRequest {
     let body = if body { ", body: { a: 1 }" } else { "" };
     let yaml = format!(
@@ -58,7 +65,7 @@ fn request(port: u16, method: &str, body: bool) -> HttpRequest {
         "operations": [{"method": method, "path": "/pulls"}]
     }))
     .unwrap();
-    HttpRequest::new(call, Some(&api)).unwrap()
+    HttpRequest::new(call, &routes(api)).unwrap()
 }
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
@@ -312,7 +319,7 @@ fn a_refused_connection_is_not_sent() {
     // A step runs on a runtime that may move it between threads.
     let _: &dyn Send = &sending;
     let error = failed(block_on(sending), Outcome::NotSent);
-    assert!(matches!(error, SendError::Connect(_)), "{error:?}");
+    assert!(matches!(error, SendError::Connect { .. }), "{error:?}");
     assert!(!error.is_timeout());
 }
 
@@ -335,7 +342,7 @@ fn a_request_that_http_cannot_carry_is_not_sent() {
         "operations": [{"method": "get", "path": "/pulls"}]
     }))
     .unwrap();
-    let request = HttpRequest::new(http, Some(&api)).unwrap();
+    let request = HttpRequest::new(http, &routes(api)).unwrap();
     let error = failed(block_on(send(&request, NEVER)), Outcome::NotSent);
     assert!(matches!(error, SendError::BadRequest), "{error:?}");
 }

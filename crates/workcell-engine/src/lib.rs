@@ -22,11 +22,11 @@ pub mod registry;
 pub mod status;
 
 pub use config::{
-    AgentConfig, ENGINE_CONFIG_VERSION, EngineConfig, EngineConfigError, ForgeApiConfig,
-    ForgeApiError, ForgeMethod, ForgeOperation, GatewayConfig, GitRouteConfig, HarnessEnvironment,
-    HarnessKind, HarnessUser, NonUtf8DenyPath, ParamKind, PathSegment, SandboxConfig,
-    check_base_path, check_operations, is_bare_or_absolute_command, is_loopback_entry,
-    paths_overlap,
+    AgentConfig, ENGINE_CONFIG_VERSION, EndpointConfig, EndpointConfigError, EndpointTrust,
+    EngineConfig, EngineConfigError, ForgeApiConfig, ForgeApiError, ForgeMethod, ForgeOperation,
+    GatewayConfig, GitRouteConfig, HarnessEnvironment, HarnessKind, HarnessUser, HttpRoutes,
+    NonUtf8DenyPath, ParamKind, PathSegment, SandboxConfig, check_base_path, check_operations,
+    is_bare_or_absolute_command, is_loopback_entry, paths_overlap,
 };
 pub use engine::{Engine, EngineError, LocalEngine, RunOutcome, SkipReason};
 pub use events::log as event_log;

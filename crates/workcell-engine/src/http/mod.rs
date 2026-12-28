@@ -5,6 +5,7 @@ mod check;
 mod client;
 mod request;
 
+pub(crate) use check::no_route;
 pub use check::{CallRefused, HttpCheckError, check_http_calls};
 pub use client::{BodyProblem, HttpResponse, Outcome, SendError, send};
 pub use request::{HttpRequest, RequestError};
