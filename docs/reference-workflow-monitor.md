@@ -4,10 +4,12 @@
 > design against a use case unlike [plan to pull request](reference-workflow.md) and the
 > [coding-agent roster](reference-workflow-roster.md): a short,
 > mostly deterministic run that fires on a schedule or an event, usually finds nothing, and
-> sometimes acts on a home system. The engine refuses the sketch below: its `call: http` steps use
-> an older syntax than [ADR-0040](adr/0040-http-step.md), `listen` is not executable yet, and
-> `profile` on an HTTP step is a proposal. Beyond
-> that, the YAML was never parsed or compiled by the engine. The parts that should run are the
+> sometimes acts on a home system. The engine refuses the sketch below. The main reason: a
+> `call: http` step ([ADR-0040](adr/0040-http-step.md)) names an endpoint and a path, such as
+> `forge:/pulls`, never a URL. `forge` is the only endpoint, and Home Assistant is not the forge.
+> So none of the HTTP steps can be written today. `listen` is also not executable yet, and
+> `profile` on an HTTP step is a proposal. The rest was checked with the parser, not run (see
+> [Not verified](#not-verified)). The parts that should run are the
 > data flow, `set`, `switch`, `if`, `for`, `try` and `then`
 > ([ADR-0025](adr/0025-run-input-step-results-and-expressions.md),
 > [ADR-0027](adr/0027-conditional-control-flow.md),
@@ -101,20 +103,23 @@ above, which is authoritative. The `none` branch is the quiet path: no model, no
 
 ## The workflow sketch
 
-The syntax is Serverless Workflow DSL 1.0, as in the other reference. Expressions are whole
-strings `${ ... }`. The run input is `$workflow.input.<field>`; optional fields use a jq default.
-A `set` reaches `$context` only through `export.as`. An `if` is allowed on agent, `set`,
-`switch` and `do` tasks only, so an HTTP step is guarded by a `do` around it. A `then` may only
-name a later task. Inside `for`, the loop variable `$action` is visible in every nested task.
-The result shape of HTTP steps (`.body`) is illustrative.
+The syntax is Serverless Workflow DSL 1.0, as in the other reference. Expressions are whole strings
+`${ ... }`. The run input is `$workflow.input.<field>`; optional fields use a jq default. A `set`
+reaches `$context` only through `export.as`. An `if` works on any task the engine runs, HTTP steps
+and `for` included. The sketch guards the two `post` steps and `send` with a `do` around them,
+which is not required. A `then` may only name a later task. Inside `for`, the loop variable
+`$action` is visible in every nested task. By default the result of an HTTP step is the response
+body. With `output: response` it is `{status, headers, body}`.
 
 ```yaml
 # Target sketch. The engine refuses this file today, for these reasons:
-#   - `call: http` steps use an older syntax than ADR-0040 (steps fetch, history, post, send);
-#     the parser refuses it;
+#   - `call: http` names an endpoint and a path (`forge:/...`), never a URL (ADR-0040). `forge`
+#     is the only endpoint and Home Assistant is not the forge (steps fetch, history, post, send);
+#   - `endpoint` must be a literal, not an expression (steps history and both post);
 #   - `listen` is not executable yet (step await-approval);
-#   - `metadata.profile` on an HTTP step is a proposal (only `run` steps take a profile today).
-# The rest uses only supported keys, but this YAML was never parsed or compiled by the engine.
+#   - `metadata.profile` on an HTTP step is a proposal; the parser refuses it there;
+#   - a body that is one whole expression is refused (both `post` steps).
+# The rest was checked with the parser, not run; see "Not verified".
 document:
   dsl: 1.0.0
   namespace: example
@@ -122,6 +127,7 @@ document:
   version: 0.1.0
 do:
   # Hosts and ports are examples. The gateway holds the Home Assistant token (ADR-0003).
+  # TARGET: Home Assistant is not the forge.
   - fetch:
       call: http
       with:
@@ -129,7 +135,7 @@ do:
         endpoint: http://127.0.0.1:4110/api/states      # route ha-read, host ha.example.com
       metadata: { profile: ha-read }                    # proposed field
       export:
-        as: '${ $context + { states: .body } }'
+        as: '${ $context + { states: . } }'
   # last_changed and door_cutoff are ISO UTC strings; they compare as plain strings.
   - evaluate:
       set:
@@ -159,6 +165,7 @@ do:
             then: report                  # forward jump; the quiet path still reports
         - some:
             then: continue                # default case: no `when`
+  # TARGET: not the forge; also a time in the path.
   - history:
       call: http
       with:
@@ -169,7 +176,7 @@ do:
           + ([$context.anomalies[].entity_id] | unique | join(",")) }
       metadata: { profile: ha-read }
       export:
-        as: '${ $context + { history: .body } }'
+        as: '${ $context + { history: . } }'
   - diagnose:
       call: agent-session:1.0.0@default
       with:
@@ -210,6 +217,7 @@ do:
             do:
               - guarded:
                   try:
+                    # TARGET: not the forge; also sends an agent-chosen object as the whole body.
                     - post:
                         call: http
                         with:
@@ -238,7 +246,8 @@ do:
         - await-approval:
             # Target: the run waits (Waiting / input-required). The approver answers with the
             # indices of the risky actions it accepts, so it can never add an action.
-            # A timeout shorter than the cadence is needed here. `timeout` is refused today (M4).
+            # A timeout shorter than the cadence is needed here. `timeout` is refused on `listen`
+            # (M4).
             listen:
               to:
                 one:
@@ -259,6 +268,7 @@ do:
             do:
               - guarded:
                   try:
+                    # TARGET: not the forge; also sends an agent-chosen object as the whole body.
                     - post:
                         call: http
                         with:
@@ -299,12 +309,14 @@ do:
   - notify:
       if: '${ (($context.anomalies // []) | length) > 0 }'   # also in a dry run
       do:
+        # TARGET: Home Assistant is not the forge.
         - send:
             call: http
             with:
               method: post
               endpoint: http://127.0.0.1:4111/api/services/notify/mobile_example
-              body: '${ { message: "\($context.report.status): \($context.report.summary)" } }'
+              body:
+                message: '${ "\($context.report.status): \($context.report.summary)" }'
             metadata: { profile: ha-act }
 output:
   as: '${ $context.report }'
@@ -323,8 +335,23 @@ Two hand traces, against the rules above.
   and `approve` are skipped with reason `condition`. The run carries out no actions and asks
   for no approval, but `notify` still sends the report, which lists the proposals.
 
-`domain` and `service` are agent strings that go into the URL. The exact-pair allowlist in
-`classify` is the first line of defence. The gateway's exact-path routes are the second.
+In the sketch, `domain` and `service` are agent strings that go into the URL. The exact-pair
+allowlist in `classify` is the first line of defence. The gateway's exact-path routes are to be the
+second. In ADR-0040's syntax that needs one step per listed service. A `{name}` placeholder would
+get a route that allows any name.
+
+The `retry` around `post` sends a write again, also when its first outcome is unknown
+([ADR-0040](adr/0040-http-step.md), section 6). So an action can be carried out more than once. That
+is harmless for turning a light off, but a notification would arrive again.
+
+Even with a Home Assistant endpoint, some steps would not fit ADR-0040's rules. How to solve
+this is open.
+
+- `history` puts a time in the path. Its `:` is in no path value kind (`number`, `hex`, `name`).
+- The `minimal_response` query flag of `history` has no value. ADR-0040 can only send it as
+  `minimal_response=`. Whether Home Assistant accepts that was not checked.
+- `post` sends `$action.data`, an object the agent chose, as the whole body. ADR-0040 lets data
+  fill a field but never add one.
 
 ## The Home Assistant credential
 
@@ -349,7 +376,8 @@ Two act profiles are a suggestion. One `ha-act` with all listed paths is simpler
 a bug in `classify` cannot reach a risky service from the safe loop. The paths with an entity or
 a time in them (history, logbook) need prefix matching on a `GET`; that is assumed, not checked.
 The full `/api/states` response lands in the event log through `export`. That is the home's
-state in a store; `fetch` could export a reduced form instead.
+state in a store; `fetch` could export a reduced form instead. A response over 1 MiB fails the
+step, and the `/api/states` response of a large home could pass that.
 
 **REST or MCP for the agent.** This is open.
 
@@ -408,12 +436,12 @@ the roadmap yet.
 | Step | Today | Missing | Item |
 |---|---|---|---|
 | input | Any JSON input, optional run id. | Launcher, TLS for network use. | N4 (done), M1, M6 |
-| fetch, history, send | The sketch's `call: http` syntax is refused. A step in the [ADR-0040](adr/0040-http-step.md) syntax runs, to the `forge` endpoint only; never run live. | The sketch in that syntax, service routes. | N2, N5 |
+| fetch, history, send | The HTTP step is built for the `forge` endpoint only ([ADR-0040](adr/0040-http-step.md), [roadmap](roadmap.md)). | An endpoint for a service that is not the forge, with its routes. `history` also needs its path to fit. | N2, N5 |
 | evaluate | `set` with jq and `export.as` run. | Nothing, if the jq is in the subset. | N3, N4 (done) |
 | quiet | `switch` with a forward `then`. | Nothing. | N3 (done) |
 | diagnose | Agent step, `result: json`. | Schema check of the JSON. | M5 |
 | classify | `set` runs. | Nothing. | N3 (done) |
-| act-safe, act-approved | `for`, `try`, `retry`, `if` on `do`. | HTTP step, act routes. | N2, N5 |
+| act-safe, act-approved | `for`, `try`, `retry` and `if` run. The HTTP step is built for the forge only. | An endpoint for a service that is not the forge, with act routes; a way to send `$action.data`. | N2, N5 |
 | approve | `listen` is refused. No `Waiting`. | See list below. | approval API, N7, N11, M4 |
 | report | `set`, `export.as`, `output.as`. | Nothing. | N4 (done) |
 | whole run | Many runs per `serve`. Repeat id gives 409. | See list below. | N9, M1, M2, M3, M6 |
@@ -424,7 +452,8 @@ the roadmap yet.
   there is no cancel. REST auth is one bearer token over plain HTTP
   ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted).
 
-Needed from the N list, in order: N2; N3 and N4 are done; N5 generalised from forge routes to
+Needed from the N list, in order: N2 is built for the forge, and missing is an endpoint for a
+service that is not the forge; N3 and N4 are done; N5 generalised from forge routes to
 service routes (`ha-read`, `ha-act`); the `Waiting` outcome and approval API; N7 (A2A) as one
 possible approval channel; N8 (event stream) optional, for a launcher that wants to follow a run;
 N9 (one run per cell); N11 (durable waits), because an approval can span hours and a cell may
@@ -444,7 +473,8 @@ New items. All but M5 look architectural.
   only. A run waiting on approval past the hour meets the next run. Options: the launcher skips
   or replaces, like a CronJob `concurrencyPolicy` of `Forbid` or `Replace`; or the new run sees
   the old run's open approval. Architectural.
-- **M4. Task timeout and approval expiry.** `timeout` is refused today. An approval needs an end
+- **M4. Task timeout and approval expiry.** `timeout` is accepted on `run` and `call: http` tasks
+  only. It is refused on `listen` and at top level. An approval needs an end
   shorter than the cadence, and a defined result (fail, skip, or re-ask). Architectural for the
   result.
 - **M5. Result validation for agent proposals.** A schema check on `{summary, severity,
@@ -468,20 +498,22 @@ These look architectural. They need decisions before any ADR; none is written he
 
 ### Suggested order
 
-This is a suggestion, not a decision. First the HTTP step (N2) and service routes (N5), so a
-read-only report run works with no acting. Then the launcher (M1). Then `Waiting`, the approval
+This is a suggestion, not a decision. The HTTP step (N2) is built for the forge. First an
+endpoint for a service that is not the forge, with its routes (N5), so a read-only report run
+works with no acting. Then the launcher (M1). Then `Waiting`, the approval
 API and a timeout (M4), so acting with approval works. Then state (M2) and the overlap policy
 (M3).
 
 ## Not verified
 
-- The YAML was never parsed or compiled by the engine. Only the `call: http` syntax, `listen`
-  and the `profile` field are known to be refused.
-- That the engine's jq has the builtins used (`tonumber?`, `any`, `unique`, `join`, `tojson`, string
-  comparison). The engine's jq has no date functions and no `@uri`, and
-  that is why the launcher computes `since` and `door_cutoff`. ISO strings compare as text.
+- What the expressions return. The engine refuses the file as written, and no run was made.
+  Checked by hand on 2026-12-28: with each HTTP step replaced by a valid `forge` call and `listen`
+  by a `set`, the parser and the static checks accept the rest, and its expressions compile.
+- The engine's jq has no date functions and no `@uri`, and that is why the launcher computes
+  `since` and `door_cutoff`. ISO strings compare as text.
 - The Home Assistant MCP transport. Its Claude Code example uses HTTP; whether it is streamable
   HTTP was not checked.
-- Whether agentgateway can match the path prefixes and exact service paths used above.
-- The result shape of the HTTP step (`.body`) and of `listen` (`.approved`). Both are invented.
+- Whether agentgateway can match the path prefixes used above. Exact method and path routes are
+  measured ([ADR-0040](adr/0040-http-step.md), section 7).
+- The result shape of `listen` (`.approved`). It is invented.
 - That a long-lived token has no finer scope than its user, beyond the Home Assistant docs read.
