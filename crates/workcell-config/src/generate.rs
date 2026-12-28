@@ -4,8 +4,8 @@
 //! the agentgateway config when `model_proxy.gateway` is set.
 //! Secret values never reach any file. The reference to the gateway's key (a file path or a
 //! variable name) appears in the agentgateway config, and a file path also in the srt
-//! `deny_read` list of `engine.json`. The forge credentials of `forge.git` and `forge.api` are
-//! referenced the same way.
+//! `deny_read` list of `engine.json`. The forge credentials of `forge.git` and `forge.api`, and
+//! the credential of each of the `endpoints`, are referenced the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
@@ -16,6 +16,7 @@ use workcell_engine::{
     SandboxConfig,
 };
 
+use crate::endpoints;
 use crate::error::{GenerateError, WriteError};
 use crate::forge::{self, GitRoutePlan};
 use crate::forge_api::{self, ApiPlan};
@@ -94,6 +95,8 @@ pub fn generate_for(
     }
     let git = forge::plan(config, gateway.as_ref())?;
     let api = forge_api::plan(config, gateway.as_ref())?;
+    let endpoints = endpoints::plan(config, gateway.as_ref())?;
+    let apis = forge_api::all(api.as_ref(), &endpoints);
     let opencode_json = opencode_config_json(gateway.as_ref(), proxy_url)?;
     let engine = EngineConfig {
         version: ENGINE_CONFIG_VERSION,
@@ -122,7 +125,7 @@ pub fn generate_for(
             },
             gateway.as_ref(),
             git.as_ref(),
-            api.as_ref(),
+            &apis,
             harness,
         ),
         agents: config
@@ -147,7 +150,7 @@ pub fn generate_for(
     engine.validate()?;
     let mut files = vec![GeneratedFile {
         path: ENGINE_JSON_PATH.to_string(),
-        contents: engine.to_json()?,
+        contents: endpoints::engine_json(&engine, &endpoints)?,
     }];
     files.push(match harness {
         HarnessKind::ClaudeCode => pretty_file(CLAUDE_SETTINGS_PATH, CLAUDE_ASK_ALL_JSON)?,
@@ -157,7 +160,7 @@ pub fn generate_for(
     if let Some(plan) = &gateway {
         files.push(GeneratedFile {
             path: AGENTGATEWAY_CONFIG_PATH.to_string(),
-            contents: plan.render(git.as_ref(), api.as_ref())?,
+            contents: plan.render(git.as_ref(), &apis)?,
         });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -195,13 +198,13 @@ fn uses_model_proxy(harness: HarnessKind, gateway: Option<&GatewayPlan>) -> bool
 /// is appended to an srt domain list when not already there. With a gateway, a harness that
 /// uses the model proxy (see `uses_model_proxy`) also gets the gateway's port as
 /// `model_loopback_port`, and a file-source key path joins the deny-read list for both harnesses,
-/// as do the files of the forge credentials. `sandbox: none` is left as it is.
+/// as do the files of the forge and endpoint credentials. `sandbox: none` is left as it is.
 fn sandbox_config(
     config: &WorkcellConfig,
     proxy_host: Option<&str>,
     gateway: Option<&GatewayPlan>,
     git: Option<&GitRoutePlan>,
-    api: Option<&ApiPlan>,
+    apis: &[&ApiPlan],
     harness: HarnessKind,
 ) -> SandboxConfig {
     let extra_domains: Vec<String> = proxy_host.map(str::to_string).into_iter().collect();
@@ -212,7 +215,7 @@ fn sandbox_config(
         .and_then(GatewayPlan::secret_file)
         .into_iter()
         .chain(git.and_then(GitRoutePlan::secret_file))
-        .chain(api.map(ApiPlan::secret_file))
+        .chain(apis.iter().map(|api| api.secret_file()))
         .collect();
     let Some(settings) = &config.sandbox else {
         return srt_config(

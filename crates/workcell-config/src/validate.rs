@@ -196,7 +196,8 @@ fn check_no_loopback(list: &'static str, entries: &[String]) -> Result<(), Confi
 }
 
 /// The `sessions_root`, `workspace`, `command_timeout_seconds`, `http_timeout_seconds`,
-/// `command_allowed_domains`, `harness_user`, `sandbox`, `model_proxy` and `forge` sections.
+/// `command_allowed_domains`, `harness_user`, `sandbox`, `model_proxy`, `forge` and `endpoints`
+/// sections.
 fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
     if let Some(root) = &config.sessions_root
         && !is_absolute(root)
@@ -276,6 +277,7 @@ fn validate_environment(config: &WorkcellConfig) -> Result<(), ConfigError> {
     }
     crate::forge::plan(config, gateway.as_ref())?;
     crate::forge_api::plan(config, gateway.as_ref())?;
+    crate::endpoints::plan(config, gateway.as_ref())?;
     Ok(())
 }
 

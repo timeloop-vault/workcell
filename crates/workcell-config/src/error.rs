@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 use workcell_engine::EngineConfigError;
 
+use crate::endpoints::EndpointsError;
 use crate::forge_api::ForgeApiSectionError;
 
 /// Why a Workcell config was refused.
@@ -217,6 +218,10 @@ pub enum ConfigError {
     /// `forge.api` is not usable.
     #[error("forge.api is not valid: {0}")]
     ForgeApi(#[from] ForgeApiSectionError),
+
+    /// The `endpoints` map is not usable. The message names the endpoint.
+    #[error(transparent)]
+    Endpoints(#[from] EndpointsError),
 }
 
 /// Why a `git_identity` section was refused. None of these messages quotes the value.
@@ -508,6 +513,10 @@ pub enum GenerateError {
     /// The forge API section is not usable (a config built without [`crate::load`]).
     #[error("forge.api is not valid: {0}")]
     ForgeApi(#[from] ForgeApiSectionError),
+
+    /// The `endpoints` map is not usable (a config built without [`crate::load`]).
+    #[error(transparent)]
+    Endpoints(#[from] EndpointsError),
 
     /// The agentgateway config could not be serialised.
     #[error("could not build the agentgateway config: {0}")]

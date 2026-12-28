@@ -98,11 +98,11 @@ impl GatewayPlan {
     }
 
     /// The agentgateway config: LF line endings, one trailing newline. With `git`, it also has
-    /// the git listener and its routes, and with `api` those of the forge API.
+    /// the git listener and its routes, and with `apis` those of each API route.
     pub fn render(
         &self,
         git: Option<&GitRoutePlan>,
-        api: Option<&ApiPlan>,
+        apis: &[&ApiPlan],
     ) -> Result<String, GenerateError> {
         let provider = match self.provider {
             GatewayProvider::Anthropic => "anthropic",
@@ -159,12 +159,8 @@ impl GatewayPlan {
                     normalize: PATH_NORMALIZE,
                 },
             },
-            gateways: Gateways::loopback(
-                self.port,
-                git.map(|git| git.port),
-                api.map(|api| api.engine.port),
-            ),
-            routes: forge_api::routes(git, api),
+            gateways: Gateways::loopback(self.port, git.map(|git| git.port), apis),
+            routes: forge_api::routes(git, apis),
             llm: Llm {
                 gateways: "models",
                 policies,

@@ -14,13 +14,14 @@
 //! plus the agentgateway config when `model_proxy.gateway` is set. [`write_tree`] puts that tree
 //! on disk. Secret values are never read; only the agentgateway config and the srt `deny_read`
 //! list carry a secret's reference (file path or variable name), and only for the gateway key,
-//! the subscription token or the forge credential.
+//! the subscription token, the forge credential or an endpoint's credential.
 //!
 //! See docs/adr/0004-generic-config-and-generator.md for the generic config and generator,
 //! docs/adr/0013-harness-permission-policy.md for the permission ceiling and the ask-everything
 //! harness settings, and docs/adr/0016-workcell-config-and-generator.md for this config and its
 //! output tree.
 
+mod endpoints;
 mod error;
 mod forge;
 mod forge_api;
@@ -29,6 +30,7 @@ mod generate;
 mod model;
 mod validate;
 
+pub use endpoints::{Endpoint, EndpointEnvironment, EndpointError, EndpointsError};
 pub use error::{
     ConfigError, ForgeError, GatewayError, GenerateError, GitIdentityError, ModelProxyUrlError,
     WriteError,

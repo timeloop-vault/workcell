@@ -218,6 +218,14 @@ fn golden_forge_api() {
 }
 
 #[test]
+fn golden_endpoints() {
+    check_golden(
+        "endpoints/expected",
+        &forge_files("endpoints", HarnessKind::ClaudeCode),
+    );
+}
+
+#[test]
 fn the_forge_secret_is_only_ever_a_reference() {
     for (fixture, reference) in [
         ("forge-git", "/run/secrets/example-forge-basic"),
@@ -702,13 +710,21 @@ fn every_accepted_gateway_fixture_generates_an_engine_config_that_loads() {
                 continue;
             }
             let files = generate_for(&config, harness).unwrap();
-            if let Err(error) = EngineConfig::from_json(&find(&files, ENGINE_JSON_PATH).contents) {
+            let mut text = find(&files, ENGINE_JSON_PATH).contents.clone();
+            // The engine does not load `endpoints` until slice 2 of ADR-0041: check the rest.
+            if name == "endpoints" {
+                let mut engine = json(&text);
+                engine.as_object_mut().unwrap().remove("endpoints").unwrap();
+                text = engine.to_string();
+            }
+            if let Err(error) = EngineConfig::from_json(&text) {
                 panic!("{name} for {harness:?}: {error}");
             }
         }
         loaded.insert(name);
     }
     for name in [
+        "endpoints",
         "forge-api",
         "forge-git",
         "forge-git-fetch-only",

@@ -317,7 +317,7 @@ with a real agentgateway v1.8.1 and a plain-HTTP stub forge, so the TLS hop is n
 when `engine.json` has `forge_api`. It is tested against a stub server in the engine's tests. It
 has never run live or against a real forge. Every generated gateway file normalises paths (ADR-0026,
 rule 2). agentgateway 1.8.1 takes that setting for the whole file only, so it applies to every
-listener (ADR-0037, D3).
+listener (ADR-0037, D3). Named endpoints get listeners of the same kind (see "Generator").
 
 **Controlled egress.** The route out for the harness's own traffic to other hosts. The decision is
 two layers ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md), Accepted). Only the
@@ -366,6 +366,19 @@ Workcell does not know the forge, so it cannot judge an operation. Do not list m
 settings, secret or CI start operations. Give the API route a separate, narrower token than git
 ([ADR-0040](adr/0040-http-step.md), section 3).
 
+A top-level `endpoints:` map names further HTTP APIs, such as a CI system
+([ADR-0041](adr/0041-ci-over-http.md), sections 1 and 3). Each entry has the shape of `forge.api`
+plus a required `environment`: `none`, or `{ trust: disposable | dedicated }`. A missing one,
+`personal` or an unknown value is refused. A name matches `[a-z][a-z0-9-]{0,31}` and is not
+`forge`, `http` or `https`. Every `forge.api` rule applies per endpoint, and its port and secret
+(name and file) differ from every other one. Each endpoint gets a loopback listener
+`endpoint-<name>` with one route per operation, and its secret file joins `deny_read`. No srt
+allowlist has the port. `engine.json` gets `endpoints`, a map from name to `port`, `base_path`,
+`operations`, `headers` (absent when empty) and `trust` (`disposable`, `dedicated` or `none`),
+never the upstream or the secret. The engine cannot use endpoints yet. Its loader refuses unknown
+fields, so it refuses an `engine.json` with `endpoints`: such a config can be generated but not
+served until slice 2 of ADR-0041. Output for a config without endpoints is unchanged.
+
 One harness is selected per config, in the file or with
 `--harness`, so switching harness needs no edit to any agent. The generator writes the same
 ask-for-everything permission config for the selected harness only and carries the agents'
@@ -394,7 +407,8 @@ same file always carries the header allowlist on the model route. With
 port 443. With `forge.git` it also carries the git listener and its routes, `engine.json` gets
 `git_route` (`host`, `port`), and a file-source forge secret joins `deny_read`. With `forge.api` it
 carries the `api` listener and its routes, `engine.json` gets `forge_api`, and the token file joins
-`deny_read`. A `launch` block
+`deny_read`. Named `endpoints` add their listeners, routes, `engine.json` entries and `deny_read`
+paths as above. A `launch` block
 (`command`, `config`, `user`) goes to `engine.json` for `serve`
 ([ADR-0023](adr/0023-serve-starts-and-supervises-agentgateway.md), Accepted). The MCP proxy config
 and the MCP stdio wrapper are not generated yet, so ADR-0009's baseline is still not complete. The
@@ -492,7 +506,8 @@ flowchart LR
 harness reaches the outside through the secret-injecting model proxy or, for its other traffic,
 through srt's allowlisting proxy. The dashed edges 4, 6 and 9 (the MCP proxy and the edge egress)
 are targets, not built. A command step runs in its own sandbox. It reaches nothing outside
-by default, and only the git route with the forge-git profile.*
+by default, and only the git route with the forge-git profile. The listeners of named `endpoints`
+are not drawn: they are generated, but the engine cannot call them yet (ADR-0041).*
 
 1. External clients call the control plane over A2A, MCP or REST. Only REST is built so far
    (Figure 8). Every REST request carries a bearer token (Figure 13).
@@ -553,14 +568,14 @@ authoritative.
 
 ```mermaid
 flowchart LR
-    CFG["Config directory: workcell.yaml (agents, harnesses, selected harness, secrets, sessions_root, sandbox, model_proxy, forge)"]
+    CFG["Config directory: workcell.yaml (agents, harnesses, selected harness, secrets, sessions_root, sandbox, model_proxy, forge, endpoints)"]
     FLAG["Command flag: --harness name"]
     LATER["Instruction files and skills: later"]
     GENR["Generator: crates/workcell-config"]
     EJ["engine.json: agent table, sessions_root, sandbox"]
     CCS["claude-code/.claude/settings.json: reference copy"]
     OCJ["opencode/opencode.json: reference copy"]
-    PXY["agentgateway/config.yaml: only with model_proxy gateway, git routes with forge.git, API routes with forge.api, keys by reference"]
+    PXY["agentgateway/config.yaml: only with model_proxy gateway, git routes with forge.git, API routes with forge.api, endpoint routes with endpoints, keys by reference"]
     MPX["MCP proxy config: later, not built. Egress listener: only with gateway egress set"]
     ENG["Workflow engine"]
     SESS["Session home: .claude/settings.json, written by the engine"]
@@ -587,7 +602,8 @@ harness files in the tree are reference copies.*
 1. The generator reads `workcell.yaml` in the config directory. It holds harness-neutral agents
    (the permission ceiling for now), a `harnesses` section with each harness's settings side by
    side, the selected `harness`, and named secrets. It may also hold `sessions_root`, `sandbox`,
-   `model_proxy` and `forge`. Instruction files and skills are later; this slice does not read them.
+   `model_proxy`, `forge` and `endpoints`. Instruction files and skills are later; this slice does
+   not read them.
 2. `workcell generate --harness <name>` overrides the selected harness for one run. Without the
    flag the file's `harness` is used. The command prints the harness it used.
 3. It writes `engine.json`, always: the agent table, with every agent bound to the selected
@@ -599,7 +615,8 @@ harness files in the tree are reference copies.*
    allowed domains. With a `gateway` section it also writes `sandbox.model_loopback_port` for a
    harness that uses the model proxy and, for a file-source secret, adds that path to `deny_read`.
    With `forge.git` it writes `git_route`, with `forge.api` it writes `forge_api`, and it carries
-   `http_timeout_seconds` when set. Secret values never appear in it.
+   `http_timeout_seconds` when set, and `endpoints` when the config has them. Secret values never
+   appear in it.
 4. It writes `claude-code/.claude/settings.json` only if Claude Code is the selected harness. The
    content is the ask-for-everything form of ADR-0013. This file is a reference copy for review
    (step 10); nothing reads it.
@@ -615,7 +632,9 @@ harness files in the tree are reference copies.*
    same file has the git listener on `127.0.0.1` and its routes
    ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). With
    `forge.api` it has the `api` listener and its routes
-   ([ADR-0040](adr/0040-http-step.md), Accepted).
+   ([ADR-0040](adr/0040-http-step.md), Accepted). With `endpoints` it has one
+   `endpoint-<name>` listener and its routes per endpoint
+   ([ADR-0041](adr/0041-ci-over-http.md), Accepted).
 7. Config for the MCP proxy is a later slice and is not built. The egress listener is written
    only when `model_proxy.gateway.egress` is set (off by default; ADR-0023). The model route
    always carries the header allowlist.

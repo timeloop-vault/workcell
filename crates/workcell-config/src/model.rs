@@ -11,6 +11,8 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use workcell_engine::{ForgeOperation, HarnessKind, HarnessUser, PermissionAction, PermissionKind};
 
+use crate::endpoints::Endpoint;
+
 /// The whole Workcell config: the content of `workcell.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +57,10 @@ pub struct WorkcellConfig {
     /// The forge the run clones from and pushes to. Optional.
     #[serde(default)]
     pub forge: Option<Forge>,
+    /// Endpoint name to the calls `call: http` steps may make there. Optional; empty when
+    /// absent.
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, Endpoint>,
 }
 
 /// The `forge` section. It needs `git`, `api` or both.

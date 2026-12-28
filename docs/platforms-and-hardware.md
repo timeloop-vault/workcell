@@ -668,21 +668,27 @@ running untrusted code.
 - **Reservation is the environment's job.** Workcell builds no leasing. A board farm manager
   (Jumpstarter or labgrid), a CI system's queue or Kubernetes holds the device. A tool call or
   an HTTP step that cannot get the device waits or fails there.
-- **Timeout:** every HTTP step has a limit in the engine. When it passes, the engine asks the
-  target to cancel and records the step as failed, whether or not the cancel is confirmed. A
-  tool call inside an agent step is not seen by the engine. It is bounded by the agent step's
-  own limit. A long job is started and then asked about. The tool server gives each job a lease
-  that expires unless renewed, and accepts an explicit cancel.
+- **Timeout:** every HTTP step has a limit in the engine. When it passes, the engine records the
+  step as failed. It does not cancel a CI run: the workflow sends the cancel when its own poll
+  budget runs out, and otherwise the CI job's own time limit ends the run
+  ([ADR-0041](adr/0041-ci-over-http.md), section 4). A tool call inside an agent step is
+  not seen by the engine. It is bounded by the agent step's own limit. A long job is started and
+  then asked about. The tool server gives each job a lease that expires unless renewed, and
+  accepts an explicit cancel.
 - **Lost connection:** for MCP, a closed stream is a cancellation by the protocol's own rule, so
   a long build must be a job that the agent starts and then asks about, not one held-open call.
   The CI path already works that way.
 - **Restart of `serve`:** for a run that the engine started, it writes the external run id to
   the event log before it waits. After a restart it looks the run up and either continues to wait
   or records the outcome.
-  This depends on the durable waits already on the roadmap. Tool calls made by the harness are
-  not resumed; the agent step is rerun under the engine's existing rules.
-- **Rerun:** a rerun is a new external run with a new id. The engine sends an idempotency key
-  where the target accepts one, so a retried request does not start two runs.
+  CI over HTTP needs no durable waits for this: the completed start is not sent again, and a
+  running `wait` starts again in full ([ADR-0041](adr/0041-ci-over-http.md), section 4).
+  Tool calls made by the harness are not resumed; the agent step is rerun under the engine's
+  existing rules.
+- **Rerun:** over HTTP, a rerun of a failed run does not send the CI start again, so it never
+  starts a second CI run silently. The workflow sends the Workcell run id with the start and finds
+  the CI run by it. A new Workcell run has a new id and starts a new CI run
+  ([ADR-0041](adr/0041-ci-over-http.md), section 4).
 
 ### Devices on Linux
 

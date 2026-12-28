@@ -1,0 +1,56 @@
+version: 1
+harness: claude-code
+agents:
+  coder:
+    permissions:
+      read: allow
+secrets:
+  example-model-key:
+    file: /run/secrets/example-model-key
+  forge-basic:
+    file: /run/secrets/example-forge-basic
+  forge-api-token:
+    file: /run/secrets/example-forge-api-token
+  build-start-token:
+    file: /run/secrets/example-build-start-token
+  status-token:
+    file: /run/secrets/example-status-token
+model_proxy:
+  url: http://model-proxy.workcell.internal:4000
+  gateway:
+    provider: anthropic
+    secret: example-model-key
+forge:
+  git:
+    port: 4101
+    upstream: https://forge.example.com
+    repository: acme/allowed
+    secret: forge-basic
+    push: false
+  api:
+    port: 4102
+    upstream: https://api.forge.example.com
+    base_path: /repos/acme/allowed
+    secret: forge-api-token
+    operations:
+      - { method: post, path: "/pulls" }
+endpoints:
+  status:
+    port: 4111
+    upstream: https://status.example.com:8443
+    base_path: /v1.0
+    secret: status-token
+    environment: none
+    operations:
+      - { method: get, path: "/summary" }
+  build:
+    port: 4110
+    upstream: https://api.forge.example.com
+    base_path: /repos/acme/ci-definitions
+    secret: build-start-token
+    headers: [x-github-api-version]
+    environment:
+      trust: disposable
+    operations:
+      - { method: post, path: "/actions/workflows/build.yml/dispatches" }
+      - { method: get, path: "/actions/runs/{run}" }

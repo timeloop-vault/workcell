@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "sessions_root": "/var/lib/workcell/sessions",
+  "sandbox": {
+    "kind": "srt",
+    "command": "srt",
+    "weaker_nested": false,
+    "allowed_domains": [
+      "model-proxy.workcell.internal"
+    ],
+    "deny_read": [
+      "/run/secrets/example-model-key",
+      "/run/secrets/example-forge-basic",
+      "/run/secrets/example-forge-api-token",
+      "/run/secrets/example-build-start-token",
+      "/run/secrets/example-status-token"
+    ],
+    "model_loopback_port": 4000
+  },
+  "git_route": {
+    "host": "git-route.workcell.internal",
+    "port": 4101
+  },
+  "forge_api": {
+    "port": 4102,
+    "base_path": "/repos/acme/allowed",
+    "operations": [
+      {
+        "method": "post",
+        "path": "/pulls"
+      }
+    ]
+  },
+  "agents": {
+    "coder": {
+      "harness": "claude-code",
+      "command": "claude-agent-acp",
+      "args": [],
+      "env_passthrough": [
+        "CLAUDE_CODE_EXECUTABLE"
+      ],
+      "env_fixed": {
+        "ANTHROPIC_BASE_URL": "http://model-proxy.workcell.internal:4000",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_OAUTH_TOKEN": "workcell-placeholder-not-a-secret"
+      },
+      "permissions": {
+        "read": "allow"
+      }
+    }
+  },
+  "endpoints": {
+    "build": {
+      "port": 4110,
+      "base_path": "/repos/acme/ci-definitions",
+      "operations": [
+        {
+          "method": "post",
+          "path": "/actions/workflows/build.yml/dispatches"
+        },
+        {
+          "method": "get",
+          "path": "/actions/runs/{run}"
+        }
+      ],
+      "headers": [
+        "x-github-api-version"
+      ],
+      "trust": "disposable"
+    },
+    "status": {
+      "port": 4111,
+      "base_path": "/v1.0",
+      "operations": [
+        {
+          "method": "get",
+          "path": "/summary"
+        }
+      ],
+      "trust": "none"
+    }
+  }
+}

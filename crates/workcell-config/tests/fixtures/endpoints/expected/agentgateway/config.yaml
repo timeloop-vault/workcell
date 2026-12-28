@@ -1,0 +1,200 @@
+config:
+  adminAddr: "off"
+  readinessAddr: 127.0.0.1:15021
+  statsAddr: 127.0.0.1:15020
+frontendPolicies:
+  http:
+    normalize:
+    - dotSegment
+    - decodeUnreserved
+    - mergeSlash
+    - rejectEscapedSlash
+gateways:
+  models:
+    port: 4000
+    bindAddress: "127.0.0.1"
+  git:
+    port: 4101
+    bindAddress: "127.0.0.1"
+  api:
+    port: 4102
+    bindAddress: "127.0.0.1"
+  endpoint-build:
+    port: 4110
+    bindAddress: "127.0.0.1"
+  endpoint-status:
+    port: 4111
+    bindAddress: "127.0.0.1"
+routes:
+- name: git-info-refs
+  gateways: git
+  matches:
+  - path:
+      exact: /acme/allowed.git/info/refs
+    method: GET
+    query:
+    - name: service
+      value:
+        regex: ^git-upload-pack$
+  backends:
+  - host: forge.example.com:443
+  policies:
+    backendTLS:
+      hostname: forge.example.com
+    backendAuth:
+      key:
+        value:
+          file: /run/secrets/example-forge-basic
+        location:
+          header:
+            name: authorization
+            prefix: "Basic "
+- name: git-upload-pack
+  gateways: git
+  matches:
+  - path:
+      exact: /acme/allowed.git/git-upload-pack
+    method: POST
+  backends:
+  - host: forge.example.com:443
+  policies:
+    backendTLS:
+      hostname: forge.example.com
+    backendAuth:
+      key:
+        value:
+          file: /run/secrets/example-forge-basic
+        location:
+          header:
+            name: authorization
+            prefix: "Basic "
+- name: api-0-post
+  gateways: api
+  matches:
+  - path:
+      exact: /repos/acme/allowed/pulls
+    method: POST
+  backends:
+  - host: api.forge.example.com:443
+  policies:
+    backendTLS:
+      hostname: api.forge.example.com
+    backendAuth:
+      key:
+        value:
+          file: /run/secrets/example-forge-api-token
+        location:
+          header:
+            name: authorization
+            prefix: "Bearer "
+    transformations:
+      request:
+        replace: >-
+          request.headers.filterKeys(k, k in ["content-type", "content-length", "host",
+          "user-agent", "accept"])
+- name: endpoint-build-0-post
+  gateways: endpoint-build
+  matches:
+  - path:
+      exact: /repos/acme/ci-definitions/actions/workflows/build.yml/dispatches
+    method: POST
+  backends:
+  - host: api.forge.example.com:443
+  policies:
+    backendTLS:
+      hostname: api.forge.example.com
+    backendAuth:
+      key:
+        value:
+          file: /run/secrets/example-build-start-token
+        location:
+          header:
+            name: authorization
+            prefix: "Bearer "
+    transformations:
+      request:
+        replace: >-
+          request.headers.filterKeys(k, k in ["content-type", "content-length", "host",
+          "user-agent", "accept", "x-github-api-version"])
+- name: endpoint-build-1-get
+  gateways: endpoint-build
+  matches:
+  - path:
+      regex: /repos/acme/ci-definitions/actions/runs/[0-9]{1,20}
+    method: GET
+  backends:
+  - host: api.forge.example.com:443
+  policies:
+    backendTLS:
+      hostname: api.forge.example.com
+    backendAuth:
+      key:
+        value:
+          file: /run/secrets/example-build-start-token
+        location:
+          header:
+            name: authorization
+            prefix: "Bearer "
+    transformations:
+      request:
+        replace: >-
+          request.headers.filterKeys(k, k in ["content-type", "content-length", "host",
+          "user-agent", "accept", "x-github-api-version"])
+- name: endpoint-status-0-get
+  gateways: endpoint-status
+  matches:
+  - path:
+      exact: /v1.0/summary
+    method: GET
+  backends:
+  - host: status.example.com:8443
+  policies:
+    backendTLS:
+      hostname: status.example.com
+    backendAuth:
+      key:
+        value:
+          file: /run/secrets/example-status-token
+        location:
+          header:
+            name: authorization
+            prefix: "Bearer "
+    transformations:
+      request:
+        replace: >-
+          request.headers.filterKeys(k, k in ["content-type", "content-length", "host",
+          "user-agent", "accept"])
+llm:
+  gateways: models
+  policies:
+    transformations:
+      conditional:
+      - condition: "\"accept\" in request.headers && \"anthropic-beta\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"], \"anthropic-beta\": request.headers[\"anthropic-beta\"], \"user-agent\": request.headers[\"user-agent\"]}"
+      - condition: "\"accept\" in request.headers && \"anthropic-beta\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"], \"anthropic-beta\": request.headers[\"anthropic-beta\"]}"
+      - condition: "\"accept\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"], \"user-agent\": request.headers[\"user-agent\"]}"
+      - condition: "\"accept\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"accept\": request.headers[\"accept\"]}"
+      - condition: "\"anthropic-beta\" in request.headers && \"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"anthropic-beta\": request.headers[\"anthropic-beta\"], \"user-agent\": request.headers[\"user-agent\"]}"
+      - condition: "\"anthropic-beta\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"anthropic-beta\": request.headers[\"anthropic-beta\"]}"
+      - condition: "\"user-agent\" in request.headers"
+        request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\", \"user-agent\": request.headers[\"user-agent\"]}"
+      - request:
+          replace: "{\"content-type\": \"content-type\" in request.headers ? request.headers[\"content-type\"] : \"application/json\", \"anthropic-version\": \"anthropic-version\" in request.headers ? request.headers[\"anthropic-version\"] : \"2023-06-01\"}"
+  models:
+  - name: "*"
+    provider: anthropic
+    params:
+      apiKey:
+        file: /run/secrets/example-model-key

@@ -1,9 +1,11 @@
-//! The forge API route: the rules for `forge.api`, the gateway's `api` listener and one route per
-//! operation (docs/adr/0040-http-step.md, sections 3 and 4). The rules for the base path and the
-//! operations are the engine's.
+//! The API routes: the rules for `forge.api`, the gateway's `api` listener and one route per
+//! operation (docs/adr/0040-http-step.md, sections 3 and 4). Each named endpoint follows the same
+//! rules and gets a listener and routes of the same kind (docs/adr/0041-ci-over-http.md, section
+//! 3). The rules for the base path and the operations are the engine's.
 //!
 //! The generated routes hold the path of the credential file, never the value.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
@@ -12,6 +14,7 @@ use workcell_engine::{
     ForgeApiConfig, ForgeApiError, ForgeOperation, PathSegment, check_base_path, check_operations,
 };
 
+use crate::endpoints::EndpointPlan;
 use crate::error::ForgeError;
 use crate::forge::{
     Backend, BackendTls, GitRoutePlan, Match, PathMatch, RequestReplace, Route, RoutePolicies,
@@ -21,7 +24,7 @@ use crate::gateway::{
     Auth, AuthKey, GatewayPlan, HeaderLocation, Location, READINESS_PORT, STATS_PORT, SecretRef,
     has_unsafe_char,
 };
-use crate::model::{SandboxKind, SecretSource, WorkcellConfig};
+use crate::model::{ForgeApi, SandboxKind, SecretSource, WorkcellConfig};
 use crate::validate::is_absolute;
 
 /// The name of the gateway listener the API routes are on.
@@ -141,11 +144,29 @@ fn operation_error(error: &ForgeApiError) -> ForgeApiSectionError {
     ForgeApiSectionError::Operations(rest.unwrap_or(&text).to_string())
 }
 
-/// Everything the generator needs from a valid `forge.api` section.
+/// Why [`plan_route`] refused a route. A clash is apart, so each caller words its own.
+pub(crate) enum RouteError<S> {
+    /// A rule of the route alone.
+    Rule(ForgeApiSectionError),
+    /// The port of another listener.
+    PortClash,
+    /// The secret, or its file, is the credential of `section`.
+    Taken { secret: String, section: S },
+}
+
+impl<S> From<ForgeApiSectionError> for RouteError<S> {
+    fn from(error: ForgeApiSectionError) -> Self {
+        Self::Rule(error)
+    }
+}
+
+/// Everything the generator needs from a valid `forge.api` section or endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApiPlan {
     /// What `engine.json` gets.
     pub engine: ForgeApiConfig,
+    /// The name of its gateway listener, which also starts each route name.
+    listener: String,
     /// The path match of each operation, in the order of `engine.operations`.
     paths: Vec<PathMatch>,
     /// The upstream host, in lower case.
@@ -160,24 +181,63 @@ pub(crate) fn plan(
     config: &WorkcellConfig,
     gateway: Option<&GatewayPlan>,
 ) -> Result<Option<ApiPlan>, ForgeApiSectionError> {
-    let Some(forge) = &config.forge else {
+    let Some(api) = config.forge.as_ref().and_then(|forge| forge.api.as_ref()) else {
         return Ok(None);
     };
-    let Some(api) = &forge.api else {
-        return Ok(None);
-    };
+    let taken = own_secrets(config);
+    plan_route(config, gateway, api, LISTENER.to_string(), &[], &taken)
+        .map(Some)
+        .map_err(|error| match error {
+            RouteError::Rule(rule) => rule,
+            RouteError::PortClash => ForgeApiSectionError::PortClash,
+            RouteError::Taken { secret, section } => {
+                ForgeApiSectionError::TakenSecret { secret, section }
+            }
+        })
+}
+
+/// The sections that hold a credential before any API route does, each with its secret name.
+pub(crate) fn own_secrets(config: &WorkcellConfig) -> Vec<(&'static str, &str)> {
+    let git = config.forge.as_ref().and_then(|forge| forge.git.as_ref());
+    // The model key too, although ADR-0040 names only the git secret: the project owner decided
+    // that it must never go to the forge.
+    let proxy = config.model_proxy.as_ref();
+    let model = proxy.and_then(|proxy| proxy.gateway.as_ref());
+    [
+        ("forge.git", git.map(|git| git.secret.as_str())),
+        (
+            "model_proxy.gateway",
+            model.map(|model| model.secret.as_str()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(section, secret)| Some((section, secret?)))
+    .collect()
+}
+
+/// The plan of one API route on the listener `listener`. Its port may not be that of the model,
+/// git or egress listener or in `ports`. Its secret may not be one in `taken` (a section and its
+/// secret name each).
+pub(crate) fn plan_route<S: Copy>(
+    config: &WorkcellConfig,
+    gateway: Option<&GatewayPlan>,
+    api: &ForgeApi,
+    listener: String,
+    ports: &[u16],
+    taken: &[(S, &str)],
+) -> Result<ApiPlan, RouteError<S>> {
     let Some(gateway) = gateway else {
-        return Err(ForgeApiSectionError::NeedsGateway);
+        return Err(ForgeApiSectionError::NeedsGateway.into());
     };
     if config
         .sandbox
         .as_ref()
         .is_some_and(|sandbox| sandbox.kind == SandboxKind::None)
     {
-        return Err(ForgeApiSectionError::NoSandbox);
+        return Err(ForgeApiSectionError::NoSandbox.into());
     }
     if api.port == 0 {
-        return Err(ForgeApiSectionError::PortRange);
+        return Err(ForgeApiSectionError::PortRange.into());
     }
     let egress_port = config
         .model_proxy
@@ -185,11 +245,12 @@ pub(crate) fn plan(
         .and_then(|proxy| proxy.gateway.as_ref())
         .and_then(|gateway| gateway.egress.as_ref())
         .map(|egress| egress.port);
-    let git_port = forge.git.as_ref().map(|git| git.port);
+    let git = config.forge.as_ref().and_then(|forge| forge.git.as_ref());
     if [gateway.port, READINESS_PORT, STATS_PORT].contains(&api.port)
-        || [git_port, egress_port].contains(&Some(api.port))
+        || [git.map(|git| git.port), egress_port].contains(&Some(api.port))
+        || ports.contains(&api.port)
     {
-        return Err(ForgeApiSectionError::PortClash);
+        return Err(RouteError::PortClash);
     }
     let (host, upstream_port) =
         crate::forge::upstream(&api.upstream).map_err(ForgeApiSectionError::Upstream)?;
@@ -202,51 +263,48 @@ pub(crate) fn plan(
         .collect::<Result<_, _>>()
         .map_err(|error| operation_error(&error))?;
     check_headers(&api.headers)?;
-    Ok(Some(ApiPlan {
+    Ok(ApiPlan {
         engine: ForgeApiConfig {
             port: api.port,
             base_path: api.base_path.clone(),
             operations: api.operations.clone(),
             headers: api.headers.clone(),
         },
+        listener,
         paths,
         host,
         upstream_port,
-        secret_file: secret_file(config, &api.secret)?,
-    }))
+        secret_file: secret_file(config, &api.secret, taken)?,
+    })
 }
 
-/// The path of the credential file of the secret `name`.
-fn secret_file(config: &WorkcellConfig, name: &str) -> Result<String, ForgeApiSectionError> {
+/// The path of the credential file of the secret `name`, which no section in `taken` may use.
+fn secret_file<S: Copy>(
+    config: &WorkcellConfig,
+    name: &str,
+    taken: &[(S, &str)],
+) -> Result<String, RouteError<S>> {
     let secret = name.to_string();
     let path = match config.secrets.get(name) {
-        None => return Err(ForgeApiSectionError::UnknownSecret { secret }),
-        Some(SecretSource::Env(_)) => return Err(ForgeApiSectionError::SecretNotFile { secret }),
+        None => return Err(ForgeApiSectionError::UnknownSecret { secret }.into()),
+        Some(SecretSource::Env(_)) => {
+            return Err(ForgeApiSectionError::SecretNotFile { secret }.into());
+        }
         Some(SecretSource::File(path)) => path,
     };
     if !is_absolute(path) {
-        return Err(ForgeApiSectionError::RelativeSecretFile { secret });
+        return Err(ForgeApiSectionError::RelativeSecretFile { secret }.into());
     }
     if has_unsafe_char(path) {
-        return Err(ForgeApiSectionError::SecretFileControlChar { secret });
+        return Err(ForgeApiSectionError::SecretFileControlChar { secret }.into());
     }
-    let git = config.forge.as_ref().and_then(|forge| forge.git.as_ref());
-    // The model key too, although ADR-0040 names only the git secret: the project owner decided
-    // that it must never go to the forge.
-    let proxy = config.model_proxy.as_ref();
-    let model = proxy.and_then(|proxy| proxy.gateway.as_ref());
-    let taken = [
-        ("forge.git", git.map(|git| &git.secret)),
-        ("model_proxy.gateway", model.map(|model| &model.secret)),
-    ];
-    for (section, other) in taken {
-        let Some(other) = other else { continue };
+    for &(section, other) in taken {
         let same_file = matches!(
             config.secrets.get(other),
             Some(SecretSource::File(file)) if folded(file) == folded(path)
         );
         if other == name || same_file {
-            return Err(ForgeApiSectionError::TakenSecret { secret, section });
+            return Err(RouteError::Taken { secret, section });
         }
     }
     Ok(path.clone())
@@ -353,8 +411,9 @@ impl ApiPlan {
             .map(|(index, (operation, path))| {
                 let method = operation.method.wire_name();
                 Route {
-                    name: format!("api-{index}-{}", method.to_ascii_lowercase()).into(),
-                    gateways: LISTENER,
+                    name: format!("{}-{index}-{}", self.listener, method.to_ascii_lowercase())
+                        .into(),
+                    gateways: &self.listener,
                     matches: [Match {
                         path: path.clone(),
                         method,
@@ -392,15 +451,22 @@ impl ApiPlan {
     }
 }
 
+/// The API plans in output order: `forge.api`, then the endpoints by name.
+pub(crate) fn all<'a>(api: Option<&'a ApiPlan>, endpoints: &'a [EndpointPlan]) -> Vec<&'a ApiPlan> {
+    api.into_iter()
+        .chain(endpoints.iter().map(|endpoint| &endpoint.api))
+        .collect()
+}
+
 /// The git routes, then the API routes; `None` when there are none.
 pub(crate) fn routes<'a>(
     git: Option<&'a GitRoutePlan>,
-    api: Option<&'a ApiPlan>,
+    apis: &[&'a ApiPlan],
 ) -> Option<Vec<Route<'a>>> {
     let routes: Vec<Route<'a>> = git
         .into_iter()
         .flat_map(GitRoutePlan::routes)
-        .chain(api.into_iter().flat_map(ApiPlan::routes))
+        .chain(apis.iter().flat_map(|api| api.routes()))
         .collect();
     (!routes.is_empty()).then_some(routes)
 }
@@ -411,8 +477,9 @@ pub(crate) struct Gateways<'a> {
     models: Listener<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     git: Option<Listener<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api: Option<Listener<'a>>,
+    /// `api`, then `endpoint-<name>`: the order of the keys.
+    #[serde(flatten)]
+    apis: BTreeMap<&'a str, Listener<'a>>,
 }
 
 #[derive(Serialize)]
@@ -422,8 +489,8 @@ struct Listener<'a> {
     bind_address: &'a str,
 }
 
-impl Gateways<'_> {
-    pub(crate) fn loopback(models: u16, git: Option<u16>, api: Option<u16>) -> Self {
+impl<'a> Gateways<'a> {
+    pub(crate) fn loopback(models: u16, git: Option<u16>, apis: &[&'a ApiPlan]) -> Self {
         let listener = |port| Listener {
             port,
             bind_address: "127.0.0.1",
@@ -431,7 +498,10 @@ impl Gateways<'_> {
         Self {
             models: listener(models),
             git: git.map(listener),
-            api: api.map(listener),
+            apis: apis
+                .iter()
+                .map(|api| (api.listener.as_str(), listener(api.engine.port)))
+                .collect(),
         }
     }
 }
