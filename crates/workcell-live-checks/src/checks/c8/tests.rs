@@ -408,6 +408,9 @@ fn workflows_pass_the_parser() {
         workflow!("c10-agent"),
         workflow!("c10-later"),
         workflow!("c10-setup"),
+        workflow!("c11-calls"),
+        workflow!("c11-reach"),
+        workflow!("c11-unlisted"),
     ];
     for yaml in all {
         workcell_engine::parse_workflow(yaml).unwrap();

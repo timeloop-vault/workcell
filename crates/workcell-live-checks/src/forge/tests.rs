@@ -205,6 +205,22 @@ pub(super) mod served {
         }
     }
 
+    #[test]
+    fn a_second_authorization_header_is_refused_beside_the_right_one() {
+        let forge = start(TempDir::new("two-authorizations"));
+        let right = format!("Bearer {}", api_token());
+        let other = "Bearer x";
+        let path = "/api/v1/repos/acme/allowed/pulls/3/reviews";
+        let ask = |value: &str| forge.send("GET", path, Some(value), "").0;
+        assert_eq!(ask(&right), 200);
+        for (first, second) in [(right.as_str(), other), (other, right.as_str())] {
+            // `send` writes the value as it is, so this is a second header line.
+            let both = format!("{first}\r\nAuthorization: {second}");
+            assert_eq!(ask(&both), 401, "{first} then {second}");
+        }
+        forge.log_has_no_credential();
+    }
+
     /// These exact lines are what check 9's log parser is tested with (`checks/c9/tests.rs`).
     #[test]
     fn only_the_expected_credential_is_served_and_every_request_is_logged() {

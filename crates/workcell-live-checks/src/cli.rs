@@ -456,7 +456,7 @@ fn check(args: &[String]) -> Result<u8, Failure> {
         .parse()
         .ok()
         .and_then(|n| checks::body(n, &mut CheckContext::new(&settings, &secrets, &mut out)))
-        .ok_or_else(|| usage("check needs a number from 1 to 10"))?;
+        .ok_or_else(|| usage("check needs a number from 1 to 11"))?;
     println!("{}", verdict.result_line());
     Ok(verdict.status.exit_code())
 }

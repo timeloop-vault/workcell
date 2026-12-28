@@ -4,13 +4,13 @@
 use crate::settings::{Bed, Mode};
 use crate::verdict::{Status, Verdict};
 
-/// Check 4 makes the session directory that 2, 3 and 5 look at; check 7 restarts serve, so 8, 9
-/// and 10 run before it.
-pub const RUN_ORDER: [u8; 10] = [1, 4, 2, 3, 5, 6, 8, 9, 10, 7];
+/// Check 4 makes the session directory that 2, 3 and 5 look at; check 7 restarts serve, so 8 to
+/// 11 run before it.
+pub const RUN_ORDER: [u8; 11] = [1, 4, 2, 3, 5, 6, 8, 9, 10, 11, 7];
 
-pub const CHECKS: u8 = 10;
+pub const CHECKS: u8 = 11;
 
-/// The statuses of checks 1 to 10, at index 0 to 9.
+/// The statuses of checks 1 to 11, at index 0 to 10.
 pub type Statuses = [Option<Status>; CHECKS as usize];
 
 #[must_use]
@@ -31,6 +31,7 @@ pub fn name(n: u8, mode: Mode) -> &'static str {
         8 => "command step (run: shell)",
         9 => "forge git route and command step profiles",
         10 => "`.git` protection in agent steps",
+        11 => "HTTP step (call: http) through the forge API route",
         _ => "no such check",
     }
 }
@@ -119,7 +120,7 @@ impl Tally {
     }
 }
 
-/// The summary lines, checks 1 to 10.
+/// The summary lines, checks 1 to 11.
 #[must_use]
 pub fn lines(statuses: &Statuses, mode: Mode) -> Vec<String> {
     let mut lines: Vec<String> = (1..=CHECKS)
@@ -149,7 +150,7 @@ mod tests {
     const PASS: Option<Status> = Some(Status::Pass);
 
     fn with(n: u8, status: Option<Status>) -> Statuses {
-        let mut statuses = [PASS; 10];
+        let mut statuses = [PASS; 11];
         statuses[usize::from(n - 1)] = status;
         statuses
     }
@@ -158,7 +159,7 @@ mod tests {
     fn exit_codes_in_both_modes() {
         let code = |statuses: &Statuses, mode| Tally::of(statuses, mode).exit_code();
         for mode in [Mode::Claude, Mode::Opencode] {
-            assert_eq!(code(&[PASS; 10], mode), 0);
+            assert_eq!(code(&[PASS; 11], mode), 0);
             assert_eq!(code(&with(2, Some(Status::NotRun)), mode), 3);
             assert_eq!(code(&with(5, Some(Status::Fail)), mode), 1);
             assert_eq!(code(&with(3, None), mode), 1);
@@ -172,21 +173,21 @@ mod tests {
     }
 
     #[test]
-    fn summary_lists_one_to_ten() {
+    fn summary_lists_one_to_eleven() {
         let lines = lines(&with(5, Some(Status::NotRun)), Mode::Claude);
-        assert_eq!(lines.len(), 12);
+        assert_eq!(lines.len(), 13);
         assert_eq!(
             lines[0],
             "CHECK 1  PASS     token injection and a real upstream answer"
         );
         assert!(lines[4].starts_with("CHECK 5  NOT RUN  "));
-        assert_eq!(lines[10], "failures: 0, not run (excluding check 5): 0");
-        assert_eq!(lines[11], "exit code: 0");
+        assert_eq!(lines[11], "failures: 0, not run (excluding check 5): 0");
+        assert_eq!(lines[12], "exit code: 0");
     }
 
     #[test]
-    fn check_7_runs_last_and_9_and_10_before_it() {
-        assert_eq!(RUN_ORDER, [1, 4, 2, 3, 5, 6, 8, 9, 10, 7]);
+    fn check_7_runs_last_and_9_to_11_before_it() {
+        assert_eq!(RUN_ORDER, [1, 4, 2, 3, 5, 6, 8, 9, 10, 11, 7]);
     }
 
     #[test]
@@ -209,7 +210,7 @@ mod tests {
         ));
         assert!(skipped(5, Bed::Pod, Mode::Opencode, "real", None));
         assert!(!skipped(5, Bed::Pod, Mode::Opencode, "", PASS));
-        for n in [2, 3, 6, 7, 8, 9, 10] {
+        for n in [2, 3, 6, 7, 8, 9, 10, 11] {
             assert!(!skipped(n, Bed::Pod, Mode::Claude, "placeholder", None));
         }
         let text = skip(1, Bed::Pod, Mode::Claude, "", None).unwrap().sentence;

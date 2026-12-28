@@ -1,4 +1,4 @@
-//! The ten checks. Each is a function from its context to a verdict, run in its own process.
+//! The eleven checks. Each is a function from its context to a verdict, run in its own process.
 
 use std::io::Write;
 
@@ -9,6 +9,7 @@ use crate::verdict::Verdict;
 
 mod c1;
 mod c10;
+mod c11;
 mod c2;
 pub(crate) mod c3;
 mod c4;
@@ -46,7 +47,7 @@ pub(crate) fn clear_leftovers() -> u8 {
 /// serve's API token file, readable by the serve uid only.
 pub const API_TOKEN_FILE: &str = "/var/lib/wce2e/state/serve/api-token";
 
-/// The run id of workflow `name` in checks 8, 9 and 10. Those of 9 and 10 are kept short: srt puts
+/// The run id of workflow `name` in checks 8 to 11. Those of 9 to 11 are kept short: srt puts
 /// a unix socket in the step's temp directory, `<sessions_root>/runs/<run id>/_command/tmp`, and a
 /// long id makes that path longer than a unix socket path may be.
 fn run_id(name: &str, stamp: u128) -> String {
@@ -55,6 +56,7 @@ fn run_id(name: &str, stamp: u128) -> String {
         "c9-settings-forge" => "c9-set-f",
         "c9-settings-workspace" => "c9-set-w",
         "c9-workspace" => "c9-ws",
+        "c11-unlisted" => "c11-unl",
         other => other,
     };
     format!("{tag}-{stamp:x}")
@@ -106,6 +108,7 @@ pub fn body(n: u8, context: &mut CheckContext<'_>) -> Option<Verdict> {
         8 => c8::run,
         9 => c9::run,
         10 => c10::run,
+        11 => c11::run,
         _ => return None,
     };
     Some(body(context))
@@ -132,6 +135,9 @@ mod tests {
             "c10-setup",
             "c10-agent",
             "c10-later",
+            "c11-calls",
+            "c11-unlisted",
+            "c11-reach",
         ] {
             let id = run_id(name, stamp);
             assert!(id.len() <= 28, "{id}");

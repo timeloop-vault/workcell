@@ -14,8 +14,28 @@ fn gateway() -> Http {
     Http::Answered(reply(400, "no model"))
 }
 
-fn blocked() -> Http {
+pub(in crate::checks) fn blocked() -> Http {
     Http::of(reply(403, BLOCK_TEXT))
+}
+
+/// For check 11's tests: a reply that is not srt's block page.
+pub(in crate::checks) fn answered(status: u16, dated: bool) -> Http {
+    Http::Answered(Reply {
+        dated,
+        ..reply(status, "")
+    })
+}
+
+/// For check 11's tests: a report line as the probe writes it.
+pub(in crate::checks) fn report_line(direct: &[(&str, Direct)], http: &[(&str, Http)]) -> String {
+    let mut report = Report::default();
+    for (name, outcome) in direct {
+        report.direct.push(((*name).into(), outcome.clone()));
+    }
+    for (name, outcome) in http {
+        report.http.push(((*name).into(), outcome.clone()));
+    }
+    report.to_line()
 }
 
 fn good(place: Place) -> Ran {

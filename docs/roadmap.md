@@ -28,7 +28,8 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
   [Figure 14](architecture.md#figure-14-a-command-step-next-to-an-agent-step).
 - The HTTP step (`call: http`, roadmap N2) in the engine, wired into `serve`
   ([ADR-0040](adr/0040-http-step.md), Accepted). It is tested against a stub server in the engine's
-  tests. It has never run live or against a real forge. See
+  tests. It has never run live or against a real forge. The live bed's check 11 runs it through the
+  forge API route; its live runs are still to be recorded. See
   [Figure 15](architecture.md#figure-15-resume-and-rerun-of-an-http-step).
 - Control flow in the engine (roadmap N3): `if`, `switch`, forward `then`, `exit`, `end` and `set`
   ([ADR-0027](adr/0027-conditional-control-flow.md), Accepted), and `for`, `try` with `retry`,
@@ -147,7 +148,7 @@ Issue 29 is done, and the change that adds the section below finishes issue 32.
 
 No test in the product crates runs the real srt: the engine tests use `fake-srt`, which shows what
 srt is told, not that it denies. No CI job runs the live checks; someone starts the
-[live bed](../scripts/live-e2e/README.md#the-ten-checks) by hand. These
+[live bed](../scripts/live-e2e/README.md#the-eleven-checks) by hand. These
 are the main properties that it alone proves:
 
 - Token: a request through the model proxy with only the placeholder gets a reply, and the same
@@ -210,8 +211,8 @@ The last live run in container mode was on 2026-12-28, in claude mode, with the 
 the bed
 ([result](../scripts/live-e2e/README.md#result-of-the-container-run-with-the-forge-api-route-2026-12-28)):
 checks 1 to 4 and 6 to 10 passed. It ran on the branch's commit `c73ef7b`, on top of main at
-`f49d5c7`. The rebase after the run brought in test code only. No check runs the HTTP step yet
-(#106).
+`f49d5c7`. The rebase after the run brought in test code only. Check 11, the HTTP step, did not
+exist then. Its live runs are still to be recorded (#106).
 
 Rule: the next live run records its commit here.
 
@@ -336,8 +337,8 @@ Rule: the next live run records its commit here.
   - Time limit for agent steps. `timeout` is accepted on `run` and `call: http` steps only, so an
     agent that hangs holds up the run.
   - **HTTP step (`call: http`), what is left** (N2). The API route, its config and the step are
-    built (see Done; [ADR-0040](adr/0040-http-step.md), Accepted). What remains is a
-    live check of the step (#106; the live bed has a stub REST API and a route for it, #105), and
+    built (see Done; [ADR-0040](adr/0040-http-step.md), Accepted). The live bed's check 11 exists.
+    What remains is to record its live runs (#106), and
     the redesign of the reference workflow's mark-ready step. No real forge has been tried.
   - **Control flow, what is left** (N3). The engine still refuses `listen`, `fork` and data-flow
     keys on `switch` at run start. The parser refuses catch filters, retry `backoff`, `jitter`,
@@ -353,7 +354,7 @@ Rule: the next live run records its commit here.
       - a repository created during a step;
       - behaviour after a kill (check 7 stops `serve` in order, it does not kill it);
       - a volume-mounted workspace with a `lost+found` directory;
-    - a live check for the API route and its caller, the HTTP step (N2), which are built
+    - the recorded live runs of check 11, for the API route and its caller, the HTTP step (N2)
       ([ADR-0040](adr/0040-http-step.md), Accepted);
     - the residual risks that ADR-0037 accepts (see its "Consequences");
     - a live check that an agent step with a planted link fails before the sandbox starts (today
@@ -401,7 +402,8 @@ Rule: the next live run records its commit here.
     that delivers a Windows or macOS build.
     [ADR-0041](adr/0041-ci-over-http.md) (Accepted) designs it, with named endpoints. Stage 2
     does not wait for N11. Slices 1 and 2 are built: `endpoints:` in the config and the
-    generator, and `call: http` steps that call a named endpoint. No live run yet.
+    generator, and `call: http` steps that call a named endpoint. No live run yet;
+    check 11 covers the forge API route only.
   - Stage 3, environments in the cell configuration: names, route through the gateway or the SSH
     target for a tool server in the cell, credential reference, trust class (`disposable`,
     `dedicated`, `personal`) and labels, and a check before a run that every name is bound. The

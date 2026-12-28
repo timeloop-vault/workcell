@@ -242,10 +242,12 @@ async fn handle(State(forge): State<Arc<Forge>>, request: Request) -> Response {
     } else {
         &forge.expected
     };
-    let authorized = parts
-        .headers
-        .get(AUTHORIZATION)
-        .is_some_and(|value| value.as_bytes() == expected.as_bytes());
+    // Exactly one value: a client's header forwarded beside the injected one is refused.
+    let mut values = parts.headers.get_all(AUTHORIZATION).iter();
+    let authorized = values
+        .next()
+        .is_some_and(|value| value.as_bytes() == expected.as_bytes())
+        && values.next().is_none();
     let response = if is_api {
         api::answer(authorized, &parts, body).await
     } else if authorized {

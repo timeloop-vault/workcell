@@ -1,4 +1,4 @@
-//! The driver: runs the ten checks and judges what they print.
+//! The driver: runs the eleven checks and judges what they print.
 
 use std::io::Write;
 
@@ -342,7 +342,7 @@ mod tests {
             assert!(!args.join(" ").contains("example"));
             assert_eq!(
                 args.contains(&"run-1".to_owned()),
-                [2, 3, 5, 6, 8, 9, 10, 7].contains(n)
+                [2, 3, 5, 6, 8, 9, 10, 11, 7].contains(n)
             );
             assert_eq!(stdin.starts_with("upstream="), *n == 1);
             assert_eq!(stdin.starts_with("key-pattern="), *n == 2);
@@ -358,7 +358,7 @@ mod tests {
         let mut fake = Fake::default();
         let (code, out) = drive(Mode::Claude, "placeholder", &mut fake);
         assert_eq!(code, 3);
-        assert_eq!(order(&fake), [2, 3, 6, 8, 9, 10, 7]);
+        assert_eq!(order(&fake), [2, 3, 6, 8, 9, 10, 11, 7]);
         assert_eq!(fake.removed, 1);
         assert!(out.contains("CHECK 4: NOT RUN - the Secret holds the placeholder token"));
 
@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(code, 1);
         assert_eq!(order(&fake), [1, 4]);
         assert!(out.contains("CHECK 4: FAIL - the check's process group could not be confirmed"));
-        for n in [2, 3, 5, 6, 8, 9, 10, 7] {
+        for n in [2, 3, 5, 6, 8, 9, 10, 11, 7] {
             assert!(
                 out.contains(&format!("CHECK {n}: FAIL - not started:")),
                 "{n}"

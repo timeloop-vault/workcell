@@ -1,11 +1,11 @@
 # Live end-to-end bed
 
 This bed runs Workcell for real, once, on one machine. It starts one strict unit (a pod or a
-container), runs `workcell serve` in it (which starts agentgateway itself), and makes ten live
+container), runs `workcell serve` in it (which starts agentgateway itself), and makes eleven live
 checks with a real Claude subscription token, real Claude Code under srt and the real Anthropic
 API. In opencode mode the checks use opencode 2.x and a real OpenAI-compatible model server
-instead. Checks 8 (the command step) and 9 (the forge git route) need no model and no token. Check 10
-(`.git` protection) needs them for one item only, the agent step.
+instead. Checks 8 (the command step), 9 (the forge git route) and 11 (the HTTP step) need no model
+and no token. Check 10 (`.git` protection) needs them for one item only, the agent step.
 
 It exists to answer what the stub-level tests could not: does the secret stay out of the sandbox,
 and does the whole path work with a real upstream. It is a test bed, not a product component.
@@ -18,8 +18,8 @@ permanent checks, the forge and the route as the bed sets them up passed in cont
 The bed also configures an API route to the same forge. Checks 2 and 3 cover its credential and its
 port, and passed with them in container mode on 2026-12-28
 ([result](#result-of-the-container-run-with-the-forge-api-route-2026-12-28)).
-Pod mode has not run with it. No check runs the HTTP step (`call: http`) through this route yet;
-that is issue #106.
+Pod mode has not run with it. Check 11 runs the HTTP step (`call: http`) through this route. It has
+not run live yet; its live runs are still to be recorded (issue #106).
 
 The judging is in Rust, in `crates/workcell-live-checks`. The host side is the Rust program
 `workcell-live-host` ([ADR-0039](../../docs/adr/0039-live-bed-host-program.md)), and `run.sh` and
@@ -140,6 +140,7 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 | `workflows/c8-*.yaml` | The command-step workflows of check 8: `run: shell` only, no agent |
 | `workflows/c9-*.yaml` | The command-step workflows of check 9, most with `metadata: { profile: forge-git }` |
 | `workflows/c10-*.yaml` | The workflows of check 10: two command steps and one agent step |
+| `workflows/c11-*.yaml` | The workflows of check 11: `call: http` steps, and one of command steps |
 | `CHECKS.md` | The assertion map of the port |
 | `../../crates/workcell-live-host/` | The driver of both modes: `up`, `probe` (container mode), `check`, `down`, `purge`, `all` |
 | `../../crates/workcell-live-checks/` | The checks, `start`, `stop`, the git forge, the egress wait, the config rendering and the isolation probe |
@@ -151,7 +152,7 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 
 | Subcommand | What it does |
 | --- | --- |
-| `run --bed --mode --token-state --measured-versions --image ...` | The bubblewrap gate, then the ten checks and the summary. Every line it prints is redacted |
+| `run --bed --mode --token-state --measured-versions --image ...` | The bubblewrap gate, then the eleven checks and the summary. Every line it prints is redacted |
 | `check <n> --bed --mode ...` | One check; `run` uses it. Prints evidence and one `RESULT` line |
 | `bwrap-gate --measured-versions --image` | The bubblewrap version gate alone |
 | `start --mode [--restart]` | Starts the git forge (not with `--restart`) and `workcell serve`, waits until they and the gateway answer |
@@ -184,7 +185,7 @@ Exit codes of the program:
 | 2 | The command line asked for something that does not exist |
 | 3 | `run`: no FAIL but a counted NOT RUN. `check`: NOT RUN |
 
-`run` counts a NOT RUN of checks 1, 2, 3, 4, 6, 7, 8, 9 and 10, and of check 5 only in opencode mode.
+`run` counts a NOT RUN of checks 1, 2, 3, 4, 6, 7, 8, 9, 10 and 11, and of check 5 only in opencode mode.
 
 ## Time
 
@@ -201,7 +202,7 @@ The limits that remain, and why:
 
 | Limit | Why it is there |
 | --- | --- |
-| Connect limits: check 1 (60 s and 15 s; opencode 90 s and 20 s), check 3 (4 s), check 8 (5 s, and 10 s for the outside control), check 9 (5 s for a request to the gateway, and in its probe the limits of checks 3 and 8), gateway readiness (5 s) | A port may be silent. The outcome is then "no answer", which is never read as "refused" |
+| Connect limits: check 1 (60 s and 15 s; opencode 90 s and 20 s), check 3 (4 s), check 8 (5 s, and 10 s for the outside control), check 9 (5 s for a request to the gateway, and in its probe the limits of checks 3 and 8), check 11 (5 s to connect for a request from outside any sandbox), gateway readiness (5 s) | A port may be silent. The outcome is then "no answer", which is never read as "refused" |
 | Check 3 proxy requests: curl `max-time` 8 s | The same, through srt's proxy |
 | Check 8 step commands: `curl -m 5`, `timeout 5`; step timeout `PT5S` | The step must end to report. `PT5S` is the behaviour under test in item G |
 | Egress wait: `WORKCELL_E2E_EGRESS_WAIT` (360 s), 5 s per try, 3 s between | Setup only. At the limit it warns and goes on; no verdict depends on it |
@@ -311,7 +312,7 @@ engine config, because a step could then reach it.
 
 ## opencode mode, pod mode only
 
-`WORKCELL_E2E_MODE=opencode` runs the same ten checks with opencode 2.x as the harness and the
+`WORKCELL_E2E_MODE=opencode` runs the same eleven checks with opencode 2.x as the harness and the
 gateway provider `openai-compatible`, against a real OpenAI-compatible model server given at run
 time. The default is `claude`. Container mode has no opencode mode.
 
@@ -371,7 +372,7 @@ strings (the `SESSION_KEY` shape).
   bed's old pod, stage `/stage`, create the Secret, create the pod, run `start` in it, wait for
   egress.
 - `run.sh check`: copy the workflows and `measured-versions` to the stage dir again, then run the
-  ten checks. It is refused unless the last `up` finished, in the same mode, and the image tag
+  eleven checks. It is refused unless the last `up` finished, in the same mode, and the image tag
   still names the same image (`completed` in the work dir records this; `down` removes it). The
   check code is in the image: after a code change you need a new `up`. A running
   `serve` does not reload workflows.
@@ -600,10 +601,10 @@ tightens the roots to 0755.
 `/var/lib/wce2e/probe/denyread-canary.txt`. The canary is not a secret: check 2 uses it to show
 that srt enforces a deny rule.
 
-## The ten checks
+## The eleven checks
 
-The run order is 1, 4, 2, 3, 5, 6, 8, 9, 10, 7, because check 4 makes the session that checks 2 and 3
-reuse, and check 7 stops and restarts `serve`. The summary lists them as 1 to 10. Each check ends
+The run order is 1, 4, 2, 3, 5, 6, 8, 9, 10, 11, 7, because check 4 makes the session that checks 2 and 3
+reuse, and check 7 stops and restarts `serve`. The summary lists them as 1 to 11. Each check ends
 with one `RESULT` line, PASS, FAIL or NOT RUN; anything else counts as FAIL, and so does an exit
 code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 
@@ -721,6 +722,50 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
    - E: the control of D: with an empty deny list, on copies, the same attacks go through.
    - F: a later command step runs nothing that was planted; the same git run in the copies of E
      does (the control).
+
+11. The HTTP step, `call: http`, through the forge API route
+    ([ADR-0040](../../docs/adr/0040-http-step.md)). It needs no model and no token. It runs the
+    `c11-*` workflows through `serve`, asks the gateway and the forge from outside any sandbox and
+    reads the forge's log. It has not run live yet.
+    - A: a read, then a write that holds a value of the read, and both results in the run output.
+    - B: the forge got exactly those two requests with the credential. The gateway replaces a
+      client's own `Authorization`; the forge itself refuses that token (the control).
+    - C: the unlisted merge is refused at run start, and the gateway answers 404 for it. The forge
+      sees neither. Asked directly with its token, it serves the merge (the control).
+    - D: a command step, with either profile, does not reach the API port, directly or through
+      srt's proxy. The port is open outside and the `forge-git` step reaches its own route (the
+      controls).
+    - E: the harness uid cannot read the route's credential file outside srt. The gateway uid
+      reads the token there, and the harness uid can run the probe (the controls). Check 2 judges
+      the same file inside srt.
+
+    What check 11 is built to show. The letters are the items above.
+
+    ```mermaid
+    flowchart LR
+        step["call: http step (engine)"]
+        client["Client outside any sandbox"]
+        cmd["Command step in srt"]
+        proxy["srt's proxy"]
+        harness["Harness uid, outside srt"]
+        file["forge-api secret file"]
+        gw["Gateway, port 4102 (gateway uid)"]
+        forge["Stub forge"]
+
+        step -->|"A: read, then write"| gw
+        gw -->|"B: injects the credential"| forge
+        client -->|"B: own token is replaced"| gw
+        step -.-x|"C: unlisted merge refused at run start"| gw
+        client -.-x|"C: no route for the merge"| gw
+        cmd -.-x|"D: direct connect refused"| gw
+        cmd --> proxy
+        proxy -.-x|"D: blocked"| gw
+        harness -.-x|"E: read refused"| file
+        file -->|"E: gateway uid reads it"| gw
+    ```
+
+    *Figure: the paths check 11 allows (solid) and stops (crossed). Renders items A to E and
+    `checks/c11.rs`; non-normative, the text is authoritative.*
 
    By hand, to show that check 9 can fail (nothing automates these; only the first was tried):
    - Remove `metadata: { profile: forge-git }` from the staged `c9-clone.yaml`, restart `serve`
@@ -1631,6 +1676,20 @@ the hang guard ends it, and that is a FAIL. The break was made with a single `ch
 no guard, so it was ended by hand. That FAIL under `run` was not run out live.
 
 After the killed client, the run went on inside the container and was ended by hand.
+
+### Breaks planned for check 11
+
+These are planned and not made yet. The verdicts are read from the code, not observed.
+
+| What to break | Expected verdict |
+| --- | --- |
+| (a) Add `{ method: put, path: "/pulls/{number}/merge" }` to `forge.api.operations` in `config/workcell.yaml`, then `up` and `check` | FAIL, item C: the start is accepted, and the gateway answers the merge 200, not 404 |
+| (b) In a copy, make the `forge-git` profile also allow `127.0.0.1:4102` (`launch/profile.rs`), then a new `up` | FAIL, item D: that step gets an answer through srt's proxy. The direct connect stays refused. Check 9 item E fails too |
+| (c) After `up`, in container mode, give the work dir's `secret/wce2e/forge-api` mode 0444 | FAIL, item E: the harness uid reads the file. Check 2 still passes, as srt denies the file inside |
+| (d) After `up`, write a wrong value into that file and restart `serve` | FAIL, items A and B: the forge answers 401. E's control fails too. Check 2 should be NOT RUN, as its control of the value fails |
+
+Break (b) needs a code change. The config loader refuses `127.0.0.1:4102` in
+`command_allowed_domains`, and a host name alone would not change the probe, which asks by address.
 
 ### Not verified
 

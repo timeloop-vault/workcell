@@ -1,0 +1,13 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c11-unlisted
+  version: 0.1.0
+do:
+  # Item C: the stub forge answers this operation, and the bed does not list it.
+  - merge:
+      call: http
+      with:
+        method: put
+        endpoint: 'forge:/pulls/{number}/merge'
+      metadata: { path: { number: '${ $workflow.input.issue }' } }

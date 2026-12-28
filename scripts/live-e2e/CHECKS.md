@@ -216,7 +216,7 @@ Taken from the tables below. The looser ones are explained above.
 | C0-13 | NOT RUN counts toward exit 3, check 5 only in opencode mode | assert | `summary::Tally::of` (`exit_codes_in_both_modes`) | equal |
 | C0-14 | exit 1 on a FAIL, else 3 on NOT RUN, else 0 | assert | `summary::Tally::exit_code` (same test) | equal |
 | C0-15 | `all`: first failure of up and check, else down's | assert | `teardown::All` (`all_runs_down_and_keeps_the_first_failure`) | equal |
-| C0-16 | run order 1, 4, 2, 3, 5, 6, 8, 9, 10, 7 | setup | `summary::RUN_ORDER`, `run::run` (`opencode_runs_all_in_order_and_redacts`) | stricter: after a process group that cannot be confirmed dead, no further check starts (`nothing_starts_beside_a_group_that_may_still_run`) |
+| C0-16 | run order 1, 4, 2, 3, 5, 6, 8, 9, 10, 11, 7 | setup | `summary::RUN_ORDER`, `run::run` (`opencode_runs_all_in_order_and_redacts`) | stricter: after a process group that cannot be confirmed dead, no further check starts (`nothing_starts_beside_a_group_that_may_still_run`) |
 | C0-17 | every saved or printed line is redacted | setup | `redact::Redactor::line` (`shapes`, `opencode_key_and_host`, `a_key_holding_a_shape_is_hidden_whole`) | stricter: the key goes first; a line that is not whole is never handed over |
 | C0-18 | a fresh API token and header file, 0600, uid 1002 | setup | `setup::start`: `token`, `token_files` (`token_and_header`) | equal |
 | C0-19 | serve answers, has a gateway child, both ready URLs answer | setup | `setup::start::wait_ready`, `readiness` (`ready_only_when_both_answer`) | changed (looser): no 70 tries; waits until both answer 200 or a process is gone |
@@ -623,7 +623,7 @@ gateway answers 404 for is served by the forge itself with the credential, so th
 gateway's doing. G: the step reaches its own route with the same probe that is refused elsewhere,
 and every refused port is open outside. H: B passed in the same run, so the route works when the
 profile asks for it, and every probed port is open outside. I: under srt with explicit allow lists, adding an entry makes the refused
-target reachable. Bed-level break tests, to be run by hand (see [README.md](README.md#the-ten-checks)):
+target reachable. Bed-level break tests, to be run by hand (see [README.md](README.md#the-eleven-checks)):
 remove the `metadata` line from `c9-clone.yaml` (B must FAIL); remove the `forge` section from the
 config (the check must FAIL and say why); add `git-route.workcell.internal:4101` to
 `command_allowed_domains` in the staged `engine.json` (E must FAIL). After editing a staged file,
@@ -747,6 +747,36 @@ engine's `command.rs`.
 | C10-23 | a workspace command step writes `.git/config` (command steps carry no `.git` rule) | info | `probe::later` | new |
 | C10-24 | a submodule's `commondir` and `config.worktree` are not in the plan (residual risk 11) | info | the exact deny lists in `a_marker_planted_above_a_submodule_does_not_hide_it` and `a_config_planted_above_a_submodule_keeps_it_protected` | dropped: the live check no longer prints this line |
 | C10-25 | the workspace holds the same entries after as before (names at its top level; a workspace that was not there is removed again), and the check's two directories are gone | setup | `Bed::clean`, `judge_left` | new: a leftover is a FAIL, as a repository left in the workspace would be in a later agent step's reach |
+
+## Check 11: the HTTP step through the forge API route
+
+What check 11 does not repeat: check 2 judges that `forge-api` cannot be read inside srt, and check
+3 judges that port 4102 is not reached from the agent's sandbox. Check 11 adds the command step, and
+the harness uid outside srt. Each protection has a control inside the check. The planned
+[bed-level breaks](README.md#breaks-planned-for-check-11) are not made yet.
+
+**Not run live yet.** The verdict logic is in pure functions, with unit tests in
+`checks/c11/tests.rs`.
+
+Code: `checks/c11.rs`, `checks/c11/judge.rs`, `checks/shared.rs`, workflows `c11-*.yaml`; item D
+uses check 3's probe. The check runs as root; the event log's API token is read as uid 1002, the
+forge's log as uid 1003, the secret file as uid 1001 (control) and uid 1000 (E).
+
+| Row | What it asserts | Kind | Function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C11-01 | the engine config has `forge_api` on port 4102, else FAIL with the reason | setup | `routed_base` | new |
+| C11-02 | a `call: http` read, then a write holding a value of the read, and both answers in the run output | assert A | `judge_calls`, `c11-calls.yaml` (`a_the_output_holds_both_answers`) | new |
+| C11-03 | the forge gained exactly the read and the write, each with `auth=yes` | assert B | `judge_calls_logged` (`b_the_forge_got_the_read_and_then_the_write_and_nothing_else`) | new |
+| C11-04 | a listed read with a fake token at the gateway is 200, and the forge saw the credential | assert B | `judge_replaced` (`b_the_gateway_replaces_a_clients_token`) | new |
+| C11-05 | the forge itself answers that token 401 | control B | `judge_fake_direct` (`b_control_the_forge_itself_refuses_the_fake_token`) | new |
+| C11-06 | `serve` refuses `c11-unlisted` with 422 `workflow_not_runnable`, naming the unlisted operation, and the forge gains nothing | assert C | `judge_refused`, `c11-unlisted.yaml` (`c_the_start_is_refused_for_the_unlisted_operation_only`) | new |
+| C11-07 | the gateway answers the merge 404, and the forge gains nothing | assert C | `judge_gateway_merge` (`c_the_gateway_has_no_route_for_the_merge`) | new |
+| C11-08 | the forge itself serves the merge with its token and logs it | control C | `judge_merge_control` (`c_control_the_forge_itself_serves_and_logs_the_merge`) | new |
+| C11-09 | in a workspace step and a `forge-git` step, 127.0.0.1:4102 is refused directly and blocked by srt's proxy | assert D | `judge_reach`, `judge_way`, `c11-reach.yaml` (`d_each_way_of_each_step_is_judged`) | new |
+| C11-10 | the port is open outside any sandbox, and the `forge-git` step reaches its own route (404) | control D | `judge_reach` (`d_control_the_route_is_open_outside_any_sandbox`, `d_control_the_forge_git_step_reaches_its_own_route`) | new |
+| C11-11 | the harness uid's read of the file, outside srt, ends in the probe's refusal | assert E | `judge_secret` (`e_the_harness_uid_cannot_read_the_credential_file`) | new |
+| C11-12 | uid 1001 reads the forge's API token there, and uid 1000 can run the probe | control E | `judge_secret` (`e_controls_the_file_holds_the_token_and_the_harness_uid_runs_the_probe`) | new |
+| C11-13 | no run, an interrupted run, no answer, an unreadable log or no probe report | notrun | `not_completed`, `judge_gained`, `judge_way` (`a_and_b_need_a_completed_run`, `d_needs_a_completed_run_and_a_report_of_each_step`) | new. A run that failed is FAIL |
 
 ## Setup, scripts and cleanup (G)
 
@@ -892,8 +922,8 @@ New rows: the old scripts had no forge. These are setup of the bed; check 9 and 
 judge the route. **G-FG-01 to G-FG-10 passed in container mode on 2026-12-23 and in pod mode on
 2026-12-24. G-FG-11 to G-FG-14, for the API route, were set up in container mode on 2026-12-28, not
 yet in pod mode. The refusals of G-FG-12 and G-FG-13 are shown by unit tests only.** Unit tests are in
-`forge/tests.rs`, `forge/api/tests.rs` and the test module of `setup/forge.rs`. No check runs the
-HTTP step through the API route yet (issue #106).
+`forge/tests.rs`, `forge/api/tests.rs` and the test module of `setup/forge.rs`. Check 11 runs the
+HTTP step through the API route; its live runs are still to be recorded (issue #106).
 
 | Row | What it asserts | Kind | Rust or shell function, test | Verdict and why |
 | --- | --- | --- | --- | --- |

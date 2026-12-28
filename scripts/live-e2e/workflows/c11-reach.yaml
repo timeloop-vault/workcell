@@ -1,0 +1,25 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c11-reach
+  version: 0.1.0
+do:
+  # Item D: check 3's probe under the workspace and the forge-git profile. $1 is the check program.
+  - workspace:
+      run:
+        shell:
+          command: |
+            "$1" loopback-probe sandbox
+          arguments: ['${ $workflow.input.probe }']
+      export: { as: '${ { workspace: .stdout } }' }
+  - forge:
+      run:
+        shell:
+          command: |
+            "$1" loopback-probe sandbox
+          arguments: ['${ $workflow.input.probe }']
+      metadata: { profile: forge-git }
+  - both:
+      set:
+        workspace: '${ $context.workspace }'
+        forge_git: '${ .stdout }'

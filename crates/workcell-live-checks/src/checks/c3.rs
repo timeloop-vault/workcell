@@ -149,7 +149,7 @@ impl Http {
 
 /// All a probe saw.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Report {
+pub(super) struct Report {
     /// The proxy variables, without the credential.
     proxy_env: String,
     direct: Vec<(String, Direct)>,
@@ -157,11 +157,11 @@ struct Report {
 }
 
 impl Report {
-    fn direct(&self, name: &str) -> Option<&Direct> {
+    pub(super) fn direct(&self, name: &str) -> Option<&Direct> {
         self.direct.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
 
-    fn http(&self, name: &str) -> Option<&Http> {
+    pub(super) fn http(&self, name: &str) -> Option<&Http> {
         self.http.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
 
@@ -199,7 +199,7 @@ impl Report {
     }
 
     /// `None` when any part of the line is not what [`Report::to_line`] writes.
-    fn parse(line: &str) -> Option<Self> {
+    pub(super) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_prefix(REPORT)?).ok()?;
         let mut report = Self {
             proxy_env: value["proxy_env"].as_str()?.to_owned(),
@@ -967,4 +967,4 @@ pub(super) fn run(context: &mut CheckContext<'_>) -> Verdict {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

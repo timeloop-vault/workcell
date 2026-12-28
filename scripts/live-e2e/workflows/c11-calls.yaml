@@ -1,0 +1,26 @@
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c11-calls
+  version: 0.1.0
+do:
+  # Item A: a read, then a write whose body holds what the read said and a text of this run.
+  - read:
+      call: http
+      with:
+        method: get
+        endpoint: 'forge:/commits/{sha}/check-runs'
+      metadata: { path: { sha: '${ $workflow.input.sha }' } }
+      export: { as: '${ { read: . } }' }
+  - write:
+      call: http
+      with:
+        method: post
+        endpoint: 'forge:/issues/{number}/comments'
+        body:
+          body: '${ "\($context.read.check_runs[0].conclusion) \($context.read.check_runs[0].head_sha) \($workflow.input.text)" }'
+      metadata: { path: { number: '${ $workflow.input.issue }' } }
+  - both:
+      set:
+        read: '${ $context.read }'
+        write: '${ . }'
