@@ -1,6 +1,6 @@
 # 0041. CI over HTTP: named endpoints and a watched run
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-28
 
 ## Context
@@ -265,7 +265,8 @@ It has `onResume: rerun`, because a cancel is safe to repeat.
 **A restart of `serve` while polling.** On resume the start step replays from the log and is not
 sent again. Completed loop passes replay, the status `get` runs again, and a running `wait` starts
 again in full (ADR-0028), which costs at most one poll interval. So this design does not need
-durable waits (N11), although the roadmap lists N11 as a dependency of stage 2.
+durable waits (N11), although the roadmap listed N11 as a dependency of stage 2 until this ADR was
+accepted.
 
 ### 5. The commit
 
@@ -499,9 +500,8 @@ Which accepted ADRs this extends or departs from. None is superseded.
 | ADR-0038, section 8, "The forge token and workflow files" | Decides the point it left open: the cell's forge token gets no right to write them. |
 | ADR-0024, section 5 | The rule "on no sandbox's allow-list" is extended to every endpoint listener. |
 
-When this ADR is accepted, ADR-0033 and ADR-0040 each get a dated `Amended:` line that names it, as
-the [ADR index](README.md) describes. They are not edited in this change. The roadmap's stage 2
-line "Depends on N2, N5 and N11" then drops N11.
+ADR-0033 and ADR-0040 each carry a dated `Amended:` line that names this ADR, as the
+[ADR index](README.md) describes. The roadmap's stage 2 no longer lists N11 as a dependency.
 
 ## To measure on a real runner
 

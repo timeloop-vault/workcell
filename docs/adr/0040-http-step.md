@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-12-27
 - Amended: 2026-12-28, by the finding on assumption 1 (see "Measured in slice 2").
+- Amended: 2026-12-28 (ADR-0041, Accepted: adds endpoint names beside `forge` and designs CI
+  start)
 
 ## Context
 

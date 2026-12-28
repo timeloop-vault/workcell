@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-23
+- Amended: 2026-12-28 (ADR-0041, Accepted: differs from decisions 7, 9 and 11 for CI endpoints,
+  as its table says; restart handling there does not need durable waits)
 
 Nothing in this ADR is built or tested on a machine. It is a target design. The design document
 [Platforms and hardware](../platforms-and-hardware.md) holds the full evidence, sources, option

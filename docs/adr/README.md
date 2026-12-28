@@ -57,7 +57,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0038 | [Remote tools: Workcell builds the route, not the tool server](0038-remote-tools-workcell-builds-the-route.md) | Accepted | 2026-12-23 |
 | 0039 | [Live bed host program: a Rust crate that runs as root on the host](0039-live-bed-host-program.md) | Accepted | 2026-12-24 |
 | 0040 | [The HTTP step: `call: http`](0040-http-step.md) | Accepted | 2026-12-27 |
-| 0041 | [CI over HTTP: named endpoints and a watched run](0041-ci-over-http.md) | Proposed | 2026-12-28 |
+| 0041 | [CI over HTTP: named endpoints and a watched run](0041-ci-over-http.md) | Accepted | 2026-12-28 |
 
 ## Status vocabulary
 
