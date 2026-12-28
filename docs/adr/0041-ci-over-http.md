@@ -20,7 +20,7 @@ State on `main` at 3593cac:
 
 - ADR-0040 slices 1 to 3 are landed (parser, API route, client and run-start checks).
 - Slice 4 (running the step) and slice 5 (live check) are not built, so `call: http` is still
-  refused at run start.
+  refused at run start. Slice 4 landed afterwards, as 14c49f2, and `call: http` now runs.
 - There is no run cancel API, no run-level time limit and no recorded trust class.
 - The endpoint name `forge` is one constant with one config slot.
 - Pushing is a command step under the `forge-git` profile. Its result carries standard output
@@ -326,7 +326,7 @@ authoritative.
 
 | Plain workflow | Engine support |
 |---|---|
-| Existing step kinds, once ADR-0040 slice 4 runs the step: the push step's commit id from its standard output, start, find again, poll with `for`, `while` and `wait`, the early 404 with `try` and `retry`, the poll budget with `if`, cancel, reading jobs and artifacts (not annotations), and the commit comparison with `error()` in a `set` step. | (a) Named endpoints (section 3) in the generator, `engine.json`, the loader and the run-start check. (b) The trust class, recorded in run status and `step_started`. |
+| Existing step kinds, with `call: http` run by ADR-0040 slice 4: the push step's commit id from its standard output, start, find again, poll with `for`, `while` and `wait`, the early 404 with `try` and `retry`, the poll budget with `if`, cancel, reading jobs and artifacts (not annotations), and the commit comparison with `error()` in a `set` step. | (a) Named endpoints (section 3) in the generator, `engine.json`, the loader and the run-start check. (b) The trust class, recorded in run status and `step_started`. |
 
 No `raise` is needed: the parser refuses it, and `error()` is enough.
 
@@ -336,10 +336,11 @@ below; and `and`, `last` and `ltrimstr` behave as in jq. The expression language
 expressions are not loaded ([ADR-0025](0025-run-input-step-results-and-expressions.md)), so the
 example uses `startswith`, `ltrimstr`, `rtrimstr` and `split`.
 
-This design needs ADR-0040 slice 4 to make a caught failure of a `call: http` step replay on a
-rerun, as caught failures of other kinds do. Otherwise a caught start would be sent again.
+This design needs a caught failure of a `call: http` step to replay on a rerun, as caught failures
+of other kinds do. Otherwise a caught start would be sent again. ADR-0040 slice 4 does this
+(14c49f2).
 
-A sketch, not run; `call: http` is not executable yet:
+A sketch, not run; named endpoints such as `build` are not built yet:
 
 ```yaml
 do:
@@ -526,12 +527,12 @@ Each slice stays within the "Change size" limits of [AGENTS.md](../../AGENTS.md)
 | # | Slice | Crates | Needs | Verified by |
 |---|---|---|---|---|
 | 1 | `endpoints` in the config model and generator: the checks of section 3, one listener and route set per endpoint, a fixture, and a real-agentgateway test that two API listeners do not serve each other's paths or credentials | workcell-config | ADR-0040 slice 2 (landed) | `just check`, `just outside-tests` |
-| 2 | The `engine.json` endpoint map and trust class, the loader checks, the run-start check and the client by endpoint name | workcell-engine | Slice 1's `engine.json` shape, and ADR-0040 slice 4 (which wires the run-start checks in `serve`) | `just check` |
+| 2 | The `engine.json` endpoint map and trust class, the loader checks, the run-start check and the client by endpoint name | workcell-engine | Slice 1's `engine.json` shape, and ADR-0040 slice 4 (landed; it wires the run-start checks in `serve`) | `just check` |
 | 3 | The trust class in `step_started` and run status | workcell-engine, workcell | Slice 2 | `just check` |
 | 4 | The example workflow as a fixture, run against a stub CI server in engine integration tests: start, early 404, poll, poll budget and cancel, unknown start with lookup (one, none, two), resume in mid-poll, commit mismatch, the commit id from a stubbed push step. An operator page `docs/ci-over-http.md` with the expectations of section 1 | workcell-engine (tests), docs | Slice 3 | `just check`, `just stress` |
 | 5 | A stub CI server in the live bed, then one real run by the operator on a pushed commit, with the commit id from the push step | workcell-live-checks | ADR-0040 slice 5 | the live bed |
 
 Slice 1 can start now. Slice 4 confirms the assumptions of section 6.
-`gateway.rs` and `parse.rs` are on the file size allowlist, so slices add new modules. This design
-needs ADR-0040 slice 4 to make a caught failure of a `call: http` step replay on a rerun, as caught
-failures of other kinds do; otherwise a caught start would be sent again.
+`gateway.rs` and `parse.rs` are on the file size allowlist, so slices add new modules.
+ADR-0040 slice 4, landed as 14c49f2, makes a caught failure of a `call: http` step replay on a
+rerun, which this design needs.
