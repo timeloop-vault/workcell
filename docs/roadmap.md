@@ -391,6 +391,8 @@ Rule: the next live run records its commit here.
     gateway, not a wider forge token. For a run that holds secrets, the CI definition is outside
     the agent's control. Depends on N2, N5 and N11. It needs neither spike. It is the first stage
     that delivers a Windows or macOS build.
+    [ADR-0041](adr/0041-ci-over-http.md) (Proposed) designs it. It proposes named endpoints,
+    and that stage 2 does not wait for N11.
   - Stage 3, environments in the cell configuration: names, route through the gateway or the SSH
     target for a tool server in the cell, credential reference, trust class (`disposable`,
     `dedicated`, `personal`) and labels, and a check before a run that every name is bound. The
