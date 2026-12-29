@@ -371,8 +371,9 @@ fn probes() {
     assert!(probe_main(&args("other", "1")).is_err());
     assert!(probe_main(&args("env-names", "self")).is_err());
     assert!(probe_main(&args("token", "no-such-file")).is_err());
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port().to_string();
+    let claim = workcell_testkit::claim_port();
+    let _listener = std::net::TcpListener::bind(claim.addr()).unwrap();
+    let port = claim.port().to_string();
     assert_eq!(probe_main(&args("connect", &port)), Ok("open".into()));
 }
 

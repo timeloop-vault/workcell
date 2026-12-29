@@ -418,8 +418,9 @@ fn curl_goes_through_the_proxy_of_its_config() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let claim = workcell_testkit::claim_port();
+    let listener = std::net::TcpListener::bind(claim.addr()).unwrap();
+    let port = claim.port();
     listener.set_nonblocking(true).unwrap();
     // Set once curl is gone, so that the server never waits for a client that will not come.
     let gone = Arc::new(AtomicBool::new(false));
@@ -442,10 +443,9 @@ fn curl_goes_through_the_proxy_of_its_config() {
             .map(Result::unwrap)
             .take_while(|l| !l.is_empty())
             .collect();
-        let answer = format!(
-            "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{BLOCK_TEXT}",
-            BLOCK_TEXT.len()
-        );
+        // No length: the answer ends at the close, so the server closes first and TIME_WAIT
+        // stays off curl's ephemeral port.
+        let answer = format!("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n{BLOCK_TEXT}");
         stream.write_all(answer.as_bytes()).unwrap();
         head
     });

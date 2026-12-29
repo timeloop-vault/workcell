@@ -187,11 +187,13 @@ mod tests {
         use std::io::{BufRead as _, BufReader, ErrorKind};
         use std::net::TcpListener;
         use std::sync::atomic::{AtomicBool, Ordering};
+        use workcell_testkit::claim_port;
 
         /// The request line of the one request `send` makes to a port of its own.
         fn request_line(path: &str, send: Send) -> String {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let claim = claim_port();
+            let listener = TcpListener::bind(claim.addr()).unwrap();
+            let port = claim.port();
             listener.set_nonblocking(true).unwrap();
             // Set once curl is gone, so the server never waits for a client that will not come.
             let gone = AtomicBool::new(false);
@@ -214,11 +216,10 @@ mod tests {
                         .map(Result::unwrap)
                         .take_while(|l| !l.is_empty())
                         .collect();
+                    // No length: the answer ends at the close, so the server closes first and
+                    // TIME_WAIT stays off curl's ephemeral port.
                     stream
-                        .write_all(
-                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\
-                              Connection: close\r\n\r\n",
-                        )
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
                         .unwrap();
                     head[0].clone()
                 });

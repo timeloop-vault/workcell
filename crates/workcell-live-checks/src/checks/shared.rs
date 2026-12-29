@@ -326,6 +326,7 @@ mod tests {
         use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
         use std::net::TcpListener;
         use std::sync::atomic::{AtomicBool, Ordering};
+        use workcell_testkit::claim_port;
 
         /// Set once curl is gone, also by a panic, so the server never waits for a client that
         /// will not come.
@@ -340,8 +341,9 @@ mod tests {
         const RUN: &str =
             r#"{"state":"failed","error":{"message":"why"},"output":{"stdout":"a\nb"}}"#;
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let claim = claim_port();
+        let listener = TcpListener::bind(claim.addr()).unwrap();
+        let port = claim.port();
         listener.set_nonblocking(true).unwrap();
         let flag = AtomicBool::new(false);
         std::thread::scope(|scope| {
@@ -375,11 +377,11 @@ mod tests {
                         .map_or(0, |(_, value)| value.trim().parse().unwrap());
                     // Closing with unread data can reset the connection.
                     reader.read_exact(&mut vec![0; length]).unwrap();
+                    // No length: the answer ends at the close, so the server closes first and
+                    // TIME_WAIT stays off curl's ephemeral port.
                     write!(
                         reader.get_mut(),
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\
-                         Connection: close\r\n\r\n{RUN}",
-                        RUN.len()
+                        "HTTP/1.1 {status}\r\nConnection: close\r\n\r\n{RUN}"
                     )
                     .unwrap();
                     head[0].clone()

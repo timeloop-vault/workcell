@@ -74,7 +74,7 @@ pub(super) mod served {
     use std::io::Read as _;
     use std::net::{Ipv4Addr, TcpStream};
 
-    use workcell_testkit::TempDir;
+    use workcell_testkit::{PortClaim, TempDir, claim_port};
 
     use super::*;
 
@@ -84,11 +84,12 @@ pub(super) mod served {
 
     /// The forge's own router on a port of the test's own, over repositories made by [`init`].
     pub(in crate::forge) struct Served {
-        port: u16,
         root: PathBuf,
         log: PathBuf,
         // Dropped before the directory it serves.
         _runtime: tokio::runtime::Runtime,
+        // Dropped after the server that listens on it.
+        claim: PortClaim,
         temp: TempDir,
     }
 
@@ -110,9 +111,9 @@ pub(super) mod served {
             log: Mutex::new(open_log(&log).unwrap()),
         });
         // Bound before the server starts, so a connect needs no wait.
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let claim = claim_port();
+        let listener = TcpListener::bind(claim.addr()).unwrap();
         listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_io()
             .build()
@@ -124,10 +125,10 @@ pub(super) mod served {
         let router = Router::new().fallback(handle).with_state(forge);
         runtime.spawn(async move { axum::serve(listener, router).await });
         Served {
-            port,
             root,
             log,
             _runtime: runtime,
+            claim,
             temp,
         }
     }
@@ -146,7 +147,7 @@ pub(super) mod served {
             authorization: Option<&str>,
             body: &str,
         ) -> (u16, String) {
-            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).unwrap();
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.claim.port())).unwrap();
             let header =
                 authorization.map_or_default(|value| format!("Authorization: {value}\r\n"));
             let request = format!(
@@ -271,7 +272,7 @@ pub(super) mod served {
             return; // No git on PATH.
         }
         let forge = served("clone");
-        let url = format!("http://127.0.0.1:{}/acme/allowed.git", forge.port);
+        let url = format!("http://127.0.0.1:{}/acme/allowed.git", forge.claim.port());
         let clone = forge.temp.join("clone");
         let header = format!("http.extraHeader=Authorization: {}", right());
         let run = |dir: &Path, header: Option<&str>, args: &[&str]| {

@@ -62,32 +62,34 @@ struct Variant {
 }
 
 /// Starts the stub upstream. Each request's headers are pushed to the returned list before the
-/// answer is sent, so a client that has its answer can read them.
+/// answer is sent, so a client that has its answer can read them. It answers one request per
+/// connection and closes first, so no `TIME_WAIT` is left on an ephemeral port.
 fn start_stub() -> (u16, Arc<Mutex<Vec<Headers>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let claim = claim_port();
+    let port = claim.port();
+    let listener = TcpListener::bind(claim.addr()).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&seen);
     std::thread::spawn(move || {
+        // Held as long as the listener.
+        let _claim = claim;
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let record = Arc::clone(&record);
             std::thread::spawn(move || {
-                while let Some(request) = read_request(&mut stream) {
-                    let mut headers = Headers::new();
-                    for (name, value) in request.headers {
-                        headers.entry(name).or_default().push(value);
-                    }
-                    record.lock().unwrap().push(headers);
-                    let body = r#"{"id":"stub","type":"message","role":"assistant","model":"stub","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
-                    let reply = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                        body.len()
-                    );
-                    if stream.write_all(reply.as_bytes()).is_err() {
-                        break;
-                    }
+                let Some(request) = read_request(&mut stream) else {
+                    return;
+                };
+                let mut headers = Headers::new();
+                for (name, value) in request.headers {
+                    headers.entry(name).or_default().push(value);
                 }
+                record.lock().unwrap().push(headers);
+                let body = r#"{"id":"stub","type":"message","role":"assistant","model":"stub","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(reply.as_bytes()).ok();
             });
         }
     });

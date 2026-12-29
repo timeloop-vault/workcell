@@ -5,6 +5,8 @@ use std::io::Write;
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
+use workcell_testkit::claim_port;
+
 use crate::support::{Request, read_request};
 
 /// A stub upstream: it records each request, then writes `reply` and closes the connection, so
@@ -16,26 +18,29 @@ pub struct Stub {
 }
 
 /// A whole answer with `status`, `extra` header lines and a small JSON body that the model
-/// listener accepts too.
+/// listener accepts too. It has no length, so the stub closes first and no `TIME_WAIT` is left on
+/// an ephemeral port.
 pub fn reply(status: u16, extra: &str) -> String {
     let body = r#"{"id":"stub","type":"message","role":"assistant","model":"stub","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
     format!(
         "HTTP/1.1 {status} X\r\n{extra}content-type: application/json\r\nconnection: close\r\n\
-         content-length: {}\r\n\r\n{body}",
-        body.len()
+         \r\n{body}"
     )
 }
 
 impl Stub {
     pub fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let claim = claim_port();
+        let listener = TcpListener::bind(claim.addr()).unwrap();
         let stub = Self {
-            port: listener.local_addr().unwrap().port(),
+            port: claim.port(),
             seen: Arc::default(),
             reply: Arc::new(Mutex::new(reply(200, ""))),
         };
         let (seen, answer) = (Arc::clone(&stub.seen), Arc::clone(&stub.reply));
         std::thread::spawn(move || {
+            // Held as long as the listener.
+            let _claim = claim;
             for mut stream in listener.incoming().flatten() {
                 let (seen, answer) = (Arc::clone(&seen), Arc::clone(&answer));
                 std::thread::spawn(move || {

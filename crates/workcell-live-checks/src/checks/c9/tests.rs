@@ -692,10 +692,9 @@ fn the_reach_probe_prints_one_readable_line_per_door() {
 #[test]
 fn a_direct_connect_is_open_to_a_listener_and_refused_without_one() {
     let door = |port| direct_door(&direct_connect("127.0.0.1", port));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    assert_eq!(door(listener.local_addr().unwrap().port()), Door::Open);
-    // Bound and never listening: the port is this test's, and nothing takes a connection.
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    assert_eq!(door(socket.local_addr().unwrap().port()), Door::Refused);
+    let claim = workcell_testkit::claim_port();
+    // Nothing listens there yet, and no other test can claim the port.
+    assert_eq!(door(claim.port()), Door::Refused);
+    let _listener = std::net::TcpListener::bind(claim.addr()).unwrap();
+    assert_eq!(door(claim.port()), Door::Open);
 }
