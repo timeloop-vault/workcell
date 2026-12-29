@@ -6,32 +6,44 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use workcell_engine::{EventKind, EventLog};
 use workcell_testkit::{PortClaim, TempDir, claim_port, spawning};
 
 const TOKEN: &str = "test-token-not-a-real-secret-0123456789abcdef";
 
-/// A stub of the route: it answers every request with `ok` and hands on the request line. It
-/// closes first, so that `TIME_WAIT` stays on its claimed port.
+/// A stub of the route that answers every request with `ok`.
 fn stub() -> (u16, Receiver<String>) {
+    scripted_stub(&[Some("200 OK")])
+}
+
+/// A stub of the route: request `n` gets the status `script[n]`, the last one repeating, with the
+/// body `ok`; `None` leaves it unanswered and open. It hands on each request line. It closes
+/// first, so that `TIME_WAIT` stays on its claimed port.
+fn scripted_stub(script: &'static [Option<&'static str>]) -> (u16, Receiver<String>) {
     let claim = claim_port();
     let port = claim.port();
     let listener = TcpListener::bind(claim.addr()).unwrap();
     let (sender, requests) = channel();
     std::thread::spawn(move || {
         let _claim = claim;
-        for stream in listener.incoming() {
+        let mut unanswered = Vec::new();
+        for (n, stream) in listener.incoming().enumerate() {
             let mut reader = BufReader::new(stream.unwrap());
             let mut head = String::new();
             while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap() > 0 {}
             sender
                 .send(head.lines().next().unwrap().to_owned())
                 .unwrap();
-            let reply = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nok";
-            reader.get_mut().write_all(reply).unwrap();
+            let Some(status) = script[n.min(script.len() - 1)] else {
+                unanswered.push(reader);
+                continue;
+            };
+            let reply = format!("HTTP/1.1 {status}\r\nconnection: close\r\n\r\nok");
+            reader.get_mut().write_all(reply.as_bytes()).unwrap();
         }
     });
     (port, requests)
@@ -42,8 +54,8 @@ struct Server {
     child: Child,
     addr: String,
     /// The claim on the port it listens on, dropped after `drop` has killed the child.
-    _claim: PortClaim,
-    _dir: TempDir,
+    claim: PortClaim,
+    dir: TempDir,
 }
 
 impl Server {
@@ -96,6 +108,19 @@ impl Server {
             let private = std::fs::Permissions::from_mode(0o600);
             std::fs::set_permissions(dir.join("token"), private).unwrap();
         }
+        let (child, claim) = Self::spawn(&dir);
+        let mut server = Self {
+            child,
+            addr: String::new(),
+            claim,
+            dir,
+        };
+        server.await_listening();
+        server
+    }
+
+    /// A `serve` process on the world in `dir`, listening on a port of its own.
+    fn spawn(dir: &TempDir) -> (Child, PortClaim) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_workcell"));
         let claim = claim_port();
         let listen = claim.addr().to_string();
@@ -109,22 +134,24 @@ impl Server {
             command.arg(flag).arg(dir.join(name));
         }
         command.stdout(Stdio::piped());
-        let child = {
-            let _no_listener = spawning();
-            command.spawn().expect("spawn serve")
-        };
-        let mut server = Self {
-            child,
-            addr: String::new(),
-            _claim: claim,
-            _dir: dir,
-        };
+        let _no_listener = spawning();
+        (command.spawn().expect("spawn serve"), claim)
+    }
+
+    fn await_listening(&mut self) {
         let mut line = String::new();
-        let stdout = server.child.stdout.as_mut().expect("piped stdout");
+        let stdout = self.child.stdout.as_mut().expect("piped stdout");
         BufReader::new(stdout).read_line(&mut line).unwrap();
         let addr = line.trim().strip_prefix("listening on http://");
-        addr.expect("serve listens").clone_into(&mut server.addr);
-        server
+        addr.expect("serve listens").clone_into(&mut self.addr);
+    }
+
+    /// Kills `serve` and starts another one on the same directory and database.
+    fn restart(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        (self.child, self.claim) = Self::spawn(&self.dir);
+        self.await_listening();
     }
 
     /// The status and body of one request.
@@ -218,4 +245,45 @@ fn an_http_workflow_is_not_runnable_when_the_config_lacks_the_named_endpoint() {
     for part in ["workflow_not_runnable", "/do/0/list", "deploy"] {
         assert!(body.contains(part), "{body}");
     }
+}
+
+#[test]
+fn a_rerun_cut_by_a_stop_of_serve_is_resumed_at_the_next_start() {
+    let (port, requests) =
+        scripted_stub(&[Some("500 Internal Server Error"), None, Some("200 OK")]);
+    let mut server = Server::start("serve-rerun-cut", Some(port));
+    let (status, body) = server.post_run();
+    assert_eq!(status, 202, "{body}");
+    let run = server.finished_run();
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(run["reruns"], 0, "{run}");
+    // The stub hands the line on before it answers, so it is there once the run has failed.
+    let mut sent = vec![requests.try_recv().unwrap()];
+
+    let (status, body) = server.request("POST", "/v1/runs/r/rerun", "");
+    assert_eq!(status, 202, "{body}");
+    // Wait for the request, and give up if the stub, `serve` or the rerun ends without it.
+    sent.push(loop {
+        match requests.try_recv() {
+            Ok(line) => break line,
+            Err(TryRecvError::Disconnected) => panic!("the stub is gone"),
+            Err(TryRecvError::Empty) => {}
+        }
+        assert_eq!(server.child.try_wait().unwrap(), None, "serve exited");
+        let (_, run) = server.request("GET", "/v1/runs/r", "");
+        assert!(run.contains(r#""state":"running""#), "{run}");
+        std::thread::sleep(Duration::from_millis(50));
+    });
+    server.restart();
+
+    let run = server.finished_run();
+    assert_eq!(run["state"], "completed", "{run}");
+    assert_eq!(run["output"], "ok");
+    assert_eq!(run["reruns"], 1, "{run}");
+    sent.extend(requests.try_iter());
+    assert_eq!(sent, ["GET /repos/acme/allowed/pulls HTTP/1.1"; 3]);
+    let log = EventLog::open(server.dir.join("log.sqlite3")).unwrap();
+    let events = log.events("r").unwrap();
+    let reruns = events.iter().filter(|e| e.kind == EventKind::RunRerun);
+    assert_eq!(reruns.count(), 1);
 }

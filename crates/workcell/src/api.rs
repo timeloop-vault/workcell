@@ -12,19 +12,22 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 use workcell_engine::{
-    EndpointStatus, Engine, RunFailure, RunPhase, RunRegistry, RunStatus, StartError, StepPhase,
-    StepStatus, Workflow,
+    EndpointStatus, Engine, FailedOutcome, RunFailure, RunPhase, RunRegistry, RunStatus,
+    StartError, StepPhase, StepStatus, Workflow,
 };
 
 mod auth;
 #[cfg(test)]
 mod openapi_tests;
+mod rerun;
+#[cfg(test)]
+mod rerun_tests;
 #[cfg(test)]
 mod tests;
 
@@ -59,7 +62,8 @@ pub enum RunState {
     Running,
     /// The run completed.
     Completed,
-    /// The run failed. Starting the same workflow again with a new run id is a new run.
+    /// The run failed. It can be rerun under the same run id; a start with a new run id is a new
+    /// run.
     Failed,
     /// The run started, did not finish and is not active.
     Interrupted,
@@ -91,6 +95,14 @@ pub enum SkipReason {
     Exited,
     /// A `then: end` ended the workflow.
     Ended,
+}
+
+/// What is known about the effect of a failed step, when that needs saying.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepOutcome {
+    /// A write may or may not have been carried out.
+    Unknown,
 }
 
 /// What an endpoint makes run code, as the operator states it.
@@ -128,6 +140,10 @@ pub struct StepBody {
     pub attempts: u32,
     /// The failure message, while the step is failed.
     pub error: Option<String>,
+    /// Set while the step is failed and it is not known whether its write was carried out; left
+    /// out otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<StepOutcome>,
     /// Why the step was passed over, while the step is skipped.
     pub skip_reason: Option<SkipReason>,
 }
@@ -150,6 +166,8 @@ pub struct RunBody {
     pub workflow: Option<String>,
     /// Where the run is.
     pub state: RunState,
+    /// How many times the run was rerun after a failure.
+    pub reruns: u32,
     /// The steps seen so far, in order of first appearance.
     pub steps: Vec<StepBody>,
     /// The endpoints other than `forge` that the workflow uses, sorted by name.
@@ -220,6 +238,14 @@ impl From<workcell_engine::SkipReason> for SkipReason {
     }
 }
 
+impl From<FailedOutcome> for StepOutcome {
+    fn from(outcome: FailedOutcome) -> Self {
+        match outcome {
+            FailedOutcome::Unknown => Self::Unknown,
+        }
+    }
+}
+
 impl From<workcell_engine::EndpointTrust> for EndpointTrust {
     fn from(trust: workcell_engine::EndpointTrust) -> Self {
         match trust {
@@ -247,6 +273,7 @@ impl From<StepStatus> for StepBody {
             state: step.state.into(),
             attempts: step.attempts,
             error: step.error,
+            outcome: step.outcome.map(Into::into),
             skip_reason: step.skip_reason.map(Into::into),
         }
     }
@@ -267,6 +294,7 @@ impl From<RunStatus> for RunBody {
             run_id: status.run_id,
             workflow: status.workflow,
             state: status.state.into(),
+            reruns: status.reruns,
             steps: status.steps.into_iter().map(Into::into).collect(),
             endpoints: status.endpoints.into_iter().map(Into::into).collect(),
             output: status.output,
@@ -296,6 +324,14 @@ impl ApiError {
 
     fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+    }
+
+    fn run_not_found(run_id: &str) -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            format!("no run `{run_id}`"),
+        )
     }
 
     /// A 500 with a generic message. The detail goes to stderr only.
@@ -355,10 +391,10 @@ impl<E> Clone for AppState<E> {
 #[openapi(
     info(
         title = "Workcell control plane",
-        description = "Start workflow runs and read their status.",
+        description = "Start workflow runs, rerun failed ones and read their status.",
         version = "0.1.0"
     ),
-    paths(start_run, get_run, list_runs),
+    paths(start_run, get_run, list_runs, rerun::rerun_run),
     modifiers(&BearerAuth),
     components(schemas(
         StartRunRequest,
@@ -367,6 +403,7 @@ impl<E> Clone for AppState<E> {
         RunState,
         StepBody,
         StepState,
+        StepOutcome,
         SkipReason,
         EndpointBody,
         EndpointTrust,
@@ -407,6 +444,7 @@ pub fn router<E: Engine + 'static>(
     let api = Router::new()
         .route("/v1/runs", get(list_runs::<E>).post(start_run::<E>))
         .route("/v1/runs/{run_id}", get(get_run::<E>))
+        .route("/v1/runs/{run_id}/rerun", post(rerun::rerun_run::<E>))
         .route("/openapi.json", get(openapi_document))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
@@ -505,12 +543,19 @@ async fn start_run<E: Engine + 'static>(
         }
         Err(error) => return Err(ApiError::internal("start run", &error)),
     }
-    let status = state
-        .registry
-        .status(&run_id)
+    accepted(&state.registry, &run_id).await
+}
+
+/// The answer to an accepted start or rerun: 202, the run's `Location` and its status.
+async fn accepted<E: Engine + 'static>(
+    registry: &RunRegistry<E>,
+    run_id: &str,
+) -> Result<Response, ApiError> {
+    let status = registry
+        .status(run_id)
         .await
-        .map_err(|e| ApiError::internal("read status of a started run", &e))?
-        .ok_or_else(|| ApiError::internal("read status of a started run", &"run not found"))?;
+        .map_err(|e| ApiError::internal("read status of an accepted run", &e))?
+        .ok_or_else(|| ApiError::internal("read status of an accepted run", &"run not found"))?;
     let location = HeaderValue::from_str(&format!("/v1/runs/{run_id}"))
         .map_err(|e| ApiError::internal("build location header", &e))?;
     Ok((
@@ -541,11 +586,7 @@ async fn get_run<E: Engine + 'static>(
 ) -> Result<axum::Json<RunBody>, ApiError> {
     match state.registry.status(&run_id).await {
         Ok(Some(status)) => Ok(axum::Json(status.into())),
-        Ok(None) => Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "run_not_found",
-            format!("no run `{run_id}`"),
-        )),
+        Ok(None) => Err(ApiError::run_not_found(&run_id)),
         Err(error) => Err(ApiError::internal("read run status", &error)),
     }
 }

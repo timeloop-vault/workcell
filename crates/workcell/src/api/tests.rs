@@ -23,18 +23,18 @@ use crate::serve::command_runner;
 
 const TOKEN: &str = "test-token-not-a-real-secret-0123456789abcdef";
 
-fn token() -> Arc<ApiToken> {
+pub(super) fn token() -> Arc<ApiToken> {
     Arc::new(ApiToken::for_test(TOKEN))
 }
 
-fn bearer() -> String {
+pub(super) fn bearer() -> String {
     format!("Bearer {TOKEN}")
 }
 
 /// A step executor the test controls. A step named `block` waits for the test to release it, a
 /// step named `fail` fails, a step named `flaky` fails the first time it runs, any other step outputs `out:<name>`. Every run input is recorded.
 #[derive(Clone, Default)]
-struct Stub {
+pub(super) struct Stub {
     inner: Arc<StubInner>,
 }
 
@@ -60,11 +60,11 @@ impl Default for StubInner {
 
 impl Stub {
     /// Let every `block` step through, now and later.
-    fn release(&self) {
+    pub(super) fn release(&self) {
         self.inner.gate.add_permits(1_000);
     }
 
-    fn inputs(&self) -> Vec<Value> {
+    pub(super) fn inputs(&self) -> Vec<Value> {
         self.inner.inputs.lock().unwrap().clone()
     }
 
@@ -98,7 +98,7 @@ impl StepExecutor for Stub {
     }
 }
 
-fn workflow(name: &str, steps: &[&str]) -> Workflow {
+pub(super) fn workflow(name: &str, steps: &[&str]) -> Workflow {
     use std::fmt::Write as _;
     let mut text = format!(
         "document:\n  dsl: 1.0.0\n  namespace: example\n  name: {name}\n  version: 0.1.0\ndo:\n"
@@ -128,19 +128,19 @@ fn looped(extra: &str) -> Workflow {
     .unwrap()
 }
 
-type Registry = RunRegistry<LocalEngine<Stub>>;
+pub(super) type Registry = RunRegistry<LocalEngine<Stub>>;
 
 /// A router over a stub executor with three workflows: `quick` (steps a, b), `slow` (one step that
 /// blocks) and `broken` (one step that fails).
-struct Rig {
-    router: Router,
-    registry: Registry,
-    stub: Stub,
-    log: EventLog,
+pub(super) struct Rig {
+    pub(super) router: Router,
+    pub(super) registry: Registry,
+    pub(super) stub: Stub,
+    pub(super) log: EventLog,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let log = EventLog::open_in_memory().unwrap();
         let stub = Stub::default();
         let engine = LocalEngine::new(log.clone(), stub.clone());
@@ -177,13 +177,13 @@ impl Rig {
     }
 
     /// A request with the right token.
-    async fn call(&self, method: &str, uri: &str, body: Option<&str>) -> Reply {
+    pub(super) async fn call(&self, method: &str, uri: &str, body: Option<&str>) -> Reply {
         let authorization = HeaderValue::from_str(&bearer()).unwrap();
         self.send(method, uri, &[authorization], body).await
     }
 
     /// A request with exactly these `Authorization` headers.
-    async fn send(
+    pub(super) async fn send(
         &self,
         method: &str,
         uri: &str,
@@ -217,16 +217,16 @@ impl Rig {
         }
     }
 
-    async fn post(&self, body: &str) -> Reply {
+    pub(super) async fn post(&self, body: &str) -> Reply {
         self.call("POST", "/v1/runs", Some(body)).await
     }
 
-    async fn get(&self, uri: &str) -> Reply {
+    pub(super) async fn get(&self, uri: &str) -> Reply {
         self.call("GET", uri, None).await
     }
 
     /// Start a run of `workflow` under `run_id` and expect 202.
-    async fn start(&self, workflow: &str, run_id: &str) {
+    pub(super) async fn start(&self, workflow: &str, run_id: &str) {
         let reply = self
             .post(&json!({"workflow": workflow, "run_id": run_id}).to_string())
             .await;
@@ -235,7 +235,7 @@ impl Rig {
 
     /// Wait until one `block` step of the run `run_id` has started. Fails when the run ends
     /// first.
-    async fn entered(&self, run_id: &str) {
+    pub(super) async fn entered(&self, run_id: &str) {
         tokio::select! {
             biased;
             permit = self.stub.inner.entered.acquire() => permit.unwrap().forget(),
@@ -244,7 +244,7 @@ impl Rig {
     }
 
     /// Wait until the run is no longer active, then read its status over the API.
-    async fn finished(&self, run_id: &str) -> Value {
+    pub(super) async fn finished(&self, run_id: &str) -> Value {
         self.registry.wait(run_id).await;
         let reply = self.get(&format!("/v1/runs/{run_id}")).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
@@ -252,21 +252,21 @@ impl Rig {
     }
 }
 
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    location: Option<String>,
-    text: String,
+pub(super) struct Reply {
+    pub(super) status: StatusCode,
+    pub(super) headers: HeaderMap,
+    pub(super) location: Option<String>,
+    pub(super) text: String,
 }
 
 impl Reply {
-    fn json(&self) -> Value {
+    pub(super) fn json(&self) -> Value {
         serde_json::from_str(&self.text)
             .unwrap_or_else(|e| panic!("not JSON ({e}): {:?}", self.text))
     }
 
     /// Check the one error shape and return the code.
-    fn assert_error(&self, status: StatusCode, code: &str) {
+    pub(super) fn assert_error(&self, status: StatusCode, code: &str) {
         assert_eq!(self.status, status, "{}", self.text);
         let body = self.json();
         let top = body.as_object().unwrap();
@@ -845,10 +845,10 @@ async fn the_fallbacks_need_the_token_too() {
 // Authentication --------------------------------------------------------------------------------
 
 /// The one answer to missing, malformed and wrong credentials.
-const UNAUTHORIZED_BODY: &str =
+pub(super) const UNAUTHORIZED_BODY: &str =
     r#"{"error":{"code":"unauthorized","message":"missing or invalid credentials"}}"#;
 
-/// Every route, both fallbacks and a method nothing routes.
+/// Every route but rerun (see `rerun_tests.rs`), both fallbacks and a method nothing routes.
 const ROUTES: [(&str, &str); 9] = [
     ("POST", "/v1/runs"),
     ("GET", "/v1/runs"),
@@ -865,7 +865,7 @@ const ROUTES: [(&str, &str); 9] = [
 const START_R: &str = r#"{"workflow":"quick","run_id":"r"}"#;
 
 /// The credentials that must all be refused, as the `Authorization` headers of one request.
-fn bad_credentials() -> Vec<(&'static str, Vec<HeaderValue>)> {
+pub(super) fn bad_credentials() -> Vec<(&'static str, Vec<HeaderValue>)> {
     let value = |bytes: &[u8]| HeaderValue::from_bytes(bytes).unwrap();
     let one = |text: String| vec![value(text.as_bytes())];
     let good = || value(bearer().as_bytes());
@@ -957,21 +957,21 @@ fn doc() -> Value {
 }
 
 #[test]
-fn the_openapi_document_has_a_version_and_the_three_operations() {
+fn the_openapi_document_has_a_version_and_every_path() {
     let doc = doc();
     assert!(doc["openapi"].as_str().unwrap().starts_with("3."));
     assert!(doc["info"]["title"].is_string());
     let paths = doc["paths"].as_object().unwrap();
-    let mut names: Vec<_> = paths.keys().map(String::as_str).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["/v1/runs", "/v1/runs/{run_id}"]);
-    let methods = |path: &str| {
-        let mut m: Vec<_> = paths[path].as_object().unwrap().keys().cloned().collect();
-        m.sort();
-        m
+    // Every operation, as `method path`.
+    let methods = |(p, i): (&String, &Value)| {
+        let keys = i.as_object().unwrap().keys();
+        keys.map(|m| format!("{m} {p}")).collect::<Vec<_>>()
     };
-    assert_eq!(methods("/v1/runs"), ["get", "post"]);
-    assert_eq!(methods("/v1/runs/{run_id}"), ["get"]);
+    let mut found: Vec<_> = paths.iter().flat_map(methods).collect();
+    found.sort_unstable();
+    let (run, rerun) = ("/v1/runs/{run_id}", "/v1/runs/{run_id}/rerun");
+    let (get, post) = (format!("get {run}"), format!("post {rerun}"));
+    assert_eq!(found, ["get /v1/runs", &get, "post /v1/runs", &post]);
 }
 
 #[test]
