@@ -406,8 +406,8 @@ Rule: the next live run records its commit here.
     API.
 - Platforms and hardware: work that needs Windows, macOS or particular hardware. The design is in
   [`platforms-and-hardware.md`](platforms-and-hardware.md), with the decision in
-  [ADR-0033](adr/0033-linux-cells-and-named-external-environments.md). In the product, only slice 1
-  of stage 2 is built. Stages 0 and 1 are done (see Done). What can run on such a machine, and what
+  [ADR-0033](adr/0033-linux-cells-and-named-external-environments.md). In the product, only stage 2
+  is partly built. Stages 0 and 1 are done (see Done). What can run on such a machine, and what
   stages 2 and 5 should check there, is researched in [`dev-machines.md`](dev-machines.md).
   - Stage 2, CI over HTTP: an HTTP step starts a run in an existing CI system on a pushed commit,
     records the run id, polls and cancels. Starting a run has its own endpoint credential in the
@@ -417,8 +417,10 @@ Rule: the next live run records its commit here.
     [ADR-0041](adr/0041-ci-over-http.md) (Accepted) designs it, with named endpoints. Stage 2
     does not wait for N11. Slices 1 to 3 are built: `endpoints:` in the config and the
     generator, `call: http` steps that call a named endpoint, and the endpoint's trust class in
-    the event log and run status. No live run of a named endpoint yet; check 11 covers the forge
-    API route only.
+    the event log and run status. Slice 4 is built: an example workflow, tests against a stub CI
+    server and the operator page [`ci-over-http.md`](ci-over-http.md). Slice 5 and a run against a
+    real CI system remain. No live run of a named endpoint yet; check 11 covers the forge API
+    route only.
   - Stage 3, environments in the cell configuration: names, route through the gateway or the SSH
     target for a tool server in the cell, credential reference, trust class (`disposable`,
     `dedicated`, `personal`) and labels, and a check before a run that every name is bound. The

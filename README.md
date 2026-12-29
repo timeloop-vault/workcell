@@ -57,6 +57,7 @@ curl -H @api-auth.header http://127.0.0.1:8080/v1/runs/demo-1
 - [docs/architecture.md](docs/architecture.md): components, data flows, open questions
 - [docs/adr/README.md](docs/adr/README.md): architecture decision records
 - [docs/roadmap.md](docs/roadmap.md): what comes next
+- [docs/ci-over-http.md](docs/ci-over-http.md): for operators, building on an existing CI system
 - [docs/codebase-review.md](docs/codebase-review.md): the code base review of 2026-12-23, with
   findings and a suggested order of work
 - [AGENTS.md](AGENTS.md): guidelines for contributors and coding agents

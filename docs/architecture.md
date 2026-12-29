@@ -379,7 +379,8 @@ plus a required `environment`: `none`, or `{ trust: disposable | dedicated }`. A
 allowlist has the port. `engine.json` gets `endpoints`, a map from name to `port`, `base_path`,
 `operations`, `headers` (absent when empty) and `trust` (`disposable`, `dedicated` or `none`),
 never the upstream or the secret. Output for a config without endpoints is unchanged.
-The engine records `trust` in the event log and shows it in run status (Figure 8).
+The engine records `trust` in the event log and shows it in run status (Figure 8). The operator
+page for a CI system is [ci-over-http.md](ci-over-http.md).
 
 The engine reads `endpoints`, and a `call: http` step can name one. The loader checks each name,
 port (different from the model, gateway proxy and readiness, `git_route` and `forge_api` ports and
@@ -1973,6 +1974,9 @@ Accepted, not built:
 The design, its figure and the trust classes are in
 [platforms-and-hardware.md](platforms-and-hardware.md). The decision is in
 [ADR-0033](adr/0033-linux-cells-and-named-external-environments.md) (Accepted).
+
+One route is built: a workflow can drive an existing CI system over HTTP. It has not run against a
+real CI system. See [ci-over-http.md](ci-over-http.md).
 
 ## Spikes
 

@@ -1,6 +1,8 @@
 //! Shared helpers: a scriptable fake executor and small workflow builders.
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod ci;
 pub mod fake;
 pub mod flow;
 pub mod http_stub;
