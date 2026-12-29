@@ -23,7 +23,7 @@ const FIRST_RUN: u64 = 4201;
 const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
 /// A start whose `inputs.request` contains this gets a run whose result step names 40 zeros
 /// instead of the commit: a wrong result on request.
-pub(crate) const WRONG_COMMIT_MARKER: &str = "other-commit";
+pub(crate) const WRONG_COMMIT_MARKER: &str = "wrong";
 
 /// The token of the CI system: the pre-encoded [`CI_CREDENTIAL`]. It is computed when asked for,
 /// for the reason of [`super::basic_value`].

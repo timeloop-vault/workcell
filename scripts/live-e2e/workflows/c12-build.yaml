@@ -1,0 +1,121 @@
+# Check 12: the CI over HTTP example (ADR-0041) against the bed's stub forge and CI system. It is
+# crates/workcell-engine/tests/fixtures/ci-over-http.yaml with the bed's names, clone directory and
+# git route URL, and a short poll pause. $workflow.input.dir is a clone in the workspace.
+document:
+  dsl: 1.0.0
+  namespace: live-e2e
+  name: c12-build
+  version: 0.1.0
+do:
+  # Commit and push. Only the commit id goes to standard output. Safe to run twice.
+  - push:
+      run:
+        shell:
+          command: |
+            set -e
+            cd "$DIR"
+            git add -A >&2
+            git diff --cached --quiet ||
+              git -c user.name=Workcell -c user.email=workcell@example.com commit -m "Build" >&2
+            git push "$URL" "HEAD:refs/heads/$BRANCH" >&2
+            git rev-parse HEAD
+          environment:
+            URL: http://git-route.workcell.internal:4101/acme/allowed.git
+            BRANCH: '${ "cell/\($workflow.id)" }'
+            DIR: '${ $workflow.input.dir }'
+      metadata: { profile: forge-git }
+      export:
+        as: '${ $context + { commit: (.stdout | rtrimstr("\n")) } }'
+  # The forge has the commit, or the run stops before a CI run starts.
+  - on-forge:
+      call: http
+      with: { method: get, endpoint: "forge:/commits/{sha}" }
+      metadata: { path: { sha: "${ $context.commit }" } }
+  # Sent once. If its outcome is unknown, find the run by the request id.
+  - start:
+      try:
+        - dispatch:
+            call: http
+            with:
+              method: post
+              endpoint: build:/actions/workflows/build.yml/dispatches
+              headers: { x-github-api-version: "2022-11-28" }
+              body:
+                ref: main
+                return_run_details: true
+                inputs:
+                  commit: "${ $context.commit }"
+                  request: "${ $workflow.id }"
+            export: { as: "${ $context + { run: .workflow_run_id } }" }
+      catch:
+        do:
+          - lookup:
+              try:
+                - find:
+                    call: http
+                    with:
+                      method: get
+                      endpoint: build:/actions/runs
+                      query: { event: workflow_dispatch, per_page: 20 }
+                    export:
+                      as: >-
+                        ${ $context + { run:
+                        ([.workflow_runs[] | select(.display_title == $workflow.id) | .id]
+                        | if length == 1 then .[0]
+                        else error("start outcome unknown: \(length) runs found") end) } }
+              catch:
+                retry: { limit: { attempt: { count: 5 } }, delay: { seconds: 10 } }
+  # Poll every 30 seconds. Pass 118 cancels, which leaves two passes to see the run end.
+  - watch:
+      for: { each: tick, in: "${ [range(121)] }", at: n }
+      while: '${ $context.ci.status != "completed" }'
+      do:
+        - pause: { wait: PT1S }
+        - status:
+            try:
+              - read:
+                  call: http
+                  with: { method: get, endpoint: "build:/actions/runs/{run}" }
+                  metadata: { path: { run: "${ $context.run }" } }
+                  export:
+                    as: "${ $context + { ci: { status: .status, conclusion: .conclusion } } }"
+            catch:
+              retry: { limit: { attempt: { count: 5 } }, delay: { seconds: 10 } }
+        - give-up:
+            if: '${ $n == 118 and $context.ci.status != "completed" }'
+            call: http
+            with: { method: post, endpoint: "build:/actions/runs/{run}/cancel", output: response }
+            metadata: { path: { run: "${ $context.run }" }, nonSuccess: result, onResume: rerun }
+  - jobs:
+      call: http
+      with: { method: get, endpoint: "build:/actions/runs/{run}/jobs", query: { per_page: 20 } }
+      metadata: { path: { run: "${ $context.run }" } }
+      export:
+        as: >-
+          ${ $context + { result:
+          ([.jobs[].steps[] | select(.name | startswith("result sha="))] | last
+          | if . == null then { conclusion: null, sha: null }
+          else { conclusion: .conclusion,
+          sha: (.name | ltrimstr("result sha=") | split(" artifact=") | .[0]) } end) } }
+  - artifacts:
+      call: http
+      with:
+        method: get
+        endpoint: build:/actions/runs/{run}/artifacts
+        query: { per_page: 20 }
+      metadata: { path: { run: "${ $context.run }" } }
+      export:
+        as: "${ $context + { artifacts: [.artifacts[] | { name, digest }] } }"
+  # The output of a completed run. `built` is true only for a success that names the pushed
+  # commit. `commit`, `run` and `artifacts` say what was built, by which CI run, with what result.
+  - verdict:
+      set:
+        built: >-
+          ${ if $context.result.sha == null then false
+          elif $context.result.sha != $context.commit
+          then error("the CI result names another commit")
+          else ($context.ci.conclusion == "success" and $context.result.conclusion == "success")
+          end }
+        commit: '${ $context.commit }'
+        run: '${ $context.run }'
+        artifacts: '${ $context.artifacts }'

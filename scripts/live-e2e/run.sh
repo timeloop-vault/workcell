@@ -12,11 +12,11 @@
 #          processes (`workcell-live-checks start`), wait for egress. From the token step on, a
 #          failure or a stop signal clears the record of a completed `up`; the Secret and the pod
 #          stay for `down`
-#   check  eleven live checks in the running pod (`workcell-live-checks run`). Refused unless the last
+#   check  twelve live checks in the running pod (`workcell-live-checks run`). Refused unless the last
 #          `up` finished, in the same mode and with the same image. Output is also saved
 #          under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL, or the run was refused
-#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7, 8, 9, 10 or 11 is NOT RUN (in opencode mode also 5)
+#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7, 8, 9, 10, 11 or 12 is NOT RUN (in opencode mode also 5)
 #            0  otherwise (outside opencode mode NOT RUN of check 5 does not change the code)
 #   down   stop the processes, delete the pod and the Secret, remove the stage dir and the token
 #          state, unload the AppArmor profile if the bed loaded it and container mode does not use
@@ -61,7 +61,7 @@
 #                             load. It is then not unloaded by `down` [0]
 #   WCE2E_C7_G_WORKFLOW       workflow check 7 stops serve under [slow]
 #
-# opencode mode: WORKCELL_E2E_MODE=opencode runs the same eleven checks with opencode 2.x as the
+# opencode mode: WORKCELL_E2E_MODE=opencode runs the same twelve checks with opencode 2.x as the
 # harness and the gateway provider `openai-compatible`, against a real OpenAI-compatible model
 # server. Its settings; `up`, `check` and `all` need all of them:
 #   WORKCELL_E2E_MODE      claude (default) or opencode

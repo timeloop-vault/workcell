@@ -45,6 +45,11 @@ impl Hit {
             status,
         }
     }
+
+    pub(in crate::checks) fn with_query(mut self, query: &str) -> Self {
+        self.query = query.into();
+        self
+    }
 }
 
 /// A field a line does not give is empty, "no" or 0. No expected request has all of those.

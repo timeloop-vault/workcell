@@ -1,6 +1,6 @@
 #!/bin/bash
 # Live end-to-end bed, container mode: ONE plain `docker run` container (`wce2e-container`) on a
-# Docker host instead of the k3s pod of run.sh. Same eleven checks, same image, config and
+# Docker host instead of the k3s pod of run.sh. Same twelve checks, same image, config and
 # workflows. Run it ON the Docker host, as root, from a copy of the repo (not from a Windows
 # checkout). This script only starts `workcell-live-host container` with cargo, so it needs a Rust
 # toolchain (`cargo` on PATH) and a C linker. The program starts in the repo root, so a relative
@@ -15,10 +15,10 @@
 #          and without `--security-opt systempaths=unconfined`? Short-lived containers under the
 #          same strict flags, each followed by the kernel audit lines since it ran. Needs a
 #          completed `up` and a loaded profile, and makes nothing
-#   check  eleven live checks in the running container. Refused unless the last `up` finished, with
+#   check  twelve live checks in the running container. Refused unless the last `up` finished, with
 #          the same image. Output is also saved under $WORKCELL_E2E_WORK/results/. Exit code:
 #            1  any check FAIL, or the run was refused
-#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7, 8, 9, 10 or 11 is NOT RUN
+#            3  no FAIL, but one of checks 1, 2, 3, 4, 6, 7, 8, 9, 10, 11 or 12 is NOT RUN
 #            0  otherwise (check 5 is always NOT RUN here and does not change the code)
 #   down   stop the processes, remove the container, the token copy and the stage dir, unload the
 #          AppArmor profile if the bed loaded it and pod mode does not use it. A failing step

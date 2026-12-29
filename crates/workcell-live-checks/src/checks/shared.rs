@@ -1,4 +1,4 @@
-//! What checks 8, 9, 10 and 11 share.
+//! What checks 8 to 12 share.
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -43,7 +43,7 @@ pub(super) fn short(text: &str) -> String {
     text.chars().take(300).collect()
 }
 
-/// One run of a workflow of checks 8, 9, 10 or 11 that ended.
+/// One run of a workflow of checks 8 to 12 that ended.
 pub(super) struct RunView {
     pub(super) state: RunState,
     pub(super) error: String,
@@ -195,7 +195,7 @@ impl Serve {
     }
 }
 
-/// What checks 9, 10 and 11 run their workflows and record their items with.
+/// What checks 9 to 12 run their workflows and record their items with.
 pub(super) struct Runner<'a, 'c> {
     pub(super) context: &'a mut CheckContext<'c>,
     pub(super) items: Items,
