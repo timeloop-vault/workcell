@@ -23,8 +23,9 @@ Check 11 runs the HTTP step (`call: http`) through this route. It passed in cont
 and in pod mode, claude and opencode, the same day ([result](#result-of-the-pod-runs-with-check-11-2026-12-28)).
 
 The bed also has a stub CI server, a third fake credential and a named endpoint `build` for it
-(see "The git forge"). This is new. **The bed with these has not run live yet.** No check runs
-the CI example workflow or calls the endpoint yet; that is
+(see "The git forge"). The bed with these ran in container mode and in pod mode with Claude Code
+on 2026-12-29 ([result](#result-of-the-runs-with-the-stub-ci-server-2026-12-29)), not yet in
+opencode mode. No check runs the CI example workflow or calls the endpoint yet; that is
 [issue 119](https://github.com/timeloop-vault/workcell/issues/119).
 
 The judging is in Rust, in `crates/workcell-live-checks`. The host side is the Rust program
@@ -2053,3 +2054,33 @@ the runs the VM was as before, compared by state listings.
 
 Not shown: deliberate breaks in pod mode (container mode only), a real forge, the TLS hop to one,
 and the scope of a real token.
+
+## Result of the runs with the stub CI server, 2026-12-29
+
+The first live runs with the stub CI server, the credential `ci-start`, the endpoint `build` and
+the commit lookup in the bed. Test bed: the test VM of the runs with check 11, with Debian 13 and
+kernel 6.12.121. Container mode used rootful Docker 29.10.2 (`container.sh all`), pod mode k3s
+v1.35.0 (`run.sh all`). Claude Code with a real subscription token in both. Versions: bubblewrap
+0.12.0, srt 0.0.83, agentgateway 1.8.1, Claude Code 2.1.353, claude-agent-acp 0.118.1. Both ran on
+commit `df1325d`. One `all` run per mode, with no retry; each exited 0.
+
+| Check | container mode | pod mode |
+| --- | --- | --- |
+| Checks 1 to 4 and 6 to 11 | PASS | PASS |
+| Check 5 | NOT RUN (needs opencode mode) | NOT RUN (needs opencode mode) |
+
+New in check 2, in both modes: inside srt the file `ci-start` was not readable and its value was
+not found. The control outside srt read the file, and the value matched it. New in check 3: inside
+srt a direct connect to `127.0.0.1:4110` was refused, and srt's proxy answered 403 "Connection
+blocked by network allowlist". The port was open outside.
+
+The pod's Secret had the keys `ci-start`, `forge-api`, `forge-basic` and `token`, and its mount was
+read-only. The file `ci-start` was owned by uid 0 and group 1001, with mode 0440. `purge` left the
+VM as it was.
+
+Not shown:
+
+- No check calls the endpoint `build` or the stub CI, or reads `GET /commits/{sha}` (issue
+  [#119](https://github.com/timeloop-vault/workcell/issues/119)).
+- No opencode run. `agentgateway --validate-only` 1.8.1 accepted the config generated from both bed
+  configs, with the secret paths pointed at fake files. That is all the opencode config has had.

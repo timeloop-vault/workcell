@@ -237,5 +237,7 @@ index to the request id.
   [the list to measure](adr/0041-ci-over-http.md#to-measure-on-a-real-runner).
 - The [live bed](../scripts/live-e2e/README.md#the-git-forge) has a stub CI server and a route to
   it. No check runs the example workflow there yet; that is
-  [issue 119](https://github.com/timeloop-vault/workcell/issues/119). The changed bed has not run
-  live. One real run is also still to do ([slice 5](adr/0041-ci-over-http.md#slice-plan)).
+  [issue 119](https://github.com/timeloop-vault/workcell/issues/119). The bed with these
+  [ran live](../scripts/live-e2e/README.md#result-of-the-runs-with-the-stub-ci-server-2026-12-29) on
+  2026-12-29, but no live run has called a named endpoint. One real run is also still to do
+  ([slice 5](adr/0041-ci-over-http.md#slice-plan)).

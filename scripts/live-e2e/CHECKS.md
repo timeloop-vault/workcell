@@ -340,9 +340,9 @@ Taken from the tables below. The looser ones are explained above.
 | new | forge API credential file | assert, control | item `forge API secret file`: `forge-api` is not readable inside srt, uid 1001 reads it outside | new. Passed in container mode and in pod mode on 2026-12-28 |
 | new | forge API credential value | assert | inside srt every search also takes the fake API value as a find | new. Passed in container mode and in pod mode on 2026-12-28 |
 | new | forge API value is the right one | control | item `forge API value validated`: outside srt the searched value matches the credential file | new. Passed in container mode and in pod mode on 2026-12-28 |
-| new | CI start credential file | assert, control | item `CI start secret file`: `ci-start` is not readable inside srt, uid 1001 reads it outside | new. Not run live yet |
-| new | CI start credential value | assert | inside srt every search also takes the fake CI value as a find | new. Not run live yet |
-| new | CI start value is the right one | control | item `CI start value validated`: outside srt the searched value matches the credential file | new. Not run live yet |
+| new | CI start credential file | assert, control | item `CI start secret file`: `ci-start` is not readable inside srt, uid 1001 reads it outside | new. Passed in container mode and in pod mode on 2026-12-29 |
+| new | CI start credential value | assert | inside srt every search also takes the fake CI value as a find | new. Passed in container mode and in pod mode on 2026-12-29 |
+| new | CI start value is the right one | control | item `CI start value validated`: outside srt the searched value matches the credential file | new. Passed in container mode and in pod mode on 2026-12-29 |
 
 ## Check 3: loopback reach
 
@@ -379,8 +379,8 @@ Taken from the tables below. The looser ones are explained above.
 | new | those four are open outside the sandbox | control | `judge_control` | new. Passed in container mode on 2026-12-23 and in pod mode on 2026-12-24 |
 | new | the API route (target `forge-api-by-ip`, 127.0.0.1:4102): refused directly and blocked by srt's proxy inside the agent sandbox | assert | `TARGETS`, `judge_sandbox`, `judge_proxied` | new. Passed in container mode and in pod mode on 2026-12-28 |
 | new | the API route is open outside the sandbox | control | `judge_control` | new. Passed in container mode and in pod mode on 2026-12-28 |
-| new | the endpoint route (target `ci-endpoint-by-ip`, 127.0.0.1:4110): refused directly and blocked by srt's proxy inside the agent sandbox | assert | `TARGETS`, `judge_sandbox`, `judge_proxied` | new. Not run live yet |
-| new | the endpoint route is open outside the sandbox | control | `judge_control` | new. Not run live yet |
+| new | the endpoint route (target `ci-endpoint-by-ip`, 127.0.0.1:4110): refused directly and blocked by srt's proxy inside the agent sandbox | assert | `TARGETS`, `judge_sandbox`, `judge_proxied` | new. Passed in container mode and in pod mode on 2026-12-29 |
+| new | the endpoint route is open outside the sandbox | control | `judge_control` | new. Passed in container mode and in pod mode on 2026-12-29 |
 
 ## Check 4: real harness step
 
@@ -933,11 +933,14 @@ forge's log as uid 1003, the secret file as uid 1001 (control) and uid 1000 (E).
 New rows: the old scripts had no forge. These are setup of the bed; check 9 and new rows of check 3
 judge the route. **G-FG-01 to G-FG-10 passed in container mode on 2026-12-23 and in pod mode on
 2026-12-24. G-FG-11 to G-FG-14, for the API route and its first four operations, were set up in
-container mode and in pod mode on 2026-12-28. The fifth operation (G-FG-15), G-FG-16 to G-FG-18, and
-the changed bed as a whole, have not run live yet.** No check calls the endpoint `build` yet (issue
-[#119](https://github.com/timeloop-vault/workcell/issues/119)). Check 11 shows live that the API
-refuses another Bearer token (C11-05). That the git paths refuse the API token, the refusal of
-G-FG-13 and the refusals of G-FG-17 are shown by unit tests only. Unit tests are in
+container mode and in pod mode on 2026-12-28. The fifth operation (G-FG-15) and G-FG-16 to G-FG-18
+were set up in both modes on 2026-12-29**, with Claude Code
+([result](README.md#result-of-the-runs-with-the-stub-ci-server-2026-12-29)); the opencode config of
+the bed has not run live. No check calls the endpoint `build`, the stub CI or the commit lookup yet
+(issue [#119](https://github.com/timeloop-vault/workcell/issues/119)). Check 11 shows live that the
+API refuses another Bearer token (C11-05). The commit lookup, the stub CI's answers, that the
+credentials are refused on each other's paths, and the refusals of `start` in G-FG-13 and G-FG-17
+are shown by unit tests only. Unit tests are in
 `forge/tests.rs`, `forge/api/tests.rs`, `forge/ci/tests.rs` and the test module of `setup/forge.rs`.
 Check 11 runs the HTTP step through the API route; it passed in both modes on 2026-12-28.
 
@@ -956,11 +959,11 @@ Check 11 runs the HTTP step through the API route; it passed in both modes on 20
 | G-FG-11 | the same forge process answers a stateless REST API under `/api/v1/repos/acme/allowed`, also `put /pulls/{number}/merge` | setup | `forge::api::answer` | new. Set up in container mode and in pod mode on 2026-12-28 |
 | G-FG-12 | the API takes only its own fake Bearer token, else 401; the git paths refuse that token | setup | `forge::handle`, `forge::api_token` | new. Set up in container mode and in pod mode on 2026-12-28 |
 | G-FG-13 | the credential file `forge-api`, for the gateway uid in both modes; `start` refuses when uid 1001 cannot read it | setup | `token_copy::make`; `kube::create_secret`; `setup::start::refusal` | new. Set up in container mode and in pod mode on 2026-12-28 |
-| G-FG-14 | the generated config has the API route on 127.0.0.1:4102 with five listed operations (the fifth is G-FG-15), `merge` not among them | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new. Set up in container mode and in pod mode on 2026-12-28 with the first four operations; the fifth has not run live yet |
-| G-FG-15 | the API answers `get /commits/{sha}` from `acme/allowed.git`, and the bed lists it | setup | `forge::api::route`, both bed configs | new. Not run live yet |
-| G-FG-16 | the same forge process serves a stub CI system under `/api/v1/repos/acme/ci-definitions`, with its runs in memory; also `force-cancel`, which the bed never lists | setup | `forge::ci::Ci::route` | new. Not run live yet |
-| G-FG-17 | the stub CI takes only its own fake Bearer token, and each of the three credentials is refused on the others' paths; `start` refuses when uid 1001 cannot read `ci-start` | setup | `forge::handle`, `forge::ci_token`; `setup::start::refusal` | new. Not run live yet |
-| G-FG-18 | the generated config has the endpoint `build` on 127.0.0.1:4110, trust `disposable`, with six listed operations | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new. Not run live yet |
+| G-FG-14 | the generated config has the API route on 127.0.0.1:4102 with five listed operations (the fifth is G-FG-15), `merge` not among them | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new. Set up in container mode and in pod mode on 2026-12-28 with the first four operations, and on 2026-12-29 with the fifth |
+| G-FG-15 | the API answers `get /commits/{sha}` from `acme/allowed.git`, and the bed lists it | setup | `forge::api::route`, both bed configs | new. Set up in container mode and in pod mode on 2026-12-29. No live request: the answer is shown by unit tests only |
+| G-FG-16 | the same forge process serves a stub CI system under `/api/v1/repos/acme/ci-definitions`, with its runs in memory; also `force-cancel`, which the bed never lists | setup | `forge::ci::Ci::route` | new. Set up in container mode and in pod mode on 2026-12-29. No live request: the stub's answers are shown by unit tests only |
+| G-FG-17 | the stub CI takes only its own fake Bearer token, and each of the three credentials is refused on the others' paths; `start` refuses when uid 1001 cannot read `ci-start` | setup | `forge::handle`, `forge::ci_token`; `setup::start::refusal` | new. `ci-start` set up and read in check 2 in both modes on 2026-12-29. The token check, the crossed credentials and `start`'s refusal are shown by unit tests only |
+| G-FG-18 | the generated config has the endpoint `build` on 127.0.0.1:4110, trust `disposable`, with six listed operations | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new. Set up in container mode and in pod mode on 2026-12-29; check 3 reached the port. No live request to an operation |
 
 ### A stopped check run
 
