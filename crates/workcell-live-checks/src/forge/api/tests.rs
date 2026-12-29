@@ -13,8 +13,8 @@ mod served {
     use workcell_testkit::TempDir;
 
     use super::*;
-    use crate::forge::basic_value;
-    use crate::forge::tests::served::{Served, start};
+    use crate::forge::tests::served::{Served, served, start};
+    use crate::forge::{basic_value, git};
 
     /// The status and the JSON body of one request with the right token.
     fn call(forge: &Served, method: &str, path: &str, body: &str) -> (u16, Value) {
@@ -62,6 +62,49 @@ mod served {
             call(&forge, "PUT", "/pulls/3/merge", ""),
             (200, json!({"merged": true}))
         );
+    }
+
+    #[test]
+    fn a_commit_of_the_repository_is_found_by_its_full_id_only() {
+        let forge = served("api-commit");
+        let repository = forge.root.join("acme/allowed.git");
+        let read = |args: &[&str]| {
+            let out = git()
+                .arg("--git-dir")
+                .arg(&repository)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+        };
+        // A tag and a commit need a committer; it is set for the one command only.
+        let write = |args: &[&str]| {
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            read(&[&identity[..], args].concat())
+        };
+        let sha = read(&["rev-parse", "refs/heads/main"]);
+        let found = (200, json!({"sha": sha, "commit": {"message": "initial"}}));
+        assert_eq!(call(&forge, "GET", &format!("/commits/{sha}"), ""), found);
+        write(&["tag", "--no-sign", "-a", "-m", "tagged", "v1", &sha]);
+        let tag = read(&["rev-parse", "refs/tags/v1"]);
+        assert_ne!(tag, sha);
+        let other = write(&["commit-tree", "-m", "replaced", "main^{tree}"]);
+        read(&["replace", &sha, &other]);
+        assert_eq!(call(&forge, "GET", &format!("/commits/{sha}"), ""), found);
+        let tree = read(&["rev-parse", "main^{tree}"]);
+        for missing in [
+            "0".repeat(40),
+            tree,
+            tag,
+            sha[..12].to_owned(),
+            sha.to_uppercase(),
+            format!("{sha}0"),
+            "main".to_owned(),
+        ] {
+            let (status, answer) = call(&forge, "GET", &format!("/commits/{missing}"), "");
+            assert_eq!(status, 404, "{missing} {answer}");
+        }
     }
 
     #[test]

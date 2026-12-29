@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use workcell_live_host::kube::{KubeError, Object, claim, create_secret, remove, wait_node_ready};
 use workcell_live_host::paths::Host;
 use workcell_live_host::runner::{Cmd, Done, RunError, Runner};
-use workcell_live_host::secrets::{FORGE_API, FORGE_BASIC, Owners, Token};
+use workcell_live_host::secrets::{CI_START, FORGE_API, FORGE_BASIC, Owners, Token};
 use workcell_live_host::settings::{Bed, Settings};
 use workcell_live_host::signal::Stop::{self, Interrupt};
 use workcell_live_host::teardown::Outcome;
@@ -239,12 +239,13 @@ fn the_secret_is_made_anew_with_its_values_on_stdin_only() {
             "type": "Opaque",
         });
         assert_eq!(manifest, want);
-        assert_eq!(data.as_object().unwrap().len(), 3);
+        assert_eq!(data.as_object().unwrap().len(), 4);
         let decoded = |key: &str| STANDARD.decode(data[key].as_str().unwrap()).unwrap();
         assert_eq!(decoded("token"), bytes);
         // The file holds the pre-encoded value, as the token copy of container mode does.
         assert_eq!(decoded("forge-basic"), FORGE_BASIC.as_bytes());
         assert_eq!(decoded("forge-api"), FORGE_API.as_bytes());
+        assert_eq!(decoded("ci-start"), CI_START.as_bytes());
 
         for secret in [
             String::from_utf8_lossy(bytes),

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use workcell_live_host::Claim;
 use workcell_live_host::paths::Host;
-use workcell_live_host::secrets::{FORGE_API, FORGE_BASIC, Owners, Token, TokenState};
+use workcell_live_host::secrets::{CI_START, FORGE_API, FORGE_BASIC, Owners, Token, TokenState};
 use workcell_live_host::settings::{Bed, Settings};
 use workcell_live_host::teardown::Outcome;
 use workcell_live_host::token_copy::{clear_state, make, read_state, remove, write_state};
@@ -118,22 +118,28 @@ fn make_leaves_the_layout_and_gives_only_the_three_files_to_the_gateway() {
         assert_eq!(inner, f.tree.join("wce2e"));
         let (file, forge) = (inner.join("token"), inner.join("forge-basic"));
         let api = inner.join("forge-api");
+        let ci = inner.join("ci-start");
         assert_eq!(
             given,
             [
                 (file.clone(), 1001, 1001),
                 (forge.clone(), 1001, 1001),
-                (api.clone(), 1001, 1001)
+                (api.clone(), 1001, 1001),
+                (ci.clone(), 1001, 1001)
             ]
         );
         assert_eq!(names(&f.tree), ["wce2e"]);
-        assert_eq!(names(&inner), ["forge-api", "forge-basic", "token"]);
+        assert_eq!(
+            names(&inner),
+            ["ci-start", "forge-api", "forge-basic", "token"]
+        );
         assert_eq!((mode_of(&f.tree), mode_of(&inner)), (0o700, 0o755));
         assert_eq!((mode_of(&file), mode_of(&forge)), (0o400, 0o400));
-        assert_eq!(mode_of(&api), 0o400);
+        assert_eq!((mode_of(&api), mode_of(&ci)), (0o400, 0o400));
         assert_eq!(fs::read(&file).unwrap(), content);
         assert_eq!(fs::read(&forge).unwrap(), FORGE_BASIC.as_bytes());
         assert_eq!(fs::read(&api).unwrap(), FORGE_API.as_bytes());
+        assert_eq!(fs::read(&ci).unwrap(), CI_START.as_bytes());
         let line = format!("{}\n", state.as_str());
         assert_eq!(fs::read_to_string(&f.record).unwrap(), line);
         assert_eq!(read_state(&f.work), Some(state));
@@ -153,7 +159,10 @@ fn a_second_make_replaces_the_copy_and_follows_no_link() {
 
     let inner = f.make(false);
     assert_eq!(names(&f.tree), ["wce2e"]);
-    assert_eq!(names(&inner), ["forge-api", "forge-basic", "token"]);
+    assert_eq!(
+        names(&inner),
+        ["ci-start", "forge-api", "forge-basic", "token"]
+    );
     assert_eq!(fs::read(inner.join("token")).unwrap(), PLACEHOLDER);
     assert_eq!(read_state(&f.work), Some(TokenState::Placeholder));
     assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "kept");
@@ -161,7 +170,7 @@ fn a_second_make_replaces_the_copy_and_follows_no_link() {
 
 #[test]
 fn a_failed_chown_leaves_no_record_and_is_recovered_from() {
-    for failing in [1, 2, 3] {
+    for failing in [1, 2, 3, 4] {
         for by_make in [true, false] {
             let f = Fixture::new();
             f.make(false);

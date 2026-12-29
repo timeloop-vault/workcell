@@ -1,6 +1,6 @@
 # Live end-to-end pod: the strict ADR-0012 settings, plus a read-only stage directory, the model
 # token Secret and writable scratch volumes. The Secret `wce2e-model-token` (keys `token`,
-# `forge-basic` and `forge-api`) is created by workcell-live-host; this file carries no value. The
+# `forge-basic`, `forge-api` and `ci-start`) is created by workcell-live-host; this file carries no value. The
 # program writes the image (WORKCELL_E2E_IMAGE), the stage dir (WORKCELL_E2E_STAGE) and the AppArmor
 # profile name (WORKCELL_E2E_AA_NAME) over the defaults below when it uses the file; the defaults
 # keep the file valid YAML on its own.

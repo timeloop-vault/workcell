@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use crate::Claim;
 use crate::docker::{LABEL_KEY, label_value};
 use crate::runner::{Cmd, RunError, Runner, Stdin};
-use crate::secrets::{FORGE_API, FORGE_BASIC, Token};
+use crate::secrets::{CI_START, FORGE_API, FORGE_BASIC, Token};
 use crate::settings::Bed;
 use crate::teardown::{Outcome, say};
 use crate::token_copy::STATE;
@@ -178,13 +178,14 @@ pub fn create_secret(
     fs::write(&path, format!("{state}\n")).map_err(|source| KubeError::Io { path, source })?;
     // Every value put in is a constant or base64, so none needs escaping.
     let manifest = Stdin::new(format!(
-        r#"{{"apiVersion":"v1","kind":"Secret","metadata":{{"name":"{SECRET}","labels":{{"{LABEL_KEY}":"{label}","workcell-e2e/token":"{state}"}}}},"type":"Opaque","data":{{"token":"{token}","forge-basic":"{forge}","forge-api":"{api}"}}}}"#,
+        r#"{{"apiVersion":"v1","kind":"Secret","metadata":{{"name":"{SECRET}","labels":{{"{LABEL_KEY}":"{label}","workcell-e2e/token":"{state}"}}}},"type":"Opaque","data":{{"token":"{token}","forge-basic":"{forge}","forge-api":"{api}","ci-start":"{ci}"}}}}"#,
         label = label_value(Bed::Pod),
         token = STANDARD.encode(token.secret.expose()),
         // Base64 of its own already, and the gateway wants it so: the file must hold it as it is.
         forge = STANDARD.encode(FORGE_BASIC),
         // The file must hold the constant as it is, so it is encoded once more too.
         api = STANDARD.encode(FORGE_API),
+        ci = STANDARD.encode(CI_START),
     ));
     // `create`, never `apply`: that would copy the value into an annotation. So would a saved
     // config, which the user's kubectl preferences can turn on.

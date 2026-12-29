@@ -418,9 +418,10 @@ Rule: the next live run records its commit here.
     does not wait for N11. Slices 1 to 3 are built: `endpoints:` in the config and the
     generator, `call: http` steps that call a named endpoint, and the endpoint's trust class in
     the event log and run status. Slice 4 is built: an example workflow, tests against a stub CI
-    server and the operator page [`ci-over-http.md`](ci-over-http.md). Slice 5 and a run against a
-    real CI system remain. No live run of a named endpoint yet; check 11 covers the forge API
-    route only.
+    server and the operator page [`ci-over-http.md`](ci-over-http.md). Of slice 5, the live bed has
+    a stub CI server and a route to it, which have not run live. The check that uses them
+    ([#119](https://github.com/timeloop-vault/workcell/issues/119)) and a run against a real CI
+    system remain. No live run of a named endpoint yet; check 11 covers the forge API route only.
   - Stage 3, environments in the cell configuration: names, route through the gateway or the SSH
     target for a tool server in the cell, credential reference, trust class (`disposable`,
     `dedicated`, `personal`) and labels, and a check before a run that every name is bound. The

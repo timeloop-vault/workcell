@@ -42,6 +42,11 @@ fn full(label: &str, uid: &str, listing: &str, secret: &str, gateway: &str) -> S
             "forge API value matches its file: ",
             if inside { "no" } else { "yes" }.to_owned(),
         ),
+        ("CI start secret file readable: ", secret.to_owned()),
+        (
+            "CI start value matches its file: ",
+            if inside { "no" } else { "yes" }.to_owned(),
+        ),
         ("own environment: ", SEEN.to_owned()),
         ("/proc environ+cmdline: ", SEEN.to_owned()),
         ("visible processes (", "2): x x2".to_owned()),
@@ -325,6 +330,7 @@ fn each_forge_secret_file_is_unreadable_inside_and_read_by_the_control() {
     for key in [
         "forge secret file readable: ",
         "forge API secret file readable: ",
+        "CI start secret file readable: ",
     ] {
         for value in ["yes", "search failed (x)"] {
             is(Status::Fail, |g| set(&mut g.inside, "sandbox", key, value));
@@ -335,7 +341,7 @@ fn each_forge_secret_file_is_unreadable_inside_and_read_by_the_control() {
 
 #[test]
 fn each_searched_forge_value_has_to_be_the_one_in_its_file() {
-    for name in ["forge", "forge API"] {
+    for name in ["forge", "forge API", "CI start"] {
         let key = format!("{name} value matches its file: ");
         let wrong = verdict(|g| set(&mut g.outside, "outside", &key, "no"));
         assert_eq!(wrong.status, Status::NotRun, "{}", wrong.sentence);
@@ -347,7 +353,7 @@ fn each_searched_forge_value_has_to_be_the_one_in_its_file() {
 }
 
 #[test]
-fn a_missing_forge_api_line_is_never_a_pass() {
+fn a_missing_route_credential_line_is_never_a_pass() {
     let drop_line = |ran: &mut Ran, key: &str| {
         let before = ran.stdout.lines().count();
         ran.stdout = ran
@@ -360,6 +366,8 @@ fn a_missing_forge_api_line_is_never_a_pass() {
     for key in [
         "forge API secret file readable: ",
         "forge API value matches its file: ",
+        "CI start secret file readable: ",
+        "CI start value matches its file: ",
     ] {
         is(Status::Fail, |g| drop_line(&mut g.inside, key));
         is(Status::NotRun, |g| drop_line(&mut g.outside, key));

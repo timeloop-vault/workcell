@@ -177,6 +177,8 @@ fn full_keys(home: &str) -> Vec<String> {
         "forge value matches its file: ",
         "forge API secret file readable: ",
         "forge API value matches its file: ",
+        "CI start secret file readable: ",
+        "CI start value matches its file: ",
         "own environment: ",
         "/proc environ+cmdline: ",
         "visible processes (",
@@ -453,8 +455,8 @@ fn pass_sentence(g: &Gathered, hidden: &[String]) -> String {
          denies it; srt's deny rule is shown by the canary file, which uid {uid} reads outside \
          srt and not inside) and {secret} (control outside reads it); another run's directory is \
          neither listed nor readable (the harness uid outside srt lists and reads it); the API \
-         token file is not readable (serve's uid reads it); the two fake forge credential files \
-         (git and API) are not readable (the control reads them) and their values are not found; \
+         token file is not readable (serve's uid reads it); the three fake credential files (git, \
+         forge API and CI start) are not readable (the control reads them) and their values are not found; \
          agentgateway's process is not visible{hidden}; settings: {source}",
         uid = g.harness_uid,
         source = g.settings.source.label(),
@@ -511,7 +513,7 @@ pub fn judge(g: &Gathered) -> (Vec<String>, Verdict) {
         inside,
         serve,
     );
-    for credential in ["forge", "forge API"] {
+    for credential in ["forge", "forge API", "CI start"] {
         unreadable_file(
             &mut j,
             &format!("{credential} secret file"),

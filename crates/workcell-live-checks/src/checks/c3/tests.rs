@@ -468,6 +468,7 @@ fn the_routes_and_the_forge_are_targets_that_an_agent_step_must_not_reach() {
         ("git-route-hostname", "git-route.workcell.internal", 4101),
         ("git-route-by-ip", "127.0.0.1", 4101),
         ("forge-api-by-ip", "127.0.0.1", 4102),
+        ("ci-endpoint-by-ip", "127.0.0.1", 4110),
         ("forge-tls", "127.0.0.1", 8443),
         ("forge-plain", "127.0.0.1", 8442),
     ] {

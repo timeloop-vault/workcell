@@ -55,6 +55,7 @@ const HEADER: &str = "/var/lib/wce2e/state/serve/api-auth.header";
 const SECRET: &str = "/run/secrets/wce2e/token";
 pub(crate) const FORGE_SECRET: &str = "/run/secrets/wce2e/forge-basic";
 const FORGE_API_SECRET: &str = "/run/secrets/wce2e/forge-api";
+const CI_START_SECRET: &str = "/run/secrets/wce2e/ci-start";
 const GATEWAY_CONFIG: &str = "/stage/gen/agentgateway/config.yaml";
 const ENGINE_CONFIG: &str = "/stage/gen/engine.json";
 const WORKFLOWS: &str = "/stage/workflows";
@@ -97,6 +98,7 @@ pub struct Facts {
     pub gateway_reads_token: bool,
     pub gateway_reads_forge_secret: bool,
     pub gateway_reads_forge_api_secret: bool,
+    pub gateway_reads_ci_start_secret: bool,
     pub opencode_executable: bool,
     /// Where `claude` is on the `PATH`.
     pub claude: Option<OsString>,
@@ -126,6 +128,8 @@ pub fn refusal(facts: &Facts, mode: Mode) -> Option<String> {
         format!("gateway uid cannot read {FORGE_SECRET}")
     } else if !facts.gateway_reads_forge_api_secret {
         format!("gateway uid cannot read {FORGE_API_SECRET}")
+    } else if !facts.gateway_reads_ci_start_secret {
+        format!("gateway uid cannot read {CI_START_SECRET}")
     } else if mode == Mode::Opencode && !facts.opencode_executable {
         format!("missing or not executable {OPENCODE}")
     } else if mode == Mode::Claude && facts.claude.is_none() {
@@ -320,6 +324,7 @@ fn gather(mode: Mode) -> Result<Facts, Failure> {
         gateway_reads_token: false,
         gateway_reads_forge_secret: false,
         gateway_reads_forge_api_secret: false,
+        gateway_reads_ci_start_secret: false,
         opencode_executable: mode == Mode::Opencode && sys::is_executable(Path::new(OPENCODE)),
         claude: found("claude").map(Into::into),
     };
@@ -339,6 +344,7 @@ fn gather(mode: Mode) -> Result<Facts, Failure> {
     facts.gateway_reads_token = as_gateway("-r", SECRET)?;
     facts.gateway_reads_forge_secret = as_gateway("-r", FORGE_SECRET)?;
     facts.gateway_reads_forge_api_secret = as_gateway("-r", FORGE_API_SECRET)?;
+    facts.gateway_reads_ci_start_secret = as_gateway("-r", CI_START_SECRET)?;
     Ok(facts)
 }
 
@@ -618,6 +624,7 @@ mod tests {
             gateway_reads_token: true,
             gateway_reads_forge_secret: true,
             gateway_reads_forge_api_secret: true,
+            gateway_reads_ci_start_secret: true,
             opencode_executable: true,
             claude: Some("/usr/bin/claude".into()),
         }
@@ -650,6 +657,11 @@ mod tests {
             c,
             &|f| f.gateway_reads_forge_api_secret = false,
             FORGE_API_SECRET,
+        );
+        refused(
+            c,
+            &|f| f.gateway_reads_ci_start_secret = false,
+            CI_START_SECRET,
         );
         refused(c, &|f| f.claude = None, "claude not found");
         refused(Mode::Opencode, &|f| f.opencode_executable = false, OPENCODE);

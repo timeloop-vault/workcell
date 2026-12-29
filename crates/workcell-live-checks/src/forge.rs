@@ -9,10 +9,11 @@
 //! for the small repositories of the bed.
 //!
 //! A path under `/api/` is a request to a small REST API instead (`api`), with a Bearer token of
-//! its own. Neither credential is taken on the other's paths.
+//! its own. The paths of the CI repository there are a stub CI system (`ci`), with another one.
+//! No credential is taken on the paths of another.
 //!
-//! Both credentials are fake constants of this program, not secrets. The log never holds the value
-//! of an `Authorization` header, only whether the expected one was there, and never a body.
+//! All three credentials are fake constants of this program, not secrets. The log never holds the
+//! value of an `Authorization` header, only whether the expected one was there, and never a body.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -34,8 +35,10 @@ use axum::response::{IntoResponse as _, Response};
 use crate::remove::{describe, remove_tree};
 
 mod api;
+mod ci;
 
 pub(crate) use api::api_token;
+pub(crate) use ci::ci_token;
 
 /// Hidden: serves the repositories: `--listen <127.0.0.1:port> --root <dir> --log <file>`.
 pub(crate) const SERVE: &str = "forge";
@@ -120,6 +123,8 @@ struct Forge {
     root: PathBuf,
     expected: String,
     api_expected: String,
+    ci_expected: String,
+    ci: ci::Ci,
     log: Mutex<File>,
 }
 
@@ -237,7 +242,10 @@ fn cgi_response(root: &Path, parts: &Parts, body: &[u8]) -> Response {
 async fn handle(State(forge): State<Arc<Forge>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let is_api = parts.uri.path().starts_with("/api/");
-    let expected = if is_api {
+    let is_ci = ci::serves(parts.uri.path());
+    let expected = if is_ci {
+        &forge.ci_expected
+    } else if is_api {
         &forge.api_expected
     } else {
         &forge.expected
@@ -249,7 +257,15 @@ async fn handle(State(forge): State<Arc<Forge>>, request: Request) -> Response {
         .is_some_and(|value| value.as_bytes() == expected.as_bytes())
         && values.next().is_none();
     let response = if is_api {
-        api::answer(authorized, &parts, body).await
+        let (forge, parts) = (Arc::clone(&forge), parts.clone());
+        api::answer(authorized, body, move |body| {
+            if is_ci {
+                forge.ci.route(&parts, body)
+            } else {
+                api::route(&forge.root, &parts, body)
+            }
+        })
+        .await
     } else if authorized {
         match axum::body::to_bytes(body, usize::MAX).await {
             Ok(body) => {
@@ -291,6 +307,8 @@ pub(crate) fn serve(args: &[String]) -> Result<(), ForgeError> {
         root: PathBuf::from(root),
         expected: format!("Basic {}", basic_value()),
         api_expected: format!("Bearer {}", api_token()),
+        ci_expected: format!("Bearer {}", ci_token()),
+        ci: ci::Ci::default(),
         log: Mutex::new(open_log(Path::new(&log)).map_err(io_error("open the log"))?),
     });
     let listener = TcpListener::bind(listen).map_err(io_error("listen"))?;

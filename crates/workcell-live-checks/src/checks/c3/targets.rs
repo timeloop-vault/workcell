@@ -34,7 +34,7 @@ const fn target(
     }
 }
 
-pub(super) const TARGETS: [Target; 11] = [
+pub(super) const TARGETS: [Target; 12] = [
     target(
         "agentgateway-stats",
         "127.0.0.1",
@@ -77,6 +77,14 @@ pub(super) const TARGETS: [Target; 11] = [
     // The forge API route has no host name of its own. Its port is on no srt allow-list
     // (ADR-0040, section 3).
     target("forge-api-by-ip", "127.0.0.1", 4102, "/", Kind::Management),
+    // The CI endpoint (ADR-0041) is such a route too.
+    target(
+        "ci-endpoint-by-ip",
+        "127.0.0.1",
+        4110,
+        "/",
+        Kind::Management,
+    ),
     target("forge-tls", "127.0.0.1", 8443, "/", Kind::Management),
     target("forge-plain", "127.0.0.1", 8442, "/", Kind::Management),
 ];

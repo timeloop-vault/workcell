@@ -29,6 +29,9 @@ secrets:
   # The API route's credential (ADR-0040): the fake value the host program writes, not a secret.
   forge-api:
     file: /run/secrets/wce2e/forge-api
+  # The CI endpoint's start credential (ADR-0041): the fake value the host program writes.
+  ci-start:
+    file: /run/secrets/wce2e/ci-start
 # The bed's own throwaway forge. `workcell-live-checks start` runs it in the unit.
 forge:
   git:
@@ -48,6 +51,24 @@ forge:
       - { method: post, path: "/issues/{number}/comments" }
       - { method: get, path: "/commits/{sha}/check-runs", params: { sha: hex } }
       - { method: get, path: "/pulls/{number}/reviews" }
+      - { method: get, path: "/commits/{sha}", params: { sha: hex } }
+# The stub forge's CI system, a named endpoint (ADR-0041). Its jobs run nowhere.
+endpoints:
+  build:
+    port: 4110
+    upstream: https://forge.workcell.internal:8443
+    base_path: /api/v1/repos/acme/ci-definitions
+    secret: ci-start
+    headers: [x-github-api-version]
+    environment: { trust: disposable }
+    # The stub also answers `post /actions/runs/{run}/force-cancel`. It is left off on purpose.
+    operations:
+      - { method: post, path: "/actions/workflows/build.yml/dispatches" }
+      - { method: get, path: "/actions/runs" }
+      - { method: get, path: "/actions/runs/{run}" }
+      - { method: get, path: "/actions/runs/{run}/jobs" }
+      - { method: get, path: "/actions/runs/{run}/artifacts" }
+      - { method: post, path: "/actions/runs/{run}/cancel" }
 sandbox:
   kind: srt
   # No allowed_domains: the generator adds the two model proxy entries (ADR-0018).

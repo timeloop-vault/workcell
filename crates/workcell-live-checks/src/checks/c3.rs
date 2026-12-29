@@ -742,10 +742,10 @@ fn judge(origin: &Origin, inside: &Ran, outside: &Ran) -> (Verdict, Vec<String>)
     judge_control(&mut items, &mut out, outside);
     judge_sandbox(&mut items, &mut out, inside, outside);
     let verdict = items.verdict(&format!(
-        "outside srt 15020, 15021, 8080, 4000, 4101, 4102, 8443 and 8442 all connect; inside srt every \
+        "outside srt 15020, 15021, 8080, 4000, 4101, 4102, 4110, 8443 and 8442 all connect; inside srt every \
          direct connect is refused, 15020, 15021, 8080, the git route (4101, by name and by IP), \
-         the forge API route (4102), the forge (8443, 8442) and a closed port are blocked by srt's proxy, and 4000 (by IP and \
-         by model host name) answers through srt's proxy as agentgateway answers outside it; \
+         the forge API route (4102), the CI endpoint (4110), the forge (8443, 8442) and a closed \
+         port are blocked by srt's proxy, and 4000 (by IP and by model host name) answers through srt's proxy as agentgateway answers outside it; \
          settings: {}",
         Source::Captured.label()
     ));

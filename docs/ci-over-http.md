@@ -235,5 +235,7 @@ index to the request id.
   environment is not.
 - Behaviour of a real CI system is not measured. See
   [the list to measure](adr/0041-ci-over-http.md#to-measure-on-a-real-runner).
-- A stub CI server in the live bed and one real run are still to do
-  ([slice 5](adr/0041-ci-over-http.md#slice-plan)).
+- The [live bed](../scripts/live-e2e/README.md#the-git-forge) has a stub CI server and a route to
+  it. No check runs the example workflow there yet; that is
+  [issue 119](https://github.com/timeloop-vault/workcell/issues/119). The changed bed has not run
+  live. One real run is also still to do ([slice 5](adr/0041-ci-over-http.md#slice-plan)).

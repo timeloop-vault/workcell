@@ -18,6 +18,8 @@ pub const SECRET_FILE: &str = "/run/secrets/wce2e/token";
 pub const FORGE_SECRET_FILE: &str = "/run/secrets/wce2e/forge-basic";
 /// The forge API route's credential file (ADR-0040). Its value is fake.
 pub const FORGE_API_SECRET_FILE: &str = "/run/secrets/wce2e/forge-api";
+/// The CI endpoint's credential file (ADR-0041). Its value is fake.
+pub const CI_START_SECRET_FILE: &str = "/run/secrets/wce2e/ci-start";
 /// Not a secret: a file uid 1000 can read, listed in `denyRead`, so only srt's deny rule hides it.
 pub const DENY_CANARY: &str = "/var/lib/wce2e/probe/denyread-canary.txt";
 pub const CANARY_TEXT: &str = "workcell-canary-not-a-secret\n";
@@ -294,12 +296,13 @@ pub fn run(label: &str, marker: &str, canary: &str, source: &str) -> Result<(), 
         "harness" => other_runs(&mut say, canary),
         _ => {
             let mut secret = secret_pattern(source)?;
-            // The forge's two credentials: the prefix of their lines, their file and value.
+            // The forge's and the CI system's credentials: the prefix of their lines, their file and value.
             let forge_secrets = [
                 ("forge", FORGE_SECRET_FILE, forge::basic_value()),
                 ("forge API", FORGE_API_SECRET_FILE, forge::api_token()),
+                ("CI start", CI_START_SECRET_FILE, forge::ci_token()),
             ];
-            // Inside srt the forge's credentials are finds too. The control outside keeps the
+            // Inside srt these credentials are finds too. The control outside keeps the
             // one pattern, so that its find under /run still shows that pattern on the token.
             if label == "sandbox" {
                 for (_, _, value) in &forge_secrets {

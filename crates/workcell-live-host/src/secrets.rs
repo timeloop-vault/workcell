@@ -28,6 +28,10 @@ pub const FORGE_BASIC: &str = "eC1hY2Nlc3MtdG9rZW46c2stdGVzdC1ub3QtYS1yZWFsLWtle
 /// rather than hold it as text. Not a secret.
 pub const FORGE_API: &str = "Zm9yZ2UtYXBpLXRva2VuOnNrLXRlc3Qtbm90LWEtcmVhbC1rZXk=";
 
+/// The start credential of the CI endpoint: a fake raw token. It is base64 of
+/// `ci-start-token:sk-test-not-a-real-key`, as [`FORGE_API`] is of its own text. Not a secret.
+pub const CI_START: &str = "Y2ktc3RhcnQtdG9rZW46c2stdGVzdC1ub3QtYS1yZWFsLWtleQ==";
+
 /// The content of the secret file without CR and LF. It has no `Debug`, `Display`, `Clone`, `Deref`
 /// or `AsRef`, so it cannot get into output or be copied by accident (S2).
 ///

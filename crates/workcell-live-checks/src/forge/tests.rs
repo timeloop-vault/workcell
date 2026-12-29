@@ -84,7 +84,7 @@ pub(super) mod served {
 
     /// The forge's own router on a port of the test's own, over repositories made by [`init`].
     pub(in crate::forge) struct Served {
-        root: PathBuf,
+        pub(in crate::forge) root: PathBuf,
         log: PathBuf,
         // Dropped before the directory it serves.
         _runtime: tokio::runtime::Runtime,
@@ -93,7 +93,7 @@ pub(super) mod served {
         temp: TempDir,
     }
 
-    fn served(name: &str) -> Served {
+    pub(in crate::forge) fn served(name: &str) -> Served {
         let temp = TempDir::new(name);
         let root = temp.join("repos");
         init(&words(&["--root", root.to_str().unwrap()])).unwrap();
@@ -108,6 +108,8 @@ pub(super) mod served {
             root: root.clone(),
             expected: format!("Basic {}", basic_value()),
             api_expected: format!("Bearer {}", api_token()),
+            ci_expected: format!("Bearer {}", ci_token()),
+            ci: ci::Ci::default(),
             log: Mutex::new(open_log(&log).unwrap()),
         });
         // Bound before the server starts, so a connect needs no wait.

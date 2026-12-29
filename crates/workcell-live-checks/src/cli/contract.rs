@@ -15,7 +15,7 @@ use workcell_live_host::image_run::{bwrap_gate, generate};
 use workcell_live_host::paths::Host;
 use workcell_live_host::pod;
 use workcell_live_host::runner::{Cmd, Done, RunError, Runner};
-use workcell_live_host::secrets::{FORGE_API, FORGE_BASIC, Owners, TokenState};
+use workcell_live_host::secrets::{CI_START, FORGE_API, FORGE_BASIC, Owners, TokenState};
 use workcell_live_host::settings::{Bed as HostBed, Settings, SystemPaths};
 use workcell_live_host::signal::Stop;
 use workcell_live_host::token_copy::write_state;
@@ -176,6 +176,7 @@ fn assert_secrets(got: &Secrets, upstream: bool, key: bool, control: bool) {
 fn the_forge_takes_the_credentials_that_the_host_writes() {
     assert_eq!(crate::forge::basic_value(), FORGE_BASIC);
     assert_eq!(crate::forge::api_token(), FORGE_API);
+    assert_eq!(crate::forge::ci_token(), CI_START);
 }
 
 #[test]
