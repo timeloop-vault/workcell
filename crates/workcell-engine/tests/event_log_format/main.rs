@@ -46,6 +46,7 @@ kinds! {
     ToolCallUnasked => "tool_call_unasked",
     TurnEnded => "turn_ended",
     ErrorCaught => "error_caught",
+    RunRerun => "run_rerun",
 }
 
 #[test]

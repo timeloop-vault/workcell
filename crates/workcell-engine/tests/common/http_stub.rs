@@ -4,6 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::Receiver;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -27,6 +28,8 @@ pub enum Reply {
     Hold,
     /// Write the bytes and close. With no bytes it closes without a reply.
     Close(Vec<u8>),
+    /// Like `Close`, after a signal on the channel or after its sender is dropped.
+    After(Receiver<()>, Vec<u8>),
 }
 
 /// The stub. [`Stub::finish`] tells what it got.
@@ -101,6 +104,10 @@ fn serve(
             }
             // The client may close before it has taken all of an over-size reply.
             Some(Reply::Close(bytes)) => {
+                let _ = reader.get_mut().write_all(&bytes);
+            }
+            Some(Reply::After(signal, bytes)) => {
+                let _ = signal.recv();
                 let _ = reader.get_mut().write_all(&bytes);
             }
             None => unscripted += 1,

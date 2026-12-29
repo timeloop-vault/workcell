@@ -180,4 +180,38 @@ do:
         log[0].payload["endpoints"] = json!("not a map");
         assert_eq!(fold(&log).unwrap().endpoints["c"], []);
     }
+
+    #[test]
+    fn the_classes_of_a_rerun_are_added_after_the_first_ones_once() {
+        let event = |kind, payload| Event {
+            seq: 0,
+            run_id: "r".to_owned(),
+            step_path: None,
+            attempt: None,
+            kind,
+            payload,
+            at: String::new(),
+        };
+        let task = |name| json!({"kind": {"Http": {"endpoint": name}}});
+        let started = json!({
+            "workflow": {"tasks": [task("a"), task("b")]},
+            "input": {},
+            "endpoints": {"a": "dedicated"},
+        });
+        let rerun = |a| json!({"endpoints": {"a": a, "b": "none", "unused": "none"}});
+        let log = [
+            event(EventKind::RunStarted, started),
+            event(EventKind::RunRerun, rerun("disposable")),
+            event(EventKind::RunRerun, rerun("dedicated")),
+        ];
+        let expected: EndpointClasses = [
+            (
+                "a".to_owned(),
+                vec![EndpointTrust::Dedicated, EndpointTrust::Disposable],
+            ),
+            ("b".to_owned(), vec![EndpointTrust::None]),
+        ]
+        .into();
+        assert_eq!(fold(&log).unwrap().endpoints, expected);
+    }
 }

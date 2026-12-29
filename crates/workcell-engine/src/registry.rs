@@ -1,5 +1,9 @@
-//! The run registry: starts runs in the background, guards each run id and resumes runs a stopped
-//! process left unfinished. See docs/adr/0007-own-minimal-workflow-engine.md.
+//! The run registry: starts runs in the background, guards each run id, answers what state a run
+//! is in, reruns failed runs and resumes runs a stopped process left unfinished. See
+//! docs/adr/0007-own-minimal-workflow-engine.md and
+//! docs/adr/0042-rerun-a-failed-run-through-the-rest-api.md.
+
+mod rerun;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,7 +16,9 @@ use crate::engine::{Engine, EngineError};
 use crate::event_log::{EventLog, EventLogError, NewEvent};
 use crate::events::{EventPayload, RunFailed, fold};
 use crate::model::Workflow;
-use crate::status::{RunPhase, RunStatus};
+use crate::status::{RunFailure, RunPhase, RunStatus};
+
+pub use rerun::{NotFailedReason, RerunError};
 
 /// How often [`RunRegistry::wait`] looks at whether the run is still active.
 const WAIT_POLL: Duration = Duration::from_millis(10);
@@ -62,12 +68,72 @@ pub struct ResumeReport {
     pub failed: Vec<ResumeFailure>,
 }
 
+/// Why a run id is taken in this process. An id has at most one hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// A start or a rerun is checking the id. It may still be refused, so the status of the run
+    /// does not change.
+    Check,
+    /// A rerun passed all checks and `run_rerun` is being written.
+    Append,
+    /// The run's own task holds the id.
+    Run,
+}
+
 #[derive(Default)]
 struct Shared {
-    /// Run ids with a task in this process (or a start in progress).
-    active: HashSet<String>,
+    /// Run ids that are taken in this process.
+    holds: HashMap<String, Hold>,
     /// Failures that could not be written to the log, by run id.
     failures: HashMap<String, String>,
+    /// How many runs were admitted in this process, reruns and resumes included.
+    admissions: u64,
+    /// The value of `admissions` when each run id was last admitted.
+    last_admitted: HashMap<String, u64>,
+}
+
+impl Shared {
+    /// What a status call notes before it reads the log.
+    fn before(&self) -> Before {
+        Before {
+            running: self.running(),
+            admissions: self.admissions,
+        }
+    }
+
+    /// The run ids that a run task holds.
+    fn running(&self) -> HashSet<String> {
+        self.holds
+            .iter()
+            .filter(|(_, hold)| **hold == Hold::Run)
+            .map(|(run_id, _)| run_id.clone())
+            .collect()
+    }
+
+    /// Whether the run was admitted after `admissions` had the value `since`.
+    fn admitted_since(&self, run_id: &str, since: u64) -> bool {
+        self.last_admitted.get(run_id).is_some_and(|at| *at > since)
+    }
+
+    /// Whether a run that the log shows as `status` is running. While a rerun appends, only an
+    /// interrupted reading without a failure in memory says that `run_rerun` has landed.
+    fn reads_running(&self, status: &RunStatus) -> bool {
+        match self.holds.get(&status.run_id) {
+            Some(Hold::Run) => true,
+            Some(Hold::Append) => {
+                status.state == RunPhase::Interrupted && !self.failures.contains_key(&status.run_id)
+            }
+            Some(Hold::Check) | None => false,
+        }
+    }
+}
+
+/// What the registry knew when a status call began, before the log was read.
+struct Before {
+    /// The runs that a task held.
+    running: HashSet<String>,
+    /// The value of [`Shared::admissions`].
+    admissions: u64,
 }
 
 struct Inner<E> {
@@ -78,22 +144,38 @@ struct Inner<E> {
 
 impl<E> Inner<E> {
     fn shared(&self) -> MutexGuard<'_, Shared> {
-        // The state is a set and a map that stay valid if a holder panics.
+        // The state is maps and a counter that stay valid if a holder panics.
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Mark the run id active. False when it already is. Clears an old in-memory failure.
-    fn reserve(&self, run_id: &str) -> bool {
+    /// Take the run id to check it. Fails with the hold it already has. An in-memory failure
+    /// stays until the run is admitted.
+    fn reserve(&self, run_id: &str) -> Result<(), Hold> {
         let mut shared = self.shared();
-        if !shared.active.insert(run_id.to_owned()) {
-            return false;
+        if let Some(hold) = shared.holds.get(run_id) {
+            return Err(*hold);
         }
+        shared.holds.insert(run_id.to_owned(), Hold::Check);
+        Ok(())
+    }
+
+    /// Mark that `run_rerun` is about to be written for a reserved id.
+    fn begin_append(&self, run_id: &str) {
+        self.shared().holds.insert(run_id.to_owned(), Hold::Append);
+    }
+
+    /// Give a reserved id to the run task, and drop the failure of an earlier attempt.
+    fn admit(&self, run_id: &str) {
+        let mut shared = self.shared();
+        shared.holds.insert(run_id.to_owned(), Hold::Run);
         shared.failures.remove(run_id);
-        true
+        shared.admissions += 1;
+        let admission = shared.admissions;
+        shared.last_admitted.insert(run_id.to_owned(), admission);
     }
 
     fn release(&self, run_id: &str) {
-        self.shared().active.remove(run_id);
+        self.shared().holds.remove(run_id);
     }
 
     /// Write `run_failed`. If the log refuses, keep the message in memory.
@@ -147,8 +229,10 @@ impl<E> Drop for Reservation<E> {
 
 /// Starts runs in the background and answers questions about them.
 ///
-/// It is the per-run-id guard the engine lacks: a run id is refused when it is active in this
-/// process or already has events in the log. Cloning is cheap and clones share state.
+/// It is the per-run-id guard the engine lacks: a start is refused when the run id is held in this
+/// process or already has events in the log, and a rerun when the id is held or the run has not
+/// failed. A status reads running while a run's own task holds the id, not while a request only
+/// checks it. Cloning is cheap and clones share state.
 pub struct RunRegistry<E> {
     inner: Arc<Inner<E>>,
 }
@@ -177,7 +261,8 @@ impl<E: Engine + 'static> RunRegistry<E> {
     ///
     /// Refused with [`StartError::NotRunnable`] when [`Engine::preflight`] rejects the workflow;
     /// nothing is written and the id stays free. Refused with [`StartError::AlreadyExists`] when
-    /// `run_id` is active or has any event.
+    /// `run_id` is held or has any event. A refused start leaves a failure that is kept in memory
+    /// as it was.
     /// Different run ids run at the same time.
     ///
     /// # Errors
@@ -196,9 +281,9 @@ impl<E: Engine + 'static> RunRegistry<E> {
             .map_err(|error| StartError::NotRunnable {
                 message: error.to_string(),
             })?;
-        // The id is marked active before the log is read, so two starts of one id cannot both
+        // The id is reserved before the log is read, so two starts of one id cannot both
         // pass. The guard frees the id again on every early exit, including a dropped future.
-        if !self.inner.reserve(&run_id) {
+        if self.inner.reserve(&run_id).is_err() {
             return Err(StartError::AlreadyExists { run_id });
         }
         let reservation = Reservation {
@@ -215,10 +300,11 @@ impl<E: Engine + 'static> RunRegistry<E> {
         Ok(())
     }
 
-    /// Run the engine on a task. The task ends the reservation when the run is over.
+    /// Admit the run and run the engine on a task. The task ends the hold when the run is over.
     fn spawn(&self, reservation: Reservation<E>, workflow: Workflow, input: Value, resuming: bool) {
         let inner = Arc::clone(&self.inner);
         let run_id = reservation.hand_over();
+        inner.admit(&run_id);
         tokio::spawn(async move {
             let engine = Arc::clone(&inner.engine);
             let id = run_id.clone();
@@ -244,17 +330,20 @@ impl<E: Engine + 'static> RunRegistry<E> {
         });
     }
 
-    /// Wait until `run_id` is no longer active in this process. Returns at once for an unknown id.
+    /// Wait until nothing in this process holds `run_id`: neither a run task nor a request that
+    /// checks it. Returns at once for an unknown id.
     pub async fn wait(&self, run_id: &str) {
-        while self.inner.shared().active.contains(run_id) {
+        while self.inner.shared().holds.contains_key(run_id) {
             tokio::time::sleep(WAIT_POLL).await;
         }
     }
 
-    /// The status of one run, or `None` when it is neither active nor in the log. A run that was
-    /// active when the call began is never `None`: if it finished before the log showed any of it,
-    /// it still counts as running. A run that the log shows mid-way and that is no longer active is
-    /// read a second time, so one that ended during the call is not reported as interrupted.
+    /// The status of one run, or `None` when it is neither active nor in the log. A run is active
+    /// while its own task holds the id, and then reads running whatever the log shows. A request
+    /// that only checks the id does not change the status. A run that was active when the call
+    /// began is never `None`: if it finished before the log showed any of it, it still counts as
+    /// running. A run that the log shows mid-way and that is no longer active is read a second
+    /// time, so one that ended during the call is not reported as interrupted.
     ///
     /// # Errors
     ///
@@ -262,7 +351,7 @@ impl<E: Engine + 'static> RunRegistry<E> {
     pub async fn status(&self, run_id: &str) -> Result<Option<RunStatus>, EngineError> {
         let log = self.inner.log.clone();
         let id = run_id.to_owned();
-        let before = self.inner.shared().active.clone();
+        let before = self.inner.shared().before();
         let events = tokio::task::spawn_blocking(move || log.events(&id)).await??;
         let mut statuses = Vec::new();
         if !events.is_empty() {
@@ -284,7 +373,7 @@ impl<E: Engine + 'static> RunRegistry<E> {
     /// Returns an [`EngineError`] when the log cannot be read or its events cannot be folded.
     pub async fn list(&self) -> Result<Vec<RunStatus>, EngineError> {
         let log = self.inner.log.clone();
-        let before = self.inner.shared().active.clone();
+        let before = self.inner.shared().before();
         let statuses = tokio::task::spawn_blocking(move || {
             let mut statuses = Vec::new();
             for run_id in log.run_ids()? {
@@ -298,12 +387,14 @@ impl<E: Engine + 'static> RunRegistry<E> {
     }
 
     /// Settle the statuses that the log shows as interrupted. A run that is active now is marked
-    /// running. Any other one is read again with `read`, because the first read may have been made
-    /// while the run was still going.
+    /// running, whatever the log shows. Any other interrupted one is read again with `read`,
+    /// because the first read may have been made while the run was still going.
     ///
-    /// The order matters: first see that the run is not active, then read. A run is released only
-    /// after its last append, so a read that starts after that sees all of the run. A run that is
-    /// still interrupted then really is, or has its failure in memory.
+    /// The order matters: first see that no run task holds the id, then read. A run is released
+    /// only after its last append, so a read that starts after that sees all of the run. A run
+    /// that is still interrupted then really is, has its failure in memory, or was admitted again
+    /// after the check. A rerun that only checks the id has written nothing. One that appends has
+    /// either landed, which the interrupted reading shows, or left the failure that was there.
     async fn reread_stale(
         &self,
         mut statuses: Vec<RunStatus>,
@@ -313,12 +404,9 @@ impl<E: Engine + 'static> RunRegistry<E> {
         {
             let shared = self.inner.shared();
             for (index, status) in statuses.iter_mut().enumerate() {
-                if status.state != RunPhase::Interrupted {
-                    continue;
-                }
-                if shared.active.contains(&status.run_id) {
-                    status.state = RunPhase::Running;
-                } else {
+                if shared.reads_running(status) {
+                    mark_running(status);
+                } else if status.state == RunPhase::Interrupted {
                     stale.push(index);
                 }
             }
@@ -336,32 +424,38 @@ impl<E: Engine + 'static> RunRegistry<E> {
         .await?
     }
 
-    /// Add what this process knows to statuses from [`RunRegistry::reread_stale`]. A status that
-    /// is still interrupted comes from a complete read, unless the run was resumed during the call
-    /// (resume runs once at start-up, before any read is served). It is running if the run is
-    /// active by now, failed if its failure is in memory, and interrupted otherwise.
+    /// Add what this process knows to statuses from [`RunRegistry::reread_stale`]. A run that a
+    /// task holds by now is running, whatever was read. Otherwise a status that is still
+    /// interrupted is failed if its failure is in memory, keeping what the log shows of it. If the
+    /// run was admitted during the call, the read may have come before the end of that attempt, so
+    /// it still counts as running. In all other cases the read was complete, and the run is
+    /// interrupted.
     ///
-    /// Runs the log showed nothing of come from the registry. `before` is the active set read
-    /// before the log, so a run in it that finished in between still counts as running. One case is
-    /// already known better: such a run that is not active now and has a failure in memory is
-    /// reported as failed, once.
-    fn overlay(&self, mut statuses: Vec<RunStatus>, before: &HashSet<String>) -> Vec<RunStatus> {
+    /// Runs the log showed nothing of come from the registry. `before` holds the runs a task held
+    /// before the log was read, so a run in it that finished in between still counts as running.
+    /// One case is already known better: such a run that is not held now and has a failure in
+    /// memory is reported as failed, once.
+    fn overlay(&self, mut statuses: Vec<RunStatus>, before: &Before) -> Vec<RunStatus> {
         let shared = self.inner.shared();
         for status in &mut statuses {
-            if status.state != RunPhase::Interrupted {
-                continue;
-            }
-            if shared.active.contains(&status.run_id) {
-                status.state = RunPhase::Running;
-            } else if let Some(message) = shared.failures.get(&status.run_id) {
-                *status = RunStatus::failed_in_memory(&status.run_id, message);
+            if shared.reads_running(status) {
+                mark_running(status);
+            } else if status.state == RunPhase::Interrupted
+                && let Some(message) = shared.failures.get(&status.run_id)
+            {
+                mark_failed(status, message);
+            } else if status.state == RunPhase::Interrupted
+                && shared.admitted_since(&status.run_id, before.admissions)
+            {
+                mark_running(status);
             }
         }
         let known: HashSet<String> = statuses.iter().map(|s| s.run_id.clone()).collect();
-        let mut extra: Vec<&String> = shared.active.union(before).collect();
+        let running = shared.running();
+        let mut extra: Vec<&String> = running.union(&before.running).collect();
         extra.sort();
         for run_id in extra {
-            let failed = !shared.active.contains(run_id) && shared.failures.contains_key(run_id);
+            let failed = !running.contains(run_id) && shared.failures.contains_key(run_id);
             if !known.contains(run_id) && !failed {
                 statuses.push(RunStatus::running_without_events(run_id));
             }
@@ -369,7 +463,7 @@ impl<E: Engine + 'static> RunRegistry<E> {
         let mut lost: Vec<(&String, &String)> = shared.failures.iter().collect();
         lost.sort();
         for (run_id, message) in lost {
-            if !known.contains(run_id) && !shared.active.contains(run_id) {
+            if !known.contains(run_id) && !running.contains(run_id) {
                 statuses.push(RunStatus::failed_in_memory(run_id, message));
             }
         }
@@ -421,42 +515,67 @@ impl<E: Engine + 'static> RunRegistry<E> {
             if RunStatus::from_state(&run_id, &state).state != RunPhase::Interrupted {
                 continue;
             }
-            if self.inner.shared().active.contains(&run_id) {
+            if self.inner.shared().holds.contains_key(&run_id) {
                 continue;
             }
-            let problem = match state
-                .workflow_name
-                .as_deref()
-                .map(|name| (name, lookup(name)))
-            {
-                None => Some("the stored run has no workflow name".to_owned()),
-                Some((name, None)) => Some(format!("no workflow named `{name}` is available")),
-                Some((name, Some(workflow))) => match serde_json::to_value(&workflow) {
-                    Ok(current) if current == stored_workflow => {
-                        if !self.inner.reserve(&run_id) {
-                            continue;
-                        }
-                        let reservation = Reservation {
-                            inner: Arc::clone(&self.inner),
-                            run_id: run_id.clone(),
-                            armed: true,
-                        };
-                        self.spawn(reservation, workflow, input, true);
-                        report.resumed.push(run_id);
+            let found = loaded_workflow(state.workflow_name.as_deref(), &stored_workflow, &lookup);
+            match found {
+                Ok(workflow) => {
+                    if self.inner.reserve(&run_id).is_err() {
                         continue;
                     }
-                    Ok(_) => Some(format!("workflow `{name}` changed since the run started")),
-                    Err(error) => Some(format!("workflow `{name}` cannot be encoded: {error}")),
-                },
-            };
-            if let Some(problem) = problem {
-                let message = format!("could not resume: {problem}");
-                self.inner.record_failure(&run_id, message.clone()).await;
-                report.failed.push(ResumeFailure { run_id, message });
+                    let reservation = Reservation {
+                        inner: Arc::clone(&self.inner),
+                        run_id: run_id.clone(),
+                        armed: true,
+                    };
+                    self.spawn(reservation, workflow, input, true);
+                    report.resumed.push(run_id);
+                }
+                Err(problem) => {
+                    let message = format!("could not resume: {problem}");
+                    self.inner.record_failure(&run_id, message.clone()).await;
+                    report.failed.push(ResumeFailure { run_id, message });
+                }
             }
         }
         Ok(report)
     }
+}
+
+/// The workflow that `lookup` finds under the stored name, if it is the one the log stores. The
+/// error says why it cannot be used.
+fn loaded_workflow<F>(name: Option<&str>, stored: &Value, lookup: &F) -> Result<Workflow, String>
+where
+    F: Fn(&str) -> Option<Workflow>,
+{
+    let name = name.ok_or("the stored run has no workflow name")?;
+    let workflow =
+        lookup(name).ok_or_else(|| format!("no workflow named `{name}` is available"))?;
+    match serde_json::to_value(&workflow) {
+        Ok(current) if current == *stored => Ok(workflow),
+        Ok(_) => Err(format!("workflow `{name}` changed since the run started")),
+        Err(error) => Err(format!("workflow `{name}` cannot be encoded: {error}")),
+    }
+}
+
+/// Show a run as running: it has no output, error or end yet.
+fn mark_running(status: &mut RunStatus) {
+    status.state = RunPhase::Running;
+    status.output = None;
+    status.error = None;
+    status.ended_at = None;
+}
+
+/// Show a run whose failure is only in memory as failed, and keep what the log shows of it.
+fn mark_failed(status: &mut RunStatus, message: &str) {
+    status.state = RunPhase::Failed;
+    status.output = None;
+    status.error = Some(RunFailure {
+        step_path: None,
+        message: message.to_owned(),
+    });
+    status.ended_at = None;
 }
 
 /// The status of a run that has events, going by the log alone.
@@ -471,3 +590,6 @@ fn read_listed_status(log: &EventLog, run_id: &str) -> Result<RunStatus, EngineE
         RunStatus::failed_in_memory(run_id, "event log for this run cannot be read")
     }))
 }
+
+#[cfg(test)]
+mod tests;

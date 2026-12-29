@@ -58,6 +58,8 @@ pub enum EventKind {
     /// A `try` caught a failed step. Written by the engine on the `try` task's path, with the
     /// attempt number of the guarded list that failed.
     ErrorCaught,
+    /// A failed run was asked to run again. Written by the registry.
+    RunRerun,
 }
 
 impl EventKind {
@@ -78,6 +80,7 @@ impl EventKind {
             Self::ToolCallUnasked => "tool_call_unasked",
             Self::TurnEnded => "turn_ended",
             Self::ErrorCaught => "error_caught",
+            Self::RunRerun => "run_rerun",
         }
     }
 
@@ -101,6 +104,7 @@ impl EventKind {
             "tool_call_unasked" => Self::ToolCallUnasked,
             "turn_ended" => Self::TurnEnded,
             "error_caught" => Self::ErrorCaught,
+            "run_rerun" => Self::RunRerun,
             other => return Err(EventLogError::UnknownKind(other.to_owned())),
         })
     }

@@ -91,6 +91,26 @@ impl EventPayload for RunStarted {
     const KIND: EventKind = EventKind::RunStarted;
 }
 
+/// `run_rerun`.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct RunRerun {
+    /// Which rerun of the run this is, 1 for the first.
+    #[serde(default, deserialize_with = "lenient")]
+    pub(crate) number: Option<u32>,
+    /// The trust class of each named endpoint the workflow uses, as configured at the rerun.
+    /// Left out when there is none.
+    #[serde(
+        default,
+        deserialize_with = "lenient_classes",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(crate) endpoints: BTreeMap<String, EndpointTrust>,
+}
+
+impl EventPayload for RunRerun {
+    const KIND: EventKind = EventKind::RunRerun;
+}
+
 /// `run_completed`.
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct RunCompleted {
@@ -226,7 +246,8 @@ pub(crate) struct StepFailed {
 /// What is known about the effect of a failed step, when that needs recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum FailedOutcome {
+pub enum FailedOutcome {
+    /// A write may or may not have been carried out.
     Unknown,
 }
 

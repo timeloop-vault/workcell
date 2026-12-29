@@ -16,6 +16,7 @@ use scope::{Scope, resolve_field};
 pub use steps::MAX_STEP_RESULT_BYTES;
 use walk::RunCtx;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -25,7 +26,7 @@ use workcell_workflow::path::ROOT_LIST;
 use workcell_workflow::validate;
 
 use crate::command::CommandRunner;
-use crate::config::HttpRoutes;
+use crate::config::{EndpointTrust, HttpRoutes};
 use crate::event_log::{Event, EventLog, NewEvent};
 pub use crate::events::SkipReason;
 use crate::events::{EventPayload, RunCompleted, RunStarted, fold, used_endpoints};
@@ -66,6 +67,17 @@ pub trait Engine: Send + Sync {
     /// Returns an [`EngineError`] when the workflow uses a construct the engine cannot execute or
     /// the step executor rejects it.
     fn preflight(&self, workflow: &Workflow) -> Result<(), EngineError>;
+
+    /// The trust class, as configured now, of each named endpoint the workflow uses. An endpoint
+    /// without a class, such as `forge`, is left out. Writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EngineError`] when the workflow cannot be encoded.
+    fn endpoint_trust(
+        &self,
+        workflow: &Workflow,
+    ) -> Result<BTreeMap<String, EndpointTrust>, EngineError>;
 
     /// Drive the run until it reaches an outcome. Calling again with the same `run_id` resumes
     /// the run: completed steps are not run again.
@@ -154,6 +166,17 @@ impl<X: StepExecutor> LocalEngine<X> {
         Ok(())
     }
 
+    /// The configured class of each named endpoint of a workflow in its stored form.
+    fn configured_trust(&self, workflow: &Value) -> BTreeMap<String, EndpointTrust> {
+        used_endpoints(workflow)
+            .into_iter()
+            .filter_map(|name| {
+                let trust = self.http.as_ref()?.routes.trust(name)?;
+                Some((name.to_owned(), trust))
+            })
+            .collect()
+    }
+
     /// Create the workspace, when there is one, unless it exists.
     fn provision(&self) -> Result<(), EngineError> {
         let Some(commands) = &self.commands else {
@@ -184,6 +207,13 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
             .map_err(EngineError::ExecutorRejected)
     }
 
+    fn endpoint_trust(
+        &self,
+        workflow: &Workflow,
+    ) -> Result<BTreeMap<String, EndpointTrust>, EngineError> {
+        Ok(self.configured_trust(&serde_json::to_value(workflow)?))
+    }
+
     async fn run(
         &self,
         run_id: &str,
@@ -197,13 +227,7 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         let mut state = fold(&logged)?;
         match &state.started {
             None => {
-                let endpoints = used_endpoints(&workflow_json)
-                    .into_iter()
-                    .filter_map(|name| {
-                        let trust = self.http.as_ref()?.routes.trust(name)?;
-                        Some((name.to_owned(), trust))
-                    })
-                    .collect();
+                let endpoints = self.configured_trust(&workflow_json);
                 let payload = RunStarted {
                     workflow: Some(workflow_json),
                     input: Some(input.clone()),

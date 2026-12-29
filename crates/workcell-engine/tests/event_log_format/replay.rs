@@ -52,6 +52,7 @@ http-completed Completed 200-203 | 0/open Completed 1
 http-status Failed 204-207 /do/0/open: the call was answered with status 422: no such branch | 0/open Failed 1 the call was answered with status 422: no such branch
 http-unknown Failed 208-211 /do/0/open: the connection failed before a response arrived | 0/open Failed 1 the connection failed before a response arrived
 http-interrupted Failed 212-215 /do/0/open: the engine stopped while the call was in flight; its outcome is unknown and it is not sent again | 0/open Failed 1 the engine stopped while the call was in flight; its outcome is unknown and it is not sent again
+rerun Completed 216-223 | 0/work Completed 2
 "#;
 
 fn stored_output(db: &Path, run_id: &str) -> Option<Value> {
@@ -89,6 +90,7 @@ fn every_stored_run_has_the_expected_status() {
         let status = RunStatus::from_events(&run_id, &log.events(&run_id).unwrap()).unwrap();
         assert_eq!(status.workflow.as_deref(), Some("t"), "{run_id}");
         assert_eq!(status.output, stored_output(&db, &run_id), "{run_id}");
+        assert_eq!(status.reruns, u32::from(run_id == "rerun"), "{run_id}");
         lines = lines + &summary(&status) + "\n";
     }
     assert_eq!(lines, STATUS);

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::RunRerun;
 use super::endpoints::{EndpointClasses, record_run, record_step};
 use super::log::{Event, EventKind};
 use super::payload::{
@@ -68,8 +69,10 @@ pub(crate) struct RunState {
     /// When the last run-level event was logged, if it is `run_completed` or `run_failed`.
     pub(crate) ended_at: Option<String>,
     /// The step path (if any) and message of the last run-level event when it is `run_failed`.
-    /// A later `step_started` (a re-run) clears it.
+    /// A later `run_rerun`, `step_started` or `step_skipped` clears it.
     pub(crate) failure: Option<(Option<String>, String)>,
+    /// Number of `run_rerun` events.
+    pub(crate) reruns: u32,
     /// The trust classes recorded for each named endpoint of the stored workflow.
     pub(crate) endpoints: EndpointClasses,
     /// Every step seen, in order of first appearance.
@@ -84,6 +87,8 @@ pub(crate) struct StepTrace {
     pub(crate) attempts: u32,
     /// The message of the latest `step_failed`, kept while the step is failed.
     pub(crate) error: Option<String>,
+    /// Whether the latest failure has an unknown outcome, while the step is failed.
+    pub(crate) unknown_outcome: bool,
     /// Why the step was passed over, while the step is skipped.
     pub(crate) skip_reason: Option<SkipReason>,
 }
@@ -163,6 +168,13 @@ fn caught_failure(event: &Event) -> Result<(String, CaughtFailure), EngineError>
     ))
 }
 
+/// Whether a `step_failed` payload says that the effect of the step is unknown. Any `outcome`
+/// counts, also one this build does not know: to read it as none would send a write again.
+fn has_unknown_outcome(payload: &Value) -> bool {
+    let outcome = payload.get("outcome");
+    outcome.is_some_and(|outcome| !outcome.is_null())
+}
+
 /// Keep [`RunState::in_flight`] and [`RunState::unknown`] up to date with one step event.
 fn track_held(state: &mut RunState, event: &Event, path: &str) {
     if event.kind == EventKind::StepStarted {
@@ -177,10 +189,7 @@ fn track_held(state: &mut RunState, event: &Event, path: &str) {
         }
         EventKind::StepFailed => {
             let recorded: StepFailed = read(&event.payload);
-            // Any `outcome` holds the step, also one this build does not know: to read it as none
-            // would send a write again.
-            let outcome = event.payload.get("outcome");
-            if outcome.is_some_and(|outcome| !outcome.is_null()) {
+            if has_unknown_outcome(&event.payload) {
                 let failure = UnknownFailure {
                     kind: recorded.kind.unwrap_or_default(),
                     message: recorded.message.unwrap_or_default(),
@@ -212,11 +221,23 @@ fn run_started(state: &mut RunState, event: &Event) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// Count a rerun, take over the classes it records, and clear how the run ended.
+fn run_rerun(state: &mut RunState, event: &Event) {
+    let recorded: RunRerun = read(&event.payload);
+    if let Some((workflow, _)) = &state.started {
+        record_run(&mut state.endpoints, workflow, &recorded.endpoints);
+    }
+    state.reruns += 1;
+    state.failure = None;
+    state.ended_at = None;
+}
+
 pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
     let mut state = RunState::default();
     for event in events {
         match event.kind {
             EventKind::RunStarted => run_started(&mut state, event)?,
+            EventKind::RunRerun => run_rerun(&mut state, event),
             EventKind::RunCompleted => {
                 let recorded: RunCompleted = read(&event.payload);
                 state.finished = Some(required(event, "output", recorded.output)?);
@@ -249,6 +270,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                         phase: StepOutcome::Started,
                         attempts: 0,
                         error: None,
+                        unknown_outcome: false,
                         skip_reason: None,
                     });
                     state.steps.len() - 1
@@ -261,6 +283,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                         trace.phase = StepOutcome::Started;
                         trace.attempts += 1;
                         trace.error = None;
+                        trace.unknown_outcome = false;
                         trace.skip_reason = None;
                         // A re-run after a failure has begun.
                         state.failure = None;
@@ -270,6 +293,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                     EventKind::StepCompleted => {
                         trace.phase = StepOutcome::Completed;
                         trace.error = None;
+                        trace.unknown_outcome = false;
                         trace.skip_reason = None;
                         let recorded: StepCompleted = read(&event.payload);
                         let output = required(event, "output", recorded.output)?;
@@ -280,6 +304,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                         let reason = required(event, "reason", recorded.reason)?;
                         trace.phase = StepOutcome::Skipped;
                         trace.error = None;
+                        trace.unknown_outcome = false;
                         trace.skip_reason = Some(reason);
                         state.skipped.insert(path, reason);
                         // A skip is progress, like a start: a re-run has moved on.
@@ -290,6 +315,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                         trace.phase = StepOutcome::Failed;
                         let recorded: StepFailed = read(&event.payload);
                         trace.error = Some(recorded.message.unwrap_or_default());
+                        trace.unknown_outcome = has_unknown_outcome(&event.payload);
                         trace.skip_reason = None;
                     }
                 }
@@ -475,6 +501,37 @@ mod tests {
                 panic!("no corrupt log for {expected}");
             };
             assert_eq!(field, expected);
+        }
+    }
+
+    #[test]
+    fn fold_clears_the_end_of_a_failed_run_at_a_rerun() {
+        let events = [
+            run_started(1),
+            logged(2, None, EventKind::RunFailed, json!({"message": "x"})),
+            logged(3, None, EventKind::RunRerun, json!({"number": 1})),
+        ];
+        let state = fold(&events).unwrap();
+        assert!(state.failure.is_none());
+        assert!(state.ended_at.is_none());
+        assert_eq!(state.reruns, 1);
+    }
+
+    #[test]
+    fn fold_counts_rerun_events_whatever_their_payload_says() {
+        for payload in [
+            json!({"number": 7}),
+            json!({"number": "two"}),
+            json!({"endpoints": "not a map"}),
+            json!(["not an object"]),
+            json!(null),
+        ] {
+            let events = [
+                run_started(1),
+                logged(2, None, EventKind::RunRerun, payload.clone()),
+                logged(3, None, EventKind::RunRerun, payload.clone()),
+            ];
+            assert_eq!(fold(&events).unwrap().reruns, 2, "{payload}");
         }
     }
 }

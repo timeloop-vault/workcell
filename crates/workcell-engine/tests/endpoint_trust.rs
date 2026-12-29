@@ -208,6 +208,28 @@ async fn a_class_changed_before_resume_is_added_after_the_old_one() {
     assert_eq!(listed(&log), [one("build", &[Dedicated, Disposable])]);
 }
 
+#[test]
+fn the_engine_reports_the_configured_class_of_each_used_endpoint() {
+    let w = workflow(&[
+        call("a", "get", "deploy:/pulls", ""),
+        call("b", "get", "forge:/pulls", ""),
+        call("c", "get", "build:/pulls", ""),
+    ]);
+    let log = EventLog::open_in_memory().unwrap();
+    let endpoints = [
+        ("build", Disposable),
+        ("deploy", Dedicated),
+        ("idle", NoCode),
+    ];
+    let classes = engine(&log, routes(1, &endpoints))
+        .endpoint_trust(&w)
+        .unwrap();
+    let expected = [("build", Disposable), ("deploy", Dedicated)];
+    let expected = expected.map(|(name, trust)| (name.to_owned(), trust));
+    assert_eq!(classes, expected.into_iter().collect());
+    assert_eq!(log.run_ids().unwrap(), Vec::<String>::new());
+}
+
 /// The events without what was added for trust classes, as an older engine wrote them.
 fn without_classes(events: &[Event]) -> Vec<Event> {
     let mut old = events.to_vec();

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::*;
+use crate::config::EndpointTrust;
 use crate::model::{FlowDirective, NonZeroExit, SandboxProfile, SemVer};
 
 fn text<T: EventPayload>(payload: &T) -> String {
@@ -216,4 +217,21 @@ fn a_skip_reason_is_stored_as_its_public_text() {
         assert_eq!(read::<StepSkipped>(&payload).reason, Some(reason));
         assert_eq!(SkipReason::parse(reason.as_str()), Some(reason));
     }
+}
+
+#[test]
+fn a_rerun_leaves_out_empty_endpoints() {
+    let mut rerun = RunRerun {
+        number: Some(1),
+        endpoints: BTreeMap::new(),
+    };
+    assert_eq!(text(&rerun), r#"{"number":1}"#);
+    rerun.number = Some(2);
+    rerun
+        .endpoints
+        .insert("build".to_owned(), EndpointTrust::Dedicated);
+    assert_eq!(
+        text(&rerun),
+        r#"{"number":2,"endpoints":{"build":"dedicated"}}"#
+    );
 }

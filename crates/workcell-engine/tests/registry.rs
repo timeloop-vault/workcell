@@ -13,9 +13,9 @@ use common::{steps, workflow};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use workcell_engine::{
-    Engine, EngineError, Event, EventKind, EventLog, LocalEngine, ResumeFailure, ResumeReport,
-    RunOutcome, RunPhase, RunRegistry, RunStatus, StartError, StepError, StepExecutor, StepOutput,
-    StepPhase, StepRequest, Workflow,
+    EndpointTrust, Engine, EngineError, Event, EventKind, EventLog, LocalEngine, ResumeFailure,
+    ResumeReport, RunOutcome, RunPhase, RunRegistry, RunStatus, StartError, StepError,
+    StepExecutor, StepOutput, StepPhase, StepRequest, Workflow,
 };
 
 /// A step executor the test controls. Steps named in `blocking` wait until the test releases them;
@@ -686,6 +686,13 @@ struct FailingEngine;
 impl Engine for FailingEngine {
     fn preflight(&self, _workflow: &Workflow) -> Result<(), EngineError> {
         Ok(())
+    }
+
+    fn endpoint_trust(
+        &self,
+        _workflow: &Workflow,
+    ) -> Result<BTreeMap<String, EndpointTrust>, EngineError> {
+        Ok(BTreeMap::new())
     }
 
     // The trait method is async; this stub has nothing to await.

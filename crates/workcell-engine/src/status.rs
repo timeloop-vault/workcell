@@ -7,7 +7,8 @@ use serde_json::Value;
 use crate::config::EndpointTrust;
 use crate::engine::EngineError;
 use crate::event_log::Event;
-use crate::events::{RunState, SkipReason, StepOutcome, fold};
+pub use crate::events::FailedOutcome;
+use crate::events::{RunState, SkipReason, StepFailed, StepOutcome, fold};
 
 /// Where a run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -50,6 +51,9 @@ pub struct StepStatus {
     pub attempts: u32,
     /// The failure message, while the step is failed.
     pub error: Option<String>,
+    /// Set while the step is failed and its effect is unknown. Left out otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<FailedOutcome>,
     /// Why the step was passed over, while the step is skipped.
     pub skip_reason: Option<SkipReason>,
 }
@@ -83,6 +87,8 @@ pub struct RunStatus {
     /// Where the run is. From the log alone an unfinished run is `Interrupted`; the registry
     /// reports `Running` for runs active in its process.
     pub state: RunPhase,
+    /// How many times the run was rerun after a failure.
+    pub reruns: u32,
     /// The steps seen so far, in order of first appearance.
     pub steps: Vec<StepStatus>,
     /// The endpoints other than `forge` that the workflow uses, sorted by name.
@@ -133,6 +139,7 @@ impl RunStatus {
                 },
                 attempts: trace.attempts,
                 error: trace.error.clone(),
+                outcome: StepFailed::outcome_of(trace.unknown_outcome),
                 skip_reason: trace.skip_reason,
             })
             .collect();
@@ -148,6 +155,7 @@ impl RunStatus {
             run_id: run_id.to_owned(),
             workflow: state.workflow_name.clone(),
             state: phase,
+            reruns: state.reruns,
             steps,
             endpoints,
             output,
@@ -176,6 +184,7 @@ impl RunStatus {
             run_id: run_id.to_owned(),
             workflow: None,
             state,
+            reruns: 0,
             steps: Vec::new(),
             endpoints: Vec::new(),
             output: None,
@@ -451,6 +460,49 @@ mod tests {
             (StepPhase::Skipped, "skipped"),
         ] {
             assert_eq!(serde_json::to_value(phase).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_log_ending_in_a_rerun_is_interrupted_and_counts_it() {
+        let mut events = vec![
+            started(1),
+            event(2, EventKind::RunFailed, None, json!({"message": "x"})),
+        ];
+        assert_eq!(status(&events).reruns, 0);
+
+        events.push(event(3, EventKind::RunRerun, None, json!({"number": 1})));
+        let rerun = status(&events);
+        assert_eq!(rerun.state, RunPhase::Interrupted);
+        assert_eq!(rerun.reruns, 1);
+        assert_eq!(rerun.started_at.as_deref(), Some("t1"));
+        assert_eq!(rerun.ended_at, None);
+        assert_eq!(rerun.error, None);
+    }
+
+    #[test]
+    fn a_step_reports_an_unknown_outcome_until_it_starts_again() {
+        for (payload, outcome) in [
+            (json!({"outcome": "unknown"}), Some(FailedOutcome::Unknown)),
+            (
+                json!({"outcome": "from a later build"}),
+                Some(FailedOutcome::Unknown),
+            ),
+            (json!({"outcome": null}), None),
+            (json!({}), None),
+        ] {
+            let mut events = vec![
+                started(1),
+                step(2, EventKind::StepFailed, "/do/0/a", 1, payload.clone()),
+            ];
+            let failed = status(&events);
+            assert_eq!(failed.steps[0].outcome, outcome, "{payload}");
+            let value = serde_json::to_value(&failed.steps[0]).unwrap();
+            let expected = outcome.map(|_| json!("unknown"));
+            assert_eq!(value.get("outcome"), expected.as_ref(), "{payload}");
+
+            events.push(step(3, EventKind::StepStarted, "/do/0/a", 2, json!({})));
+            assert_eq!(status(&events).steps[0].outcome, None, "{payload}");
         }
     }
 }
