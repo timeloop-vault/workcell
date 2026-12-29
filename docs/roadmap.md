@@ -86,6 +86,10 @@ findings and a suggested order of work, is in [`codebase-review.md`](codebase-re
     with the engine config loader wired in, a run registry with a guard against concurrent runs
     of one run id, auto-resume of interrupted runs, and an event log in WAL mode. Loopback by
     default ([ADR-0019](adr/0019-control-plane-rest-api.md)).
+  - Rerun of a failed run, `POST /v1/runs/{run_id}/rerun`
+    ([ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md), Accepted). Covered by tests
+    against stubs; no live check is planned. See
+    [Figure 8](architecture.md#figure-8-one-run-end-to-end).
   - REST authentication: a bearer token read from a file, required on every request
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted). Covered by tests.
     One live container run passed the authentication checks; srt could not start there, so the
@@ -263,7 +267,9 @@ Rule: the next live run records its commit here.
   - REST authentication follow-ups
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher
     on another host, logging of failed attempts, and token reload without a restart.
-  - Rerun of a failed run ([ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md)).
+  - Left from the rerun of a failed run
+    ([ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md)), not decided: a release of a
+    held write, if operators need it, and a check or snapshot of the workspace.
   - Mark caught failures in the run status
     ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
   - Accepted and recorded, not open: a SIGKILL of `serve` leaves the gateway running, because
@@ -317,13 +323,6 @@ Rule: the next live run records its commit here.
     stop path in `crates/workcell-engine/src/launch/process.rs`). A real harness whose working
     directory is inside the session directory could then block the clean-up of that directory.
     Found by reading during the flaky-test audit; no test fails.
-  - A run start whose log read fails can be shown once as `running` to a status or list read made
-    at the same instant. The run registry treats an id that was active when the read began as
-    running.
-  - A second start of a run id whose failure is held only in memory (the log refused the write)
-    clears that failure before the start is refused as a duplicate. The run then reads
-    `interrupted` instead of `failed` (the run registry's `reserve`). Found by review; no test
-    fails.
   - A clock dependence left in the tests: the gateway-ready limit of `serve` is fixed at 30 s. A
     test that runs the real `workcell serve` with a fake gateway can fail, but never falsely pass,
     if the machine stalls for longer while the gateway starts. Closing it needs a setting for the

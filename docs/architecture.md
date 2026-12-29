@@ -19,19 +19,20 @@ another agent, or a later outer orchestrator. They only talk to the control plan
 work to the workflow engine. It may be the same process as the engine
 ([ADR-0002](adr/0002-control-plane-and-engine-may-merge.md)). Crate:
 [`crates/workcell`](../crates/workcell). Only REST is built, as `workcell serve`
-([ADR-0019](adr/0019-control-plane-rest-api.md)). It is an axum server in the same
-process as the engine. It loads the engine config and the workflows (by `document.name`, from a
-directory), then serves `POST /v1/runs` (start, answers 202), `GET /v1/runs/{run_id}` (status),
-`GET /v1/runs` (list) and `GET /openapi.json`. Every request needs a bearer token, which `serve`
-reads from a file at start-up
+([ADR-0019](adr/0019-control-plane-rest-api.md)). It is an axum server in the same process as the
+engine. It loads the engine config and the workflows (by `document.name`, from a directory), then
+serves `POST /v1/runs` (start, answers 202), `POST /v1/runs/{run_id}/rerun` (run a failed run again,
+answers 202; [ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md), Accepted),
+`GET /v1/runs/{run_id}` (status), `GET /v1/runs` (list) and `GET /openapi.json`. Every request needs a
+bearer token, which `serve` reads from a file at start-up
 ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md), Accepted; Figure 13). It listens on
 `127.0.0.1:8080` by default, speaks plain HTTP, and refuses a non-loopback address unless
 `--allow-non-loopback` is given. It also refuses to start when the workflows directory, the engine
-config file, the gateway config file or a program it starts lies inside the workspace or the
-session directories, or contains one of them: an agent can write there
+config file, the gateway config file or a program it starts lies inside the workspace or the session
+directories, or contains one of them: an agent can write there
 ([ADR-0037](adr/0037-per-step-sandbox-profiles-and-git-protection.md), Accepted). The programs are
-the gateway command, the srt command, each agent's command and the `workcell` binary (skipped if
-its path cannot be determined). A bare name is looked up in `PATH` (the agent's fixed one, else
+the gateway command, the srt command, each agent's command and the `workcell` binary (skipped if its
+path cannot be determined). A bare name is looked up in `PATH` (the agent's fixed one, else
 `serve`'s) and skipped if not found. Not covered: script paths passed in an agent's arguments,
 `setpriv`, a `PATH` directory inside the workspace that does not yet hold the program, the database
 path, the token file and the secret files, a single workflow file that is a symbolic link, a
@@ -102,20 +103,21 @@ with `output: response`. A result is stored in the event log and is limited to 1
 engine replays the transforms over the stored results. Expressions see no secrets, no environment
 and no clock.
 
-A run registry sits on top of the engine
-([ADR-0019](adr/0019-control-plane-rest-api.md)). It guards each run id: a start is refused (409)
-when the id is active or already in the log. Different runs may run together. The status of a run
-is derived from its events: `running`, `completed`, `failed` or `interrupted` (started, not
-finished and not active). It reads `running` for as long as the run's own task holds the id, also
-just after its last event. At start-up the server resumes interrupted runs by running them again,
-and the engine skips completed steps. A failed run stays failed. A run with an event that the server
-cannot read is skipped at start-up, named on stderr and listed as failed; a database that cannot be
-read stops the start ([ADR-0043](adr/0043-start-up-skips-a-run-it-cannot-read.md)). The guard lives
-in the memory of one `workcell serve` process, so exactly one `serve` process may use a database
-file. This is not enforced. The event log opens with the write-ahead log, `synchronous=FULL` and a
-5 s busy timeout. A committed event survives power loss, and a second process that opens the file to
-read waits up to the timeout and does not block the server. Inside the server the log is one
-connection behind a lock, so a status read can wait briefly behind an event write.
+A run registry sits on top of the engine ([ADR-0019](adr/0019-control-plane-rest-api.md)). It guards
+each run id: a start is refused (409) when the id is active or already in the log. Different runs
+may run together. The status of a run is derived from its events: `running`, `completed`, `failed`
+or `interrupted` (started, not finished and not active). It reads `running` for as long as the run's
+own task holds the id, also just after its last event. At start-up the server resumes interrupted
+runs by running them again, and the engine skips completed steps. A failed run stays failed until a
+caller asks for a rerun ([ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md); Figure 8).
+A run with an event that the server cannot read is skipped at start-up, named on stderr and listed
+as failed; a database that cannot be read stops the start
+([ADR-0043](adr/0043-start-up-skips-a-run-it-cannot-read.md)). The guard lives in the memory of one
+`workcell serve` process, so exactly one `serve` process may use a database file. This is not
+enforced. The event log opens with the write-ahead log, `synchronous=FULL` and a 5 s busy timeout. A
+committed event survives power loss, and a second process that opens the file to read waits up to
+the timeout and does not block the server. Inside the server the log is one connection behind a
+lock, so a status read can wait briefly behind an event write.
 
 The ACP step executor `AcpExecutor` is built too
 ([ADR-0015](adr/0015-acp-step-executor.md)). It starts a harness as a child process with
@@ -852,8 +854,9 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
     normally. A skipped `do` is one record, with no records for its children.
 11. The engine appends `run_started`, `step_started`, `step_completed`, `step_failed`,
     `step_skipped`, `error_caught`, `run_completed` and `run_failed` events, and writes the five
-    ACP kinds that an executor emits through its step sink. State is derived by folding a run's
-    events, with no state table. Calling `run` again with the same run id replays what is recorded
+    ACP kinds that an executor emits through its step sink. The run registry, not the engine,
+    appends `run_rerun` before a rerun (Figure 8). State is derived by folding a run's events,
+    with no state table. Calling `run` again with the same run id replays what is recorded
     and skips completed steps. A step can run twice after a crash, so executors must tolerate it.
    A write of an HTTP step is not sent again unprompted (Figure 15). `run_started` and the
     `step_started` of an HTTP call also record endpoint trust classes (see Figure 8).
@@ -1084,7 +1087,7 @@ target, not built.*
    ([ADR-0009](adr/0009-reuse-agentgateway-for-proxies-and-egress.md)).
 7. When the run completes, the engine deletes `<sessions_root>/<run_id>/`, only if the marker is
    there. An absent directory is success. A directory without the marker, or a link, is refused
-   and nothing is deleted. A failed run keeps its directory so a retry can reattach. Removing
+   and nothing is deleted. A failed run keeps its directory so a rerun can reattach. Removing
    abandoned ones is a later control-plane job.
 8. Before it writes the srt settings, the engine runs the git guard. With `harness_user` it is the
    helper `workcell git-guard`, run as the harness uid outside srt.
@@ -1238,10 +1241,13 @@ flowchart LR
     CALL -.->|"9. GET /v1/runs/ID"| API
     API -.->|"10. read status"| REG
     REG -.->|"11. fold events"| LOG
+    CALL -->|"12. POST /v1/runs/ID/rerun"| API
+    API -->|"13. rerun run id"| REG
 ```
 
 *Figure 8: a REST call starts a run through the run registry and the engine, the engine records
-events and drives a sandboxed harness, and a later GET reads the status back from the event log.*
+events and drives a sandboxed harness, and a later GET reads the status back from the event log. A
+failed run can be rerun under the same id (12 and 13, then 3 again).*
 
 1. The caller sends `POST /v1/runs` with its bearer token, a workflow name, an optional `input`
    and an optional `run_id`. Without the token the answer is 401 (Figure 13). The server makes a
@@ -1273,7 +1279,23 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
     listed as failed while the run can still complete
     ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)). At start-up, before it
     listens, `serve` resumes interrupted runs through the
-    same registry.
+    same registry. The status also has `reruns`, the number of reruns, and a failed step has
+    `outcome: unknown` when it is not known whether its write was carried out.
+12. For a failed run, the caller can send `POST /v1/runs/{run_id}/rerun`, with the token and no
+    body. A body is a 400, an unknown run a 404.
+13. The registry checks the run. It must be failed (else 409 `run_not_failed`), its log must store a
+    workflow (409 `run_not_rerunnable`), the loaded workflow must be the stored one (409
+    `workflow_changed`), and the engine must be able to run it with the present config (422). A
+    refusal writes nothing. A run whose events cannot be read is listed as failed, but its rerun is
+    a 500 ([ADR-0043](adr/0043-start-up-skips-a-run-it-cannot-read.md)).
+
+    When all checks pass, the registry appends `run_rerun` to the log, spawns the run as in 3, and
+    the API answers 202. The run keeps its id, workflow and input. What the log holds is replayed,
+    and the step that ended the run is tried again, with no new retries for a `try`. So agent and
+    command steps can repeat their side effects. The workspace is neither restored nor checked.
+    HTTP steps follow Figure 15.
+
+An older `workcell` build does not start on a database that holds a `run_rerun` event.
 
 Status and both REST bodies also have `endpoints`, the trust classes of the named endpoints
 ([ADR-0041](adr/0041-ci-over-http.md)). The class is the operator's statement. Workcell records it
@@ -1284,11 +1306,12 @@ and cannot check it.
 - The `step_started` of each call to a named endpoint holds `trust`: the class (`disposable`,
   `dedicated` or `none`) in the config when the call was made.
 - Status lists `{name, trust}` sorted by name. `trust` holds every distinct class recorded for the
-  run, in order. There is normally one. More than one means that the config changed while the run
-  was stopped and it was then resumed. A changed class never rewrites old events and never stops a
-  resume.
+  run, in order. There is normally one. More than one means that the config changed before the run
+  was resumed or rerun. A changed class never rewrites old events and never stops a resume or a
+  rerun.
 - `endpoints` is empty until the run has started. An empty `trust` list means only that the run
   was recorded before classes were. When such a run is resumed, a new call adds its class.
+- `run_rerun` holds `endpoints` too, with the classes in the config at the rerun.
 - `forge` has no class, because the operator states none for it. Its events name
   `endpoint: forge` and have no `trust` key, and status does not list it.
 
@@ -1296,8 +1319,9 @@ and cannot check it.
 every other request (see the security model).
 
 Renders: "Control plane" and "Workflow engine" in this document, and
-`crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md)). The `endpoints`
-part renders [ADR-0041](adr/0041-ci-over-http.md), section 1.
+`crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md)). Steps 12 and 13
+render [ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md), sections 1 to 6. The
+`endpoints` part renders [ADR-0041](adr/0041-ci-over-http.md), section 1.
 Non-normative: the text is authoritative.
 
 Data between the steps of a run is shown in Figure 12.
@@ -1923,7 +1947,8 @@ authoritative.
 
 A write is a `post`, `patch`, `put` or `delete`. The forge or the endpoint has no idempotency key,
 so a write that may have been carried out is not sent again unprompted
-([ADR-0040](adr/0040-http-step.md), section 6).
+([ADR-0040](adr/0040-http-step.md), section 6). The same rules hold when `serve` resumes an
+interrupted run at start-up and when a caller reruns a failed run through the API (Figure 8).
 
 ```mermaid
 flowchart TD
@@ -1960,9 +1985,15 @@ A `try` with `retry` around the step uses a new step path for each attempt, so i
 again, also one with an unknown outcome. So can a `catch` that calls again. Look the object up
 first.
 
+A held write with no `try` to take its failure fails the run again on every rerun. The run status
+shows it with `outcome: unknown`. The API cannot release it. An `onResume: rerun` that is added to
+the workflow later does not help: `serve` then refuses the rerun with 409 `workflow_changed`
+([ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md), sections 4 and 5).
+
 The `step_started` of node 5 also holds the trust class of a named endpoint (see Figure 8).
 
 Renders: [ADR-0040](adr/0040-http-step.md), section 6,
+[ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md), section 4,
 [ADR-0041](adr/0041-ci-over-http.md), section 3, and
 `crates/workcell-engine/src/engine/http_step.rs`. Non-normative: the text is authoritative.
 

@@ -192,32 +192,57 @@ Non-normative: the text is authoritative.
 
 ## Failure, time and restart
 
-| Case | What happens |
-|---|---|
-| The build fails | The run completes with `built: false`. |
-| The status gives an early 404 | The status call is retried, 5 times, 10 seconds apart. If all fail, the run fails with no cancel. |
-| Start outcome unknown, one run found | The workflow goes on with that run. |
-| Start outcome unknown, none or several found | The lookup is retried 5 times. Then the run fails. No second start is sent. Check the CI system. |
-| Start answered with a 4xx | The lookup finds no run and the run fails. A new Workcell run is safe. |
-| Start answered with a 5xx or a gateway error | The same, but a person checks the CI system first. The CI run may exist. |
-| Poll budget used up | The workflow sends a cancel on pass 118, after about an hour (30-second waits plus request time). Two passes remain. |
-| Still not completed after the last pass | The loop cap fails the run. Nothing can catch it. |
-| The lookup's last list call itself failed | With `serve` the run stays failed. Check the CI system, then start a new Workcell run. |
-| `on-forge` fails | The run fails before any CI run starts. |
-| `jobs` or `artifacts` fails | With `serve` the run stays failed. Check the CI system, then start a new Workcell run. |
-| Result names another commit | The run fails. |
-| No result step, for example after a cancel | `built: false`. |
-| `serve` stops or crashes while the start call is in flight | On resume the start is recorded as interrupted and not sent again. The lookup runs. |
-| `serve` stops or crashes while polling | Nothing cancels the CI run. On resume the start is replayed, not sent. Polling goes on, and a running wait starts again in full. |
+After a failure there are two ways on:
+
+- A **rerun**, `POST /v1/runs/{run_id}/rerun` with no body, continues the same failed run. It keeps
+  the run id, so it keeps the request id. What the log holds is replayed: the push, the start and
+  the finished polls are not done again. Only the step that ended the run is tried again.
+- A **new run**, `POST /v1/runs`, has a new run id. It commits and pushes what the workspace holds
+  now, and starts **another** CI run. It knows nothing of the first one.
+
+| Case | What happens | What to do |
+|---|---|---|
+| The build fails | The run completes with `built: false`. | A new run, after a change. A completed run cannot be rerun. |
+| No result step, for example after a cancel | The run completes with `built: false`. | The same. |
+| `push` fails | The run fails before any CI run starts. | Remove the cause, then rerun. The script runs again on the workspace as it is now, and is safe to run twice. |
+| `on-forge` fails | The run fails before any CI run starts. | Rerun. The forge is asked again and the push is not repeated. If the commit is there, the CI run starts, for the first time. |
+| Start outcome unknown, one run found | The workflow goes on with that run. | Nothing. |
+| Start outcome unknown, none or several found | The lookup is retried 5 times. Then the run fails. No second start is sent. | Check the CI system. A rerun sends nothing and fails the same way, because the last list was read and its result is replayed. Start a new run only when no CI run exists or you accept a second one. |
+| The lookup's last list call itself failed | The run fails. The CI run may exist. | Rerun, soon: the list call reads only the newest 20 runs. It is sent once more, and the start is not. If it finds one run, the workflow goes on with it. If it finds none or several, the row above applies. |
+| Start answered with a 4xx | The lookup finds no run and the run fails. | Remove the cause, then a new run. It is safe, because the start was refused. A rerun does not send the start again. |
+| Start answered with a 5xx or a gateway error | The lookup runs. If it finds one run, the workflow goes on with it. If not, the run fails, and the CI run may still exist. | If the run failed, check the CI system first, then as for an unknown outcome. A rerun does not send the start again. |
+| The status gives an early 404 | The status call is retried, 5 times, 10 seconds apart. If all fail, the run fails with no cancel. | Rerun. The status is read once more, with no new retries. If that works, polling of the same CI run goes on. |
+| Poll budget used up | The workflow sends a cancel on pass 118, after about an hour (30-second waits plus request time). Two passes remain. | Nothing. |
+| The cancel gets no answer | The run fails. The CI run may still be going. | Rerun. The cancel is sent again, which is safe (`onResume: rerun`), and the last two passes follow. |
+| Still not completed after the last pass | The loop cap fails the run. Nothing can catch it. | Check the CI system. A rerun sends nothing and fails the same way. A new run starts a second CI run. |
+| The `jobs` or `artifacts` call fails | The run fails. The CI run has ended. | Rerun. The call is a read, and it reads the same CI run. |
+| Result names another commit | The run fails. | Find out why before you trust the CI system again. A rerun repeats the error from the recorded result. A new run builds again. |
+| `serve` stops or crashes while the start call is in flight | On resume the start is recorded as interrupted and not sent again. The lookup runs. | Nothing. `serve` resumes the run when it starts. |
+| `serve` stops or crashes while polling | Nothing cancels the CI run. On resume the start is replayed, not sent. Polling goes on, and a running wait starts again in full. | Nothing, as above. |
+
+An answer without a field the workflow needs can also fail the run, sometimes only at a later step.
+The answer is recorded, so a rerun repeats the error. Check the CI system first, because the CI run
+may exist. Then fix the workflow file, restart `serve` and start a new run.
 
 Nothing cancels a CI run when `serve` stops or crashes, when a step's own timeout ends the
 workflow, or when the Workcell run is cancelled (no cancel API exists). The same holds when an
 uncaught failure ends the watch part. The CI job's own time limit ends such a run.
 
-`serve` resumes only interrupted runs, and `POST /v1/runs` with an existing id answers 409
-`run_exists`. So a failed run cannot be run again. The engine itself can rerun a failed run without
-a second start, but no API offers it. A new Workcell run has a new request id and starts a new CI
-run.
+Before a rerun:
+
+- Read the run status. `outcome: unknown` on the failed start step (`dispatch`) means that the CI
+  run may exist. A rerun never sends such a start again, and the API has no way to release it. A
+  start answered with a 5xx has no `outcome`, but the CI run may exist too.
+- Keep the workflow file unchanged. `serve` refuses a rerun of a changed workflow with 409
+  `workflow_changed`.
+- The rerun uses the present config, so the calls go where the endpoint points today.
+
+Only a failed run can be rerun, and any other gets 409 `run_not_failed`. `serve` never reruns a
+failed run by itself. `POST /v1/runs` with an existing id still answers 409 `run_exists`. The full
+rules are in [ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md).
+
+For this workflow, engine tests against the stub CI server cover a second run after a failed lookup.
+The other rerun cases in the table are read from the code. None ran in the live bed.
 
 The lookup finds CI runs by the run id, and the id is unique only within one event database. Never
 reuse a run id against the same CI repository, or leave `run_id` out and get a generated one. The
