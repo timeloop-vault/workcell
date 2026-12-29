@@ -385,3 +385,41 @@ fn run_exists_is_true_only_for_runs_with_events() {
     assert!(!log.run_exists("b").unwrap());
     assert!(!log.run_exists("").unwrap());
 }
+
+#[test]
+fn is_row_error_is_true_only_for_errors_about_one_stored_row() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let read = |sql: &str| -> EventLogError {
+        conn.query_row(sql, [], |row| row.get::<_, String>(0))
+            .unwrap_err()
+            .into()
+    };
+    let row_errors = [
+        EventLogError::UnknownKind("x".to_owned()),
+        serde_json::from_str::<serde_json::Value>("x")
+            .unwrap_err()
+            .into(),
+        EventLogError::OutOfRange { column: "attempt" },
+        // A BLOB, and text that is not UTF-8, where text is expected.
+        read("SELECT X'00'"),
+        read("SELECT CAST(X'FF' AS TEXT)"),
+        rusqlite::Error::IntegralValueOutOfRange(0, -1).into(),
+    ];
+    for error in row_errors {
+        assert!(error.is_row_error(), "{error:?}");
+    }
+
+    let other_errors = [
+        read("SELECT kind FROM events"),
+        EventLogError::Poisoned,
+        EventLogError::NotAnEventLog,
+        EventLogError::UnsupportedSchemaVersion { found: 2 },
+        EventLogError::InvalidEvent {
+            kind: EventKind::RunStarted,
+            problem: "x",
+        },
+    ];
+    for error in other_errors {
+        assert!(!error.is_row_error(), "{error:?}");
+    }
+}

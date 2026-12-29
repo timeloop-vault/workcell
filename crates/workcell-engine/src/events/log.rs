@@ -183,6 +183,30 @@ pub enum EventLogError {
     },
 }
 
+impl EventLogError {
+    /// True when the error is about one stored row and not the database.
+    ///
+    /// Such a row, for instance one with a kind of a newer build, spoils only its own run, so a
+    /// reader of many runs can report that run and go on. Any other error may affect every run
+    /// and must not be passed over.
+    pub(crate) fn is_row_error(&self) -> bool {
+        match self {
+            Self::UnknownKind(_) | Self::Json(_) | Self::OutOfRange { .. } => true,
+            Self::Sqlite(error) => matches!(
+                error,
+                rusqlite::Error::InvalidColumnType(..)
+                    | rusqlite::Error::FromSqlConversionFailure(..)
+                    | rusqlite::Error::IntegralValueOutOfRange(..)
+                    | rusqlite::Error::Utf8Error(..)
+            ),
+            Self::UnsupportedSchemaVersion { .. }
+            | Self::NotAnEventLog
+            | Self::InvalidEvent { .. }
+            | Self::Poisoned => false,
+        }
+    }
+}
+
 /// An event to append. The log assigns `seq` and `at`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewEvent {

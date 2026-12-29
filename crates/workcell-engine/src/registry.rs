@@ -64,7 +64,8 @@ pub struct ResumeReport {
     /// Runs that were started again in the background.
     pub resumed: Vec<String>,
     /// Runs that could not be resumed. Each one is marked failed in the log when the log accepts
-    /// it, so the next start does not try it again.
+    /// it, so the next start does not try it again. A run whose events cannot be read or folded
+    /// is not written to, so it is reported again at every start.
     pub failed: Vec<ResumeFailure>,
 }
 
@@ -370,7 +371,8 @@ impl<E: Engine + 'static> RunRegistry<E> {
     ///
     /// # Errors
     ///
-    /// Returns an [`EngineError`] when the log cannot be read or its events cannot be folded.
+    /// Returns an [`EngineError`] when the log cannot be read. A run with an unreadable row, or
+    /// with events that cannot be folded, is not an error: it is listed as failed.
     pub async fn list(&self) -> Result<Vec<RunStatus>, EngineError> {
         let log = self.inner.log.clone();
         let before = self.inner.shared().before();
@@ -475,12 +477,13 @@ impl<E: Engine + 'static> RunRegistry<E> {
     /// `lookup` finds the workflow by the name stored in `run_started`. The input comes from the
     /// log. A run whose workflow is not found, or differs from the stored one, is marked failed
     /// with a "could not resume" message so the next start leaves it alone. Runs that are active
-    /// already are skipped.
+    /// already are skipped. A run whose events cannot be read or folded is reported in
+    /// [`ResumeReport::failed`], nothing is written for it, and the other runs go on.
     ///
     /// # Errors
     ///
-    /// Returns an [`EngineError`] when the run ids or events cannot be read from the log, or the
-    /// blocking task that reads them fails to join.
+    /// Returns an [`EngineError`] when the run ids or events cannot be read from the log for a
+    /// reason other than an unreadable row, or the blocking task that reads them fails to join.
     pub async fn resume_interrupted<F>(&self, lookup: F) -> Result<ResumeReport, EngineError>
     where
         F: Fn(&str) -> Option<Workflow>,
@@ -489,7 +492,11 @@ impl<E: Engine + 'static> RunRegistry<E> {
         let runs = tokio::task::spawn_blocking(move || {
             let mut runs = Vec::new();
             for run_id in log.run_ids()? {
-                let events = log.events(&run_id)?;
+                let events = match log.events(&run_id) {
+                    Ok(events) => Ok(events),
+                    Err(error) if error.is_row_error() => Err(error.to_string()),
+                    Err(error) => return Err(error.into()),
+                };
                 runs.push((run_id, events));
             }
             Ok::<_, EngineError>(runs)
@@ -498,7 +505,8 @@ impl<E: Engine + 'static> RunRegistry<E> {
 
         let mut report = ResumeReport::default();
         for (run_id, events) in runs {
-            let state = match fold(&events) {
+            let folded = events.and_then(|events| fold(&events).map_err(|error| error.to_string()));
+            let state = match folded {
                 Ok(state) => state,
                 Err(error) => {
                     // A log we cannot read is not rewritten.
@@ -585,10 +593,13 @@ fn read_status(log: &EventLog, run_id: &str) -> Result<RunStatus, EngineError> {
 
 /// [`read_status`] for a list: one unreadable run must not hide the others, so report it as failed.
 fn read_listed_status(log: &EventLog, run_id: &str) -> Result<RunStatus, EngineError> {
-    let events = log.events(run_id)?;
-    Ok(RunStatus::from_events(run_id, &events).unwrap_or_else(|_| {
-        RunStatus::failed_in_memory(run_id, "event log for this run cannot be read")
-    }))
+    let unreadable =
+        || RunStatus::failed_in_memory(run_id, "event log for this run cannot be read");
+    match log.events(run_id) {
+        Ok(events) => Ok(RunStatus::from_events(run_id, &events).unwrap_or_else(|_| unreadable())),
+        Err(error) if error.is_row_error() => Ok(unreadable()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(test)]

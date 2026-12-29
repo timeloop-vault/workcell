@@ -6,6 +6,8 @@
   authentication" and the open question on authentication)
 - Amended: 2026-12-29 (ADR-0042, Accepted: a rerun of a failed run, `POST /v1/runs/{run_id}/rerun`;
   answers the open question on a retry endpoint, and a refused start keeps an in-memory failure)
+- Amended: 2026-12-29 (ADR-0043, Accepted: start-up skips a run it cannot read and names it on
+  stderr; adds to "Resume at start-up")
 
 ## Context
 

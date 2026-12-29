@@ -59,6 +59,7 @@ tell whether an option was ignored or rejected for good reasons. The template is
 | 0040 | [The HTTP step: `call: http`](0040-http-step.md) | Accepted | 2026-12-27 |
 | 0041 | [CI over HTTP: named endpoints and a watched run](0041-ci-over-http.md) | Accepted | 2026-12-28 |
 | 0042 | [Rerun a failed run through the REST API](0042-rerun-a-failed-run-through-the-rest-api.md) | Accepted | 2026-12-29 |
+| 0043 | [Start-up skips a run it cannot read](0043-start-up-skips-a-run-it-cannot-read.md) | Accepted | 2026-12-29 |
 
 ## Status vocabulary
 

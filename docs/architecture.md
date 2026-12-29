@@ -108,11 +108,13 @@ when the id is active or already in the log. Different runs may run together. Th
 is derived from its events: `running`, `completed`, `failed` or `interrupted` (started, not
 finished and not active). It reads `running` for as long as the run's own task holds the id, also
 just after its last event. At start-up the server resumes interrupted runs by running them again,
-and the engine skips completed steps. A failed run stays failed. The guard lives in the memory of
-one `workcell serve` process, so exactly one `serve` process may use a database file. This is not
-enforced. The event log opens with the write-ahead log, `synchronous=FULL` and a 5 s busy
-timeout. A committed event survives power loss, and a second process that opens the file to read
-waits up to the timeout and does not block the server. Inside the server the log is one
+and the engine skips completed steps. A failed run stays failed. A run with an event that the server
+cannot read is skipped at start-up, named on stderr and listed as failed; a database that cannot be
+read stops the start ([ADR-0043](adr/0043-start-up-skips-a-run-it-cannot-read.md)). The guard lives
+in the memory of one `workcell serve` process, so exactly one `serve` process may use a database
+file. This is not enforced. The event log opens with the write-ahead log, `synchronous=FULL` and a
+5 s busy timeout. A committed event survives power loss, and a second process that opens the file to
+read waits up to the timeout and does not block the server. Inside the server the log is one
 connection behind a lock, so a status read can wait briefly behind an event write.
 
 The ACP step executor `AcpExecutor` is built too
