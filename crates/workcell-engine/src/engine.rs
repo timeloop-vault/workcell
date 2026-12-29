@@ -28,7 +28,7 @@ use crate::command::CommandRunner;
 use crate::config::HttpRoutes;
 use crate::event_log::{Event, EventLog, NewEvent};
 pub use crate::events::SkipReason;
-use crate::events::{EventPayload, RunCompleted, RunStarted, fold};
+use crate::events::{EventPayload, RunCompleted, RunStarted, fold, used_endpoints};
 use crate::executor::StepExecutor;
 use crate::expr::Site;
 use crate::http::check_http_calls;
@@ -197,9 +197,17 @@ impl<X: StepExecutor> Engine for LocalEngine<X> {
         let mut state = fold(&logged)?;
         match &state.started {
             None => {
+                let endpoints = used_endpoints(&workflow_json)
+                    .into_iter()
+                    .filter_map(|name| {
+                        let trust = self.http.as_ref()?.routes.trust(name)?;
+                        Some((name.to_owned(), trust))
+                    })
+                    .collect();
                 let payload = RunStarted {
                     workflow: Some(workflow_json),
                     input: Some(input.clone()),
+                    endpoints,
                 };
                 self.append(run_event(run_id, &payload)?).await?;
             }

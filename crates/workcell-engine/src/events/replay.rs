@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::endpoints::{EndpointClasses, record_run, record_step};
 use super::log::{Event, EventKind};
 use super::payload::{
     ErrorCaught, RunCompleted, RunFailed, RunStarted, StepCompleted, StepFailed, StepSkipped, read,
@@ -69,6 +70,8 @@ pub(crate) struct RunState {
     /// The step path (if any) and message of the last run-level event when it is `run_failed`.
     /// A later `step_started` (a re-run) clears it.
     pub(crate) failure: Option<(Option<String>, String)>,
+    /// The trust classes recorded for each named endpoint of the stored workflow.
+    pub(crate) endpoints: EndpointClasses,
     /// Every step seen, in order of first appearance.
     pub(crate) steps: Vec<StepTrace>,
 }
@@ -192,23 +195,28 @@ fn track_held(state: &mut RunState, event: &Event, path: &str) {
     }
 }
 
+/// Take over what `run_started` records, and clear how the run ended.
+fn run_started(state: &mut RunState, event: &Event) -> Result<(), EngineError> {
+    let recorded: RunStarted = read(&event.payload);
+    let workflow = required(event, "workflow", recorded.workflow)?;
+    state.workflow_name = workflow
+        .pointer("/document/name")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    record_run(&mut state.endpoints, &workflow, &recorded.endpoints);
+    state.started = Some((workflow, required(event, "input", recorded.input)?));
+    state.started_at = Some(event.at.clone());
+    state.finished = None;
+    state.failure = None;
+    state.ended_at = None;
+    Ok(())
+}
+
 pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
     let mut state = RunState::default();
     for event in events {
         match event.kind {
-            EventKind::RunStarted => {
-                let recorded: RunStarted = read(&event.payload);
-                let workflow = required(event, "workflow", recorded.workflow)?;
-                state.workflow_name = workflow
-                    .pointer("/document/name")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                state.started = Some((workflow, required(event, "input", recorded.input)?));
-                state.started_at = Some(event.at.clone());
-                state.finished = None;
-                state.failure = None;
-                state.ended_at = None;
-            }
+            EventKind::RunStarted => run_started(&mut state, event)?,
             EventKind::RunCompleted => {
                 let recorded: RunCompleted = read(&event.payload);
                 state.finished = Some(required(event, "output", recorded.output)?);
@@ -249,6 +257,7 @@ pub(crate) fn fold(events: &[Event]) -> Result<RunState, EngineError> {
                 let trace = &mut state.steps[index];
                 match event.kind {
                     EventKind::StepStarted => {
+                        record_step(&mut state.endpoints, &event.payload);
                         trace.phase = StepOutcome::Started;
                         trace.attempts += 1;
                         trace.error = None;

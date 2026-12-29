@@ -4,6 +4,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::EndpointTrust;
 use crate::engine::EngineError;
 use crate::event_log::Event;
 use crate::events::{RunState, SkipReason, StepOutcome, fold};
@@ -62,6 +63,16 @@ pub struct RunFailure {
     pub message: String,
 }
 
+/// A named endpoint the workflow uses, and the trust classes recorded for it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EndpointStatus {
+    /// The endpoint name.
+    pub name: String,
+    /// Every class recorded for the run, in order, normally one. Empty when the run was recorded
+    /// before classes were.
+    pub trust: Vec<EndpointTrust>,
+}
+
 /// The status of one run.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunStatus {
@@ -74,6 +85,8 @@ pub struct RunStatus {
     pub state: RunPhase,
     /// The steps seen so far, in order of first appearance.
     pub steps: Vec<StepStatus>,
+    /// The endpoints other than `forge` that the workflow uses, sorted by name.
+    pub endpoints: Vec<EndpointStatus>,
     /// The output, once the run completed.
     pub output: Option<Value>,
     /// The failure, while the run is failed.
@@ -123,11 +136,20 @@ impl RunStatus {
                 skip_reason: trace.skip_reason,
             })
             .collect();
+        let endpoints = state
+            .endpoints
+            .iter()
+            .map(|(name, trust)| EndpointStatus {
+                name: name.clone(),
+                trust: trust.clone(),
+            })
+            .collect();
         Self {
             run_id: run_id.to_owned(),
             workflow: state.workflow_name.clone(),
             state: phase,
             steps,
+            endpoints,
             output,
             error,
             started_at: state.started_at.clone(),
@@ -155,6 +177,7 @@ impl RunStatus {
             workflow: None,
             state,
             steps: Vec::new(),
+            endpoints: Vec::new(),
             output: None,
             error,
             started_at: None,

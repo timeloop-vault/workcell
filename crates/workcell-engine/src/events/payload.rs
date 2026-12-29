@@ -6,12 +6,16 @@
 //! unknown keys are ignored, and the reader decides what it cannot do without. The exception is
 //! `turn_ended`: a stored turn record that does not read in full is an error.
 
+use std::collections::BTreeMap;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use super::endpoints::lenient_classes;
 use super::log::EventKind;
 use super::replay::{CatchAction, SkipReason};
+use crate::config::EndpointTrust;
 use crate::executor::StepErrorKind;
 use crate::model::{AgentSession, ForTask, HttpCall, RunShell, SwitchCase};
 
@@ -73,6 +77,14 @@ pub(crate) struct RunStarted {
     pub(crate) workflow: Option<Value>,
     #[serde(default, deserialize_with = "lenient")]
     pub(crate) input: Option<Value>,
+    /// The trust class of each named endpoint the workflow uses, as configured when the run
+    /// started. Left out when there is none.
+    #[serde(
+        default,
+        deserialize_with = "lenient_classes",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(crate) endpoints: BTreeMap<String, EndpointTrust>,
 }
 
 impl EventPayload for RunStarted {
@@ -108,13 +120,14 @@ impl EventPayload for RunFailed {
     const KIND: EventKind = EventKind::RunFailed;
 }
 
-/// `step_started`: what the step was about to do. Nothing reads it back.
+/// `step_started`: what the step was about to do. Only an HTTP call's `endpoint` and `trust` are
+/// read back.
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum StepStarted<'a> {
     AgentSession(&'a AgentSession),
     Command(&'a RunShell),
-    Http(&'a HttpCall),
+    Http(HttpStarted<'a>),
     /// A broken `if`.
     Condition {
         #[serde(rename = "if")]
@@ -142,6 +155,16 @@ pub(crate) enum StepStarted<'a> {
 
 impl EventPayload for StepStarted<'_> {
     const KIND: EventKind = EventKind::StepStarted;
+}
+
+/// An HTTP call, and the trust class of its endpoint when the call is made.
+#[derive(Serialize)]
+pub(crate) struct HttpStarted<'a> {
+    #[serde(flatten)]
+    pub(crate) call: &'a HttpCall,
+    /// Left out for `forge`, which has no class.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) trust: Option<EndpointTrust>,
 }
 
 /// A `for` mapping and its `while`, as written.

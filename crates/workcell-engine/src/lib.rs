@@ -40,7 +40,7 @@ pub use launch::command::harness_user_command;
 pub use launch::git_guard;
 pub use policy::{Decision, PolicyError, SetBy, check_narrowing, effective};
 pub use registry::{ResumeFailure, ResumeReport, RunRegistry, StartError};
-pub use status::{RunFailure, RunPhase, RunStatus, StepPhase, StepStatus};
+pub use status::{EndpointStatus, RunFailure, RunPhase, RunStatus, StepPhase, StepStatus};
 pub use workcell_workflow::{
     AgentSession, Catch, Diagnostic, Document, Duration, DurationError, DurationParts,
     FlowDirective, ForTask, Listen, PermissionAction, PermissionKind, Position, Problem,

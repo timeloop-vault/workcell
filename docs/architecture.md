@@ -379,6 +379,7 @@ plus a required `environment`: `none`, or `{ trust: disposable | dedicated }`. A
 allowlist has the port. `engine.json` gets `endpoints`, a map from name to `port`, `base_path`,
 `operations`, `headers` (absent when empty) and `trust` (`disposable`, `dedicated` or `none`),
 never the upstream or the secret. Output for a config without endpoints is unchanged.
+The engine records `trust` in the event log and shows it in run status (Figure 8).
 
 The engine reads `endpoints`, and a `call: http` step can name one. The loader checks each name,
 port (different from the model, gateway proxy and readiness, `git_route` and `forge_api` ports and
@@ -849,7 +850,8 @@ runs the rest by kind and applies `then`. Everything, including skips, goes to t
     ACP kinds that an executor emits through its step sink. State is derived by folding a run's
     events, with no state table. Calling `run` again with the same run id replays what is recorded
     and skips completed steps. A step can run twice after a crash, so executors must tolerate it.
-   A write of an HTTP step is not sent again unprompted (Figure 15).
+   A write of an HTTP step is not sent again unprompted (Figure 15). `run_started` and the
+    `step_started` of an HTTP call also record endpoint trust classes (see Figure 8).
 12. A container (`do`, `for`, `try`) writes no step record of its own when it runs. A `for` runs
     its body once for each item of `for.in`, after it checks `while`. Pass `k` is the list
     `{path}/for/{k}/do`, and each pass gets the output of the one before. The loop variables
@@ -1268,11 +1270,29 @@ events and drives a sandboxed harness, and a later GET reads the status back fro
     listens, `serve` resumes interrupted runs through the
     same registry.
 
+Status and both REST bodies also have `endpoints`, the trust classes of the named endpoints
+([ADR-0041](adr/0041-ci-over-http.md)). The class is the operator's statement. Workcell records it
+and cannot check it.
+
+- `run_started` holds `endpoints`, a map from name to class, for every named endpoint the workflow
+  uses, also one that is never called. The key is left out when there is none.
+- The `step_started` of each call to a named endpoint holds `trust`: the class (`disposable`,
+  `dedicated` or `none`) in the config when the call was made.
+- Status lists `{name, trust}` sorted by name. `trust` holds every distinct class recorded for the
+  run, in order. There is normally one. More than one means that the config changed while the run
+  was stopped and it was then resumed. A changed class never rewrites old events and never stops a
+  resume.
+- `endpoints` is empty until the run has started. An empty `trust` list means only that the run
+  was recorded before classes were. When such a run is resumed, a new call adds its class.
+- `forge` has no class, because the operator states none for it. Its events name
+  `endpoint: forge` and have no `trust` key, and status does not list it.
+
 `GET /openapi.json` serves the OpenAPI document, generated with utoipa. It needs the token like
 every other request (see the security model).
 
 Renders: "Control plane" and "Workflow engine" in this document, and
-`crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md)).
+`crates/workcell/src/serve.rs` ([ADR-0019](adr/0019-control-plane-rest-api.md)). The `endpoints`
+part renders [ADR-0041](adr/0041-ci-over-http.md), section 1.
 Non-normative: the text is authoritative.
 
 Data between the steps of a run is shown in Figure 12.
@@ -1933,6 +1953,8 @@ Only a write with an unknown outcome, without `onResume: rerun`, is held back.*
 A `try` with `retry` around the step uses a new step path for each attempt, so it can send a write
 again, also one with an unknown outcome. So can a `catch` that calls again. Look the object up
 first.
+
+The `step_started` of node 5 also holds the trust class of a named endpoint (see Figure 8).
 
 Renders: [ADR-0040](adr/0040-http-step.md), section 6,
 [ADR-0041](adr/0041-ci-over-http.md), section 3, and

@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-28
+- Amended: 2026-12-29, by two owner decisions: run status lists every trust class recorded for an
+  endpoint, and `forge` has no class.
 
 ## Context
 

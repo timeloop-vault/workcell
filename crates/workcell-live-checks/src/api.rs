@@ -74,7 +74,8 @@ impl RunState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
     pub state: RunState,
-    /// The whole answer: `run_id`, `workflow`, `steps`, `output`, `error` and the times.
+    /// The whole answer: `run_id`, `workflow`, `steps`, `endpoints`, `output`, `error` and the
+    /// times.
     pub body: Value,
 }
 

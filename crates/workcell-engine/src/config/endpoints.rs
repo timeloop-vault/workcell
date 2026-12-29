@@ -90,6 +90,16 @@ impl HttpRoutes {
             self.endpoints.get(name).map(|endpoint| &endpoint.route)
         }
     }
+
+    /// The trust class of the named endpoint `name`. `forge` has none.
+    #[must_use]
+    pub fn trust(&self, name: &str) -> Option<EndpointTrust> {
+        if name == FORGE {
+            None
+        } else {
+            self.endpoints.get(name).map(|endpoint| endpoint.trust)
+        }
+    }
 }
 
 impl EngineConfig {

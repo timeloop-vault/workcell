@@ -415,9 +415,10 @@ Rule: the next live run records its commit here.
     the agent's control. Depends on N2 and N5. It needs neither spike. It is the first stage
     that delivers a Windows or macOS build.
     [ADR-0041](adr/0041-ci-over-http.md) (Accepted) designs it, with named endpoints. Stage 2
-    does not wait for N11. Slices 1 and 2 are built: `endpoints:` in the config and the
-    generator, and `call: http` steps that call a named endpoint. No live run yet;
-    check 11 covers the forge API route only.
+    does not wait for N11. Slices 1 to 3 are built: `endpoints:` in the config and the
+    generator, `call: http` steps that call a named endpoint, and the endpoint's trust class in
+    the event log and run status. No live run of a named endpoint yet; check 11 covers the forge
+    API route only.
   - Stage 3, environments in the cell configuration: names, route through the gateway or the SSH
     target for a tool server in the cell, credential reference, trust class (`disposable`,
     `dedicated`, `personal`) and labels, and a check before a run that every name is bound. The

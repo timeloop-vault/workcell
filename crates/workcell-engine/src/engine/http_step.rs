@@ -10,7 +10,7 @@ use super::scope::{Scope, resolve_field};
 use super::steps::{flow_after, oversized};
 use super::walk::{Next, RunCtx, next_attempt, task_input};
 use super::{EngineError, LocalEngine, step_event};
-use crate::events::{RunState, StepStarted};
+use crate::events::{HttpStarted, RunState, StepStarted};
 use crate::executor::{StepError, StepExecutor};
 use crate::expr::Site;
 use crate::http::{
@@ -91,7 +91,10 @@ impl<X: StepExecutor> LocalEngine<X> {
             });
         // A failed preparation logs the step as written.
         let logged = prepared.as_ref().map_or(call, |(resolved, _)| resolved);
-        let started = StepStarted::Http(logged);
+        let started = StepStarted::Http(HttpStarted {
+            call: logged,
+            trust: http.routes.trust(&call.endpoint),
+        });
         self.append(step_event(cx.run_id, path, attempt, &started)?)
             .await?;
         let request = match prepared {

@@ -203,6 +203,10 @@ fn an_http_step_of_a_served_run_calls_a_named_endpoint_once() {
     assert_eq!(run["output"], "ok");
     let sent: Vec<String> = requests.try_iter().collect();
     assert_eq!(sent, ["GET /repos/acme/ci-definitions/pulls HTTP/1.1"]);
+    assert_eq!(
+        run["endpoints"],
+        json!([{"name": "build", "trust": ["disposable"]}])
+    );
 }
 
 #[test]

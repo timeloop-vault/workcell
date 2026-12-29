@@ -283,6 +283,7 @@ async fn step_started_records_the_endpoint_and_filled_path_and_no_port() {
             "timeout": null,
             "non_success": "fail",
             "on_resume": "hold",
+            "trust": "none",
         })
     );
 }

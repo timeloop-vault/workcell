@@ -18,11 +18,13 @@ use serde_json::Value;
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 use workcell_engine::{
-    Engine, RunFailure, RunPhase, RunRegistry, RunStatus, StartError, StepPhase, StepStatus,
-    Workflow,
+    EndpointStatus, Engine, RunFailure, RunPhase, RunRegistry, RunStatus, StartError, StepPhase,
+    StepStatus, Workflow,
 };
 
 mod auth;
+#[cfg(test)]
+mod openapi_tests;
 #[cfg(test)]
 mod tests;
 
@@ -91,6 +93,28 @@ pub enum SkipReason {
     Ended,
 }
 
+/// What an endpoint makes run code, as the operator states it.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EndpointTrust {
+    /// The code runs on a machine that is thrown away afterwards.
+    Disposable,
+    /// The code runs on a machine kept for this work.
+    Dedicated,
+    /// The endpoint makes no machine run code.
+    None,
+}
+
+/// An endpoint other than `forge` that the workflow uses.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EndpointBody {
+    /// The endpoint name.
+    pub name: String,
+    /// Every trust class recorded for the run, in order, normally one. Empty when the run was
+    /// recorded before classes were.
+    pub trust: Vec<EndpointTrust>,
+}
+
 /// One step of a run.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct StepBody {
@@ -128,6 +152,8 @@ pub struct RunBody {
     pub state: RunState,
     /// The steps seen so far, in order of first appearance.
     pub steps: Vec<StepBody>,
+    /// The endpoints other than `forge` that the workflow uses, sorted by name.
+    pub endpoints: Vec<EndpointBody>,
     /// The output, once the run completed. Any JSON value.
     pub output: Option<Value>,
     /// The failure, while the run is failed.
@@ -194,6 +220,25 @@ impl From<workcell_engine::SkipReason> for SkipReason {
     }
 }
 
+impl From<workcell_engine::EndpointTrust> for EndpointTrust {
+    fn from(trust: workcell_engine::EndpointTrust) -> Self {
+        match trust {
+            workcell_engine::EndpointTrust::Disposable => Self::Disposable,
+            workcell_engine::EndpointTrust::Dedicated => Self::Dedicated,
+            workcell_engine::EndpointTrust::None => Self::None,
+        }
+    }
+}
+
+impl From<EndpointStatus> for EndpointBody {
+    fn from(endpoint: EndpointStatus) -> Self {
+        Self {
+            name: endpoint.name,
+            trust: endpoint.trust.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 impl From<StepStatus> for StepBody {
     fn from(step: StepStatus) -> Self {
         Self {
@@ -223,6 +268,7 @@ impl From<RunStatus> for RunBody {
             workflow: status.workflow,
             state: status.state.into(),
             steps: status.steps.into_iter().map(Into::into).collect(),
+            endpoints: status.endpoints.into_iter().map(Into::into).collect(),
             output: status.output,
             error: status.error.map(Into::into),
             started_at: status.started_at,
@@ -322,6 +368,8 @@ impl<E> Clone for AppState<E> {
         StepBody,
         StepState,
         SkipReason,
+        EndpointBody,
+        EndpointTrust,
         RunFailureBody,
         ErrorBody,
         ErrorDetail
