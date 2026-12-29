@@ -4,6 +4,8 @@
 - Date: 2026-12-19
 - Amended: 2026-12-23 (ADR-0032, Accepted: a bearer token on every request; changes "Binding and
   authentication" and the open question on authentication)
+- Amended: 2026-12-29 (ADR-0042, Accepted: a rerun of a failed run, `POST /v1/runs/{run_id}/rerun`;
+  answers the open question on a retry endpoint, and a refused start keeps an in-memory failure)
 
 ## Context
 

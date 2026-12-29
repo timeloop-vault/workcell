@@ -1,6 +1,6 @@
 # 0042. Rerun a failed run through the REST API
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-29
 
 ## Context
@@ -317,8 +317,6 @@ Follow-ups, not part of this ADR:
 
 - A release of a held write, if operators need it.
 - A workspace check or snapshot.
-- When this ADR is accepted, ADR-0019 gets a dated `Amended:` line that names it
-  ([ADR index](README.md)).
 - `docs/ci-over-http.md` ("Failure, time and restart" says a failed run cannot be run again) and
   `docs/architecture.md` change in the build slices.
 

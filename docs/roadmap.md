@@ -248,7 +248,7 @@ Rule: the next live run records its commit here.
   - REST authentication follow-ups
     ([ADR-0032](adr/0032-rest-api-bearer-token-authentication.md)): TLS in front before a launcher
     on another host, logging of failed attempts, and token reload without a restart.
-  - Rerun of a failed run ([ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md), Proposed).
+  - Rerun of a failed run ([ADR-0042](adr/0042-rerun-a-failed-run-through-the-rest-api.md)).
   - Mark caught failures in the run status
     ([ADR-0028](adr/0028-loops-error-handling-and-waits.md)).
   - Accepted and recorded, not open: a SIGKILL of `serve` leaves the gateway running, because
