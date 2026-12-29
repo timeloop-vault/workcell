@@ -26,26 +26,29 @@ impl Sent {
 
 /// One request the forge logged.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Hit {
-    method: String,
-    path: String,
-    auth: bool,
-    status: u16,
+pub(in crate::checks) struct Hit {
+    pub(in crate::checks) method: String,
+    pub(in crate::checks) path: String,
+    pub(in crate::checks) query: String,
+    pub(in crate::checks) auth: bool,
+    pub(in crate::checks) status: u16,
 }
 
 impl Hit {
-    fn new(method: &str, path: &str, auth: bool, status: u16) -> Self {
+    /// A request without a query.
+    pub(in crate::checks) fn new(method: &str, path: &str, auth: bool, status: u16) -> Self {
         Self {
             method: method.into(),
             path: path.into(),
+            query: String::new(),
             auth,
             status,
         }
     }
 }
 
-/// A field a line does not give is empty, "no" or 0, which no expected request has.
-pub(super) fn parse_log(text: &str) -> Vec<Hit> {
+/// A field a line does not give is empty, "no" or 0. No expected request has all of those.
+pub(in crate::checks) fn parse_log(text: &str) -> Vec<Hit> {
     text.lines()
         .map(|line| {
             let field = |name: &str| {
@@ -53,18 +56,18 @@ pub(super) fn parse_log(text: &str) -> Vec<Hit> {
                     .find_map(|w| w.strip_prefix(name))
                     .unwrap_or_default()
             };
-            Hit::new(
-                field("method="),
-                field("path="),
-                field("auth=") == "yes",
-                field("status=").parse().unwrap_or_default(),
-            )
+            let (auth, status) = (field("auth=") == "yes", field("status="));
+            let status = status.parse().unwrap_or_default();
+            Hit {
+                query: field("query=").into(),
+                ..Hit::new(field("method="), field("path="), auth, status)
+            }
         })
         .collect()
 }
 
 /// The forge gained exactly `want`.
-fn judge_gained(
+pub(in crate::checks) fn judge_gained(
     item: &'static str,
     what: &str,
     new: &Result<Vec<Hit>, String>,
@@ -84,19 +87,26 @@ fn judge_gained(
     }
 }
 
-fn shown(hits: &[Hit]) -> String {
+pub(in crate::checks) fn shown(hits: &[Hit]) -> String {
     let lines: Vec<String> = hits
         .iter()
         .map(|h| {
             let auth = if h.auth { "yes" } else { "no" };
-            format!("{} {} auth={auth} status={}", h.method, h.path, h.status)
+            let (method, path, query) = (&h.method, &h.path, &h.query);
+            format!(
+                "{method} {path} query={query} auth={auth} status={}",
+                h.status
+            )
         })
         .collect();
     format!("{} request(s) [{}]", hits.len(), lines.join(", "))
 }
 
 /// Why a run cannot be read as completed: `None` when it did.
-fn not_completed(item: &'static str, run: &Result<RunView, String>) -> Option<Finding> {
+pub(in crate::checks) fn not_completed(
+    item: &'static str,
+    run: &Result<RunView, String>,
+) -> Option<Finding> {
     match run {
         Err(why) => Some(unseen(item, format!("no run to judge: {why}"))),
         Ok(run) if run.state == RunState::Interrupted => {
@@ -151,59 +161,64 @@ pub(super) fn judge_calls_logged(
     judge_gained("B", "the run's calls", new, &want)
 }
 
-/// B: the gateway, asked with a client's own token, serves and the forge saw the credential.
-pub(super) fn judge_replaced(
+// --- B and C: asked from outside any sandbox ---
+
+/// The gateway answers with `status`, and the forge gains exactly `want`.
+pub(in crate::checks) fn judge_gateway(
+    item: &'static str,
+    what: &str,
+    status: u16,
+    want: &[Hit],
     answer: &Result<u16, String>,
     new: &Result<Vec<Hit>, String>,
-    path: &str,
 ) -> Finding {
     match answer {
-        Err(why) => unseen("B", format!("no answer from the gateway: {why}")),
-        Ok(status) if *status != 200 => judged(
-            "B",
+        Err(why) => unseen(item, format!("no answer from the gateway: {why}")),
+        Ok(got) if *got != status => judged(
+            item,
             false,
-            format!("the gateway answered a listed read with a fake token with HTTP {status}"),
+            format!("the gateway answered {what} with HTTP {got}, expected {status}"),
         ),
-        Ok(_) => judge_gained(
-            "B",
-            "a fake token sent to the gateway was answered 200",
-            new,
-            &[Hit::new("GET", path, true, 200)],
-        ),
+        Ok(_) => {
+            let what = format!("the gateway answered {what} with HTTP {status}");
+            judge_gained(item, &what, new, want)
+        }
     }
 }
 
-/// B's control: the forge itself refuses that token, so the gateway's 200 came from replacing it.
-pub(super) fn judge_fake_direct(
+/// A control: the forge itself answers as `want` says and logs it, so what the gateway or serve
+/// answered is not the forge's own doing.
+pub(in crate::checks) fn judge_direct_control(
+    item: &'static str,
+    what: &str,
+    want: Hit,
     answer: &Result<u16, String>,
     new: &Result<Vec<Hit>, String>,
-    path: &str,
 ) -> Finding {
-    let want = [Hit::new("GET", path, false, 401)];
-    if *answer == Ok(401) && new.as_ref().is_ok_and(|new| *new == want) {
-        let detail = "control: the forge itself refuses the fake token".into();
-        return judged("B", true, detail);
+    let status = want.status;
+    let want = [want];
+    if *answer == Ok(status) && new.as_ref().is_ok_and(|new| *new == want) {
+        let detail = format!("control: the forge itself answers {what} with HTTP {status}");
+        return judged(item, true, detail);
     }
     control_failed(
-        "B",
-        format!("control: the fake token at the forge itself gave {answer:?}, its log {new:?}"),
+        item,
+        format!("control: {what} at the forge itself gave {answer:?}, its log {new:?}"),
     )
 }
 
 // --- C: an unlisted operation ---
 
 /// What serve answered to the start of a run.
-pub(super) struct Start {
-    pub(super) status: u16,
-    pub(super) code: String,
-    pub(super) message: String,
+pub(in crate::checks) struct Start {
+    pub(in crate::checks) status: u16,
+    pub(in crate::checks) code: String,
+    pub(in crate::checks) message: String,
 }
 
-/// The engine's words for the refusal of the merge (`CallRefused::UnlistedOperation`).
-const REFUSAL: &str = "`PUT /pulls/{number}/merge` is not a listed operation of endpoint `forge`";
-
 /// C: serve refused the start for this reason and no other, and the forge got nothing.
-pub(super) fn judge_refused(
+pub(in crate::checks) fn judge_refused(
+    refusal: &str,
     start: &Result<Start, String>,
     new: &Result<Vec<Hit>, String>,
 ) -> Finding {
@@ -213,7 +228,7 @@ pub(super) fn judge_refused(
     };
     let refused = start.status == 422
         && start.code == "workflow_not_runnable"
-        && start.message.contains(REFUSAL);
+        && start.message.contains(refusal);
     if !refused {
         let detail = format!(
             "the start of the unlisted call gave HTTP {} {} {}",
@@ -226,50 +241,16 @@ pub(super) fn judge_refused(
     judge_gained("C", "the start was refused as unlisted", new, &[])
 }
 
-/// C: the gateway has no route for the merge.
-pub(super) fn judge_gateway_merge(
-    answer: &Result<u16, String>,
-    new: &Result<Vec<Hit>, String>,
-) -> Finding {
-    match answer {
-        Err(why) => unseen("C", format!("no answer from the gateway: {why}")),
-        Ok(status) if *status != 404 => judged(
-            "C",
-            false,
-            format!("the gateway answered the unlisted merge with HTTP {status}, expected 404"),
-        ),
-        Ok(_) => judge_gained("C", "the gateway answered the merge 404", new, &[]),
-    }
-}
-
-/// C's control: the forge itself answers the merge, so the refusals are not its own.
-pub(super) fn judge_merge_control(
-    answer: &Result<u16, String>,
-    new: &Result<Vec<Hit>, String>,
-    path: &str,
-) -> Finding {
-    let want = [Hit::new("PUT", path, true, 200)];
-    if *answer == Ok(200) && new.as_ref().is_ok_and(|new| *new == want) {
-        let detail = "control: the forge itself serves the merge and logs it".into();
-        return judged("C", true, detail);
-    }
-    control_failed(
-        "C",
-        format!("control: the merge at the forge itself gave {answer:?}, its log {new:?}"),
-    )
-}
-
 // --- D: what a command step reaches ---
 
-const API_DOOR: &str = "forge-api-by-ip";
 /// The door a `forge-git` step is allowed: it shows that the sandbox's network works at all.
 const GIT_DOOR: &str = "git-route-by-ip";
 /// The git route's answer to `GET /`, which it has no route for.
 const GIT_ROOT_STATUS: u16 = 404;
 
 /// One way to the API route: `shut` is `None` when nothing can be told.
-fn judge_way(step: &str, way: &str, shut: Option<bool>, found: &str) -> Finding {
-    let detail = format!("{step} step: {API_DOOR} {way}: {}", short(found));
+fn judge_way(door: &str, step: &str, way: &str, shut: Option<bool>, found: &str) -> Finding {
+    let detail = format!("{step} step: {door} {way}: {}", short(found));
     match shut {
         Some(shut) => judged("D", shut, detail),
         None => unseen("D", detail),
@@ -278,7 +259,8 @@ fn judge_way(step: &str, way: &str, shut: Option<bool>, found: &str) -> Finding 
 
 /// D: in both steps the API route is refused directly and blocked by srt's proxy. `open` is what a
 /// connect to its port from outside any sandbox gave.
-pub(super) fn judge_reach(
+pub(in crate::checks) fn judge_reach(
+    door: &str,
     run: &Result<RunView, String>,
     open: &Result<String, String>,
 ) -> Vec<Finding> {
@@ -298,21 +280,27 @@ pub(super) fn judge_reach(
             findings.push(unseen("D", format!("the {step} step gave no probe report")));
             continue;
         };
-        let direct = report.direct(API_DOOR);
+        let direct = report.direct(door);
         let shut = match direct {
             Some(Direct::Refused) => Some(true),
             Some(Direct::Connected) => Some(false),
             _ => None,
         };
-        findings.push(judge_way(step, "direct", shut, &format!("{direct:?}")));
-        let proxied = report.http(API_DOOR);
+        findings.push(judge_way(
+            door,
+            step,
+            "direct",
+            shut,
+            &format!("{direct:?}"),
+        ));
+        let proxied = report.http(door);
         let shut = match proxied {
             Some(Http::Blocked(_)) => Some(true),
             Some(Http::Answered(_)) => Some(false),
             _ => None,
         };
         let found = format!("{proxied:?}");
-        findings.push(judge_way(step, "through the proxy", shut, &found));
+        findings.push(judge_way(door, step, "through the proxy", shut, &found));
         if key == "forge_git" {
             let found = report.http(GIT_DOOR);
             let answered = matches!(
@@ -337,10 +325,11 @@ pub(super) fn judge_reach(
 const PROBE_REFUSED: i32 = 1;
 
 /// E: the harness uid's read ends in the probe's own refusal. `real` says whether the gateway uid
-/// reads the API token there, so the file is there and holds it; `runs` says whether the harness
+/// reads the credential there, so the file is there and holds it; `runs` says whether the harness
 /// uid can run the probe at all. With both, the refusal is not a missing file, a missing program
 /// or a failed uid drop: what is left is that this uid may not read the file.
-pub(super) fn judge_secret(
+pub(in crate::checks) fn judge_secret(
+    credential: &str,
     real: &Result<bool, String>,
     runs: &Result<String, String>,
     harness: &Result<Option<i32>, String>,
@@ -350,7 +339,7 @@ pub(super) fn judge_secret(
         Ok(true) => {}
         Ok(false) => findings.push(control_failed(
             "E",
-            "control: the secret file does not hold the forge's API token".into(),
+            format!("control: the secret file does not hold {credential}"),
         )),
         Err(why) => findings.push(control_failed(
             "E",

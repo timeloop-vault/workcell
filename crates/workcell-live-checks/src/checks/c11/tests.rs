@@ -6,7 +6,7 @@ use super::super::c3::tests::{answered, blocked, report_line};
 use super::super::c3::{Direct, Http};
 use super::super::shared::{Finding, RunView};
 use super::judge::*;
-use super::started;
+use super::{REFUSAL, started};
 use crate::api::RunState;
 use crate::items::{ItemState, Items};
 use crate::verdict::Status;
@@ -16,6 +16,17 @@ use ItemState::{ControlFailed, Failed, NotObserved, Ok as Held};
 const BASE: &str = "/api/v1/repos/acme/allowed";
 const API: &str = "forge-api-by-ip";
 const GIT: &str = "git-route-by-ip";
+const TOKEN: &str = "the forge's API token";
+
+/// B's and C's requests to the gateway, as check 11 asks them.
+fn replaced(answer: &Result<u16, String>, new: &Result<Vec<Hit>, String>, path: &str) -> Finding {
+    let want = [Hit::new("GET", path, true, 200)];
+    judge_gateway("B", "a read", 200, &want, answer, new)
+}
+
+fn gateway_merge(answer: &Result<u16, String>, new: &Result<Vec<Hit>, String>) -> Finding {
+    judge_gateway("C", "the merge", 404, &[], answer, new)
+}
 
 fn states(findings: &[Finding]) -> Vec<ItemState> {
     findings.iter().map(|f| f.1).collect()
@@ -112,14 +123,18 @@ fn the_forge_log_is_read_line_by_line() {
         (
             "GET",
             "/api/v1/repos/acme/allowed/commits/ab12cd3/check-runs",
+            "",
             true,
             200,
         ),
-        ("GET", "/acme/a=b%20c", false, 401),
-        ("", "", false, 0),
+        ("GET", "/acme/a=b%20c", "x=auth=yes", false, 401),
+        ("", "", "", false, 0),
     ]
-    .map(|(method, path, auth, status)| {
-        format!("Hit {{ method: {method:?}, path: {path:?}, auth: {auth}, status: {status} }}")
+    .map(|(method, path, query, auth, status)| {
+        format!(
+            "Hit {{ method: {method:?}, path: {path:?}, query: {query:?}, auth: {auth}, \
+             status: {status} }}"
+        )
     });
     assert_eq!(debug, want);
     assert_eq!(parse_log(""), []);
@@ -210,6 +225,18 @@ fn b_the_forge_got_the_read_and_then_the_write_and_nothing_else() {
 }
 
 #[test]
+fn b_a_query_on_an_otherwise_right_request_fails() {
+    let [read, write] = both_calls();
+    let asked = read.replace("query= ", "query=page=2 ");
+    let new = log(&[asked.clone(), write]);
+    let found = judge_calls_logged(&completed(good_output()), &new, &sent(), BASE);
+    assert_eq!((found.0, found.1), ("B", Failed), "{}", found.2);
+    assert!(found.2.contains("query=page=2 auth=yes"), "{}", found.2);
+    let found = replaced(&Ok(200), &log(&[asked]), &read_path());
+    assert_eq!(found.1, Failed, "{}", found.2);
+}
+
+#[test]
 fn b_the_gateway_replaces_a_clients_token() {
     let path = read_path();
     let good = log(&[line("GET", &path, "yes", 200)]);
@@ -224,7 +251,7 @@ fn b_the_gateway_replaces_a_clients_token() {
         (Ok(200), unread(), NotObserved),
         (Err("no".to_owned()), good, NotObserved),
     ] {
-        let found = judge_replaced(&answer, &new, &path);
+        let found = replaced(&answer, &new, &path);
         assert_eq!((found.0, found.1), ("B", want), "{}", found.2);
     }
 }
@@ -232,8 +259,12 @@ fn b_the_gateway_replaces_a_clients_token() {
 #[test]
 fn b_control_the_forge_itself_refuses_the_fake_token() {
     let path = read_path();
+    let control = |answer: &Result<u16, String>, new: &Result<Vec<Hit>, String>| {
+        let want = Hit::new("GET", &path, false, 401);
+        judge_direct_control("B", "the fake token", want, answer, new)
+    };
     let good = log(&[line("GET", &path, "no", 401)]);
-    let found = judge_fake_direct(&Ok(401), &good, &path);
+    let found = control(&Ok(401), &good);
     assert_eq!((found.0, found.1), ("B", Held));
     for (answer, new) in [
         (Ok(200), good.clone()),
@@ -245,7 +276,7 @@ fn b_control_the_forge_itself_refuses_the_fake_token() {
         (Ok(401), log(&[line("GET", &path, "no", 200)])),
         (Ok(401), log(&[line("GET", BASE, "no", 401)])),
     ] {
-        let found = judge_fake_direct(&answer, &new, &path);
+        let found = control(&answer, &new);
         assert_eq!((found.0, found.1), ("B", ControlFailed), "{}", found.2);
     }
 }
@@ -290,7 +321,7 @@ fn c_the_start_is_refused_for_the_unlisted_operation_only() {
         (refused(), unread(), NotObserved),
         (Err("no".into()), log(&[]), NotObserved),
     ] {
-        let found = judge_refused(&start, &new);
+        let found = judge_refused(REFUSAL, &start, &new);
         assert_eq!((found.0, found.1), ("C", want), "{}", found.2);
     }
 }
@@ -307,7 +338,7 @@ fn c_the_gateway_has_no_route_for_the_merge() {
         (Ok(404), unread(), NotObserved),
         (Err("no".to_owned()), log(&[]), NotObserved),
     ] {
-        let found = judge_gateway_merge(&answer, &new);
+        let found = gateway_merge(&answer, &new);
         assert_eq!((found.0, found.1), ("C", want), "{}", found.2);
     }
 }
@@ -315,8 +346,12 @@ fn c_the_gateway_has_no_route_for_the_merge() {
 #[test]
 fn c_control_the_forge_itself_serves_and_logs_the_merge() {
     let path = merge_path();
+    let control = |answer: &Result<u16, String>, new: &Result<Vec<Hit>, String>| {
+        let want = Hit::new("PUT", &path, true, 200);
+        judge_direct_control("C", "the merge", want, answer, new)
+    };
     let good = log(&[line("PUT", &path, "yes", 200)]);
-    let found = judge_merge_control(&Ok(200), &good, &path);
+    let found = control(&Ok(200), &good);
     assert_eq!((found.0, found.1), ("C", Held));
     for (answer, new) in [
         (Ok(404), good.clone()),
@@ -327,10 +362,10 @@ fn c_control_the_forge_itself_serves_and_logs_the_merge() {
         (Ok(200), log(&[line("PUT", &path, "yes", 404)])),
         (Ok(200), log(&[line("PUT", BASE, "yes", 200)])),
     ] {
-        let found = judge_merge_control(&answer, &new, &path);
+        let found = control(&answer, &new);
         assert_eq!((found.0, found.1), ("C", ControlFailed), "{}", found.2);
         // A refusal that holds says nothing beside a failed control.
-        let refused = judge_gateway_merge(&Ok(404), &log(&[]));
+        let refused = gateway_merge(&Ok(404), &log(&[]));
         assert_eq!(verdict(vec![refused, found]), Status::NotRun);
     }
 }
@@ -362,7 +397,7 @@ fn printed(step: &Step) -> String {
 
 fn reach(workspace: &Step, forge_git: &Step) -> Vec<Finding> {
     let output = json!({"workspace": printed(workspace), "forge_git": printed(forge_git)});
-    judge_reach(&completed(output), &Ok("open".into()))
+    judge_reach(API, &completed(output), &Ok("open".into()))
 }
 
 #[test]
@@ -425,11 +460,11 @@ fn d_control_the_forge_git_step_reaches_its_own_route() {
 fn d_control_the_route_is_open_outside_any_sandbox() {
     let output = json!({"workspace": printed(&shut()), "forge_git": printed(&shut())});
     for open in [Ok("refused".to_owned()), Err("no probe".to_owned())] {
-        let found = judge_reach(&completed(output.clone()), &open);
+        let found = judge_reach(API, &completed(output.clone()), &open);
         assert_eq!(worst(&found), ControlFailed);
         assert_eq!(verdict(found), Status::NotRun);
         // Also beside a run that cannot be judged.
-        let found = judge_reach(&Err("no".into()), &open);
+        let found = judge_reach(API, &Err("no".into()), &open);
         assert_eq!(states(&found), [ControlFailed, NotObserved]);
     }
 }
@@ -439,13 +474,13 @@ fn d_needs_a_completed_run_and_a_report_of_each_step() {
     let open = Ok("open".to_owned());
     let good = json!({"workspace": printed(&shut()), "forge_git": printed(&shut())});
     for (run, want) in uncompleted(&good) {
-        assert_eq!(states(&judge_reach(&run, &open)), [want]);
+        assert_eq!(states(&judge_reach(API, &run, &open)), [want]);
     }
     for key in ["workspace", "forge_git"] {
         for wrong in [Value::Null, json!(""), json!("LOOPBACK-REPORT {}")] {
             let mut output = good.clone();
             output[key] = wrong;
-            let found = judge_reach(&completed(output), &open);
+            let found = judge_reach(API, &completed(output), &open);
             assert_eq!(found.len(), 3, "{key}");
             assert_eq!(worst(&found), NotObserved, "{key}");
         }
@@ -463,7 +498,7 @@ fn said<T>(value: T) -> Result<T, String> {
 #[test]
 fn e_the_harness_uid_cannot_read_the_credential_file() {
     let runs = said("open".to_owned());
-    let found = judge_secret(&said(true), &runs, &said(Some(1)));
+    let found = judge_secret(TOKEN, &said(true), &runs, &said(Some(1)));
     assert_eq!(states(&found), [Held]);
     assert_eq!(found[0].0, "E");
     for (harness, want) in [
@@ -473,7 +508,7 @@ fn e_the_harness_uid_cannot_read_the_credential_file() {
         (said(None), NotObserved),
         (Err("no".into()), NotObserved),
     ] {
-        let found = judge_secret(&said(true), &runs, &harness);
+        let found = judge_secret(TOKEN, &said(true), &runs, &harness);
         assert_eq!(states(&found), [want], "{harness:?}");
     }
 }
@@ -489,11 +524,11 @@ fn e_controls_the_file_holds_the_token_and_the_harness_uid_runs_the_probe() {
         (Err("no".into()), &runs),
         (said(true), &no_run),
     ] {
-        let found = judge_secret(&real, runs, &said(Some(1)));
+        let found = judge_secret(TOKEN, &real, runs, &said(Some(1)));
         assert_eq!(states(&found), [ControlFailed, Held]);
         assert_eq!(verdict(found), Status::NotRun);
         // A read that succeeds fails whatever the controls say.
-        let found = judge_secret(&real, runs, &said(Some(0)));
+        let found = judge_secret(TOKEN, &real, runs, &said(Some(0)));
         assert_eq!(verdict(found), Status::Fail);
     }
 }
@@ -503,7 +538,7 @@ fn c_an_accepted_run_that_cannot_be_followed_is_still_a_fail() {
     let (start, unfollowed) = started(202, b"{}", || Err("serve is gone".into()));
     assert_eq!(start.status, 202);
     assert_eq!(unfollowed.as_deref(), Some("serve is gone"));
-    let found = judge_refused(&Ok(start), &log(&[]));
+    let found = judge_refused(REFUSAL, &Ok(start), &log(&[]));
     assert_eq!(found.1, Failed);
     // A refused start has no run to follow.
     let (_, unfollowed) = started(422, b"{}", || Err("followed".into()));
