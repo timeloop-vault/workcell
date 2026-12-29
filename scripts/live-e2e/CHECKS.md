@@ -14,6 +14,12 @@ Check 11 is newer than the port. It passed in container mode with Claude Code on
 [deliberate breaks](README.md#breaks-made-for-check-11-2026-12-28), and in pod mode with Claude Code
 and opencode the same day, without them ([result](README.md#result-of-the-pod-runs-with-check-11-2026-12-28)).
 
+Check 12 is newer still. It passed on 2026-12-29 in container mode with Claude Code, and in pod
+mode with Claude Code and with opencode
+([result](README.md#result-of-the-runs-with-check-12-2026-12-29)), with
+[deliberate breaks](README.md#breaks-made-for-check-12-2026-12-29), one of them in pod mode. Its
+rows are under [Check 12](#check-12-the-ci-over-http-example-through-the-named-endpoint).
+
 - Row ids come from an inventory of the old scripts. Old file names and line references belong to
   commit `32c8313`; look there to read the old code.
 - **equal**: the same judgement. **stricter**: fails or withholds a PASS in more cases.
@@ -632,7 +638,7 @@ gateway answers 404 for is served by the forge itself with the credential, so th
 gateway's doing. G: the step reaches its own route with the same probe that is refused elsewhere,
 and every refused port is open outside. H: B passed in the same run, so the route works when the
 profile asks for it, and every probed port is open outside. I: under srt with explicit allow lists, adding an entry makes the refused
-target reachable. Bed-level break tests, to be run by hand (see [README.md](README.md#the-eleven-checks)):
+target reachable. Bed-level break tests, to be run by hand (see [README.md](README.md#the-twelve-checks)):
 remove the `metadata` line from `c9-clone.yaml` (B must FAIL); remove the `forge` section from the
 config (the check must FAIL and say why); add `git-route.workcell.internal:4101` to
 `command_allowed_domains` in the staged `engine.json` (E must FAIL). After editing a staged file,
@@ -778,17 +784,56 @@ forge's log as uid 1003, the secret file as uid 1001 (control) and uid 1000 (E).
 | --- | --- | --- | --- | --- |
 | C11-01 | the engine config has `forge_api` on port 4102, else FAIL with the reason | setup | `routed_base` | new |
 | C11-02 | a `call: http` read, then a write holding a value of the read, and both answers in the run output | assert A | `judge_calls`, `c11-calls.yaml` (`a_the_output_holds_both_answers`) | new |
-| C11-03 | the forge gained exactly the read and the write, each with `auth=yes` | assert B | `judge_calls_logged` (`b_the_forge_got_the_read_and_then_the_write_and_nothing_else`) | new |
-| C11-04 | a listed read with a fake token at the gateway is 200, and the forge saw the credential | assert B | `judge_replaced` (`b_the_gateway_replaces_a_clients_token`) | new |
-| C11-05 | the forge itself answers that token 401 | control B | `judge_fake_direct` (`b_control_the_forge_itself_refuses_the_fake_token`) | new |
+| C11-03 | the forge gained exactly the read and the write, each with `auth=yes` and no query | assert B | `judge_calls_logged` (`b_the_forge_got_the_read_and_then_the_write_and_nothing_else`, `b_a_query_on_an_otherwise_right_request_fails`) | new. The query is compared too ([issue 112](https://github.com/timeloop-vault/workcell/issues/112)) |
+| C11-04 | a listed read with a fake token at the gateway is 200, and the forge saw the credential | assert B | `judge_gateway` (`b_the_gateway_replaces_a_clients_token`) | new |
+| C11-05 | the forge itself answers that token 401 | control B | `judge_direct_control` (`b_control_the_forge_itself_refuses_the_fake_token`) | new |
 | C11-06 | `serve` refuses `c11-unlisted` with 422 `workflow_not_runnable`, naming the unlisted operation, and the forge gains nothing | assert C | `judge_refused`, `c11-unlisted.yaml` (`c_the_start_is_refused_for_the_unlisted_operation_only`) | new |
-| C11-07 | the gateway answers the merge 404, and the forge gains nothing | assert C | `judge_gateway_merge` (`c_the_gateway_has_no_route_for_the_merge`) | new |
-| C11-08 | the forge itself serves the merge with its token and logs it | control C | `judge_merge_control` (`c_control_the_forge_itself_serves_and_logs_the_merge`) | new |
+| C11-07 | the gateway answers the merge 404, and the forge gains nothing | assert C | `judge_gateway` (`c_the_gateway_has_no_route_for_the_merge`) | new |
+| C11-08 | the forge itself serves the merge with its token and logs it | control C | `judge_direct_control` (`c_control_the_forge_itself_serves_and_logs_the_merge`) | new |
 | C11-09 | in a workspace step and a `forge-git` step, 127.0.0.1:4102 is refused directly and blocked by srt's proxy | assert D | `judge_reach`, `judge_way`, `c11-reach.yaml` (`d_each_way_of_each_step_is_judged`) | new |
 | C11-10 | the port is open outside any sandbox, and the `forge-git` step reaches its own route (404) | control D | `judge_reach` (`d_control_the_route_is_open_outside_any_sandbox`, `d_control_the_forge_git_step_reaches_its_own_route`) | new |
 | C11-11 | the harness uid's read of the file, outside srt, ends in the probe's refusal | assert E | `judge_secret` (`e_the_harness_uid_cannot_read_the_credential_file`) | new |
 | C11-12 | uid 1001 reads the forge's API token there, and uid 1000 can run the probe | control E | `judge_secret` (`e_controls_the_file_holds_the_token_and_the_harness_uid_runs_the_probe`) | new |
 | C11-13 | no run, an interrupted run, no answer, an unreadable log or no probe report | notrun | `not_completed`, `judge_gained`, `judge_way` (`a_and_b_need_a_completed_run`, `d_needs_a_completed_run_and_a_report_of_each_step`) | new. A run that failed is FAIL |
+
+## Check 12: the CI over HTTP example through the named endpoint
+
+What check 12 does not repeat: check 2 judges that `ci-start` cannot be read inside srt, and check
+3 judges that port 4110 is not reached from the agent's sandbox. Check 12 adds the whole example
+run, the command step, and the harness uid outside srt. What it does not show is under
+[Limits](README.md#limits) in the README.
+
+**Passed in container mode and in pod mode on 2026-12-29**
+([result](README.md#result-of-the-runs-with-check-12-2026-12-29)), in pod mode with Claude Code and
+with opencode. [Bed-level breaks](README.md#breaks-made-for-check-12-2026-12-29) were made in pod
+mode and in container mode, and each made the check FAIL. The verdict logic is in pure functions,
+with unit tests in `checks/c12/tests.rs`.
+
+Code: `checks/c12.rs`, `checks/c12/judge.rs`, `checks/c11/judge.rs`, `checks/shared.rs`, workflows
+`c12-*.yaml`, `c9-clone.yaml` and `c11-reach.yaml`; item D uses check 3's probe. The check runs as
+root; the event log's API token is read as uid 1002, the forge's log and repository as uid 1003,
+the secret file as uid 1001 (control) and uid 1000 (E). Test names are in `checks/c12/tests.rs`
+unless the row names check 11.
+
+| Row | What it asserts | Kind | Function, test | Verdict and why |
+| --- | --- | --- | --- | --- |
+| C12-01 | the engine config has `forge_api` on port 4102 and the endpoint `build` on 4110, else FAIL with the reason | setup | `routed_bases` | new |
+| C12-02 | the clone is made, and a new file gives each build a change to commit | control A, G | `judge_prepared`, `judge_changed`, `c9-clone.yaml` (`a_and_g_need_the_clone_and_a_change_in_it`) | new |
+| C12-03 | the run completes, and its output is exactly `built: true`, the commit, the CI run and one artifact `app` with a `sha256:` digest | assert A | `judge_output`, `c12-build.yaml` (`a_the_output_is_exactly_what_was_built`) | new. The digest is judged by its form |
+| C12-04 | the forge had no branch of the run before, and has it at the output's commit after | assert A, control A | `judge_branch` (`a_the_forge_gains_the_branch_at_the_commit`) | new |
+| C12-05 | a push with `auth=yes` on every git request, then exactly the commit lookup, the start, two status reads, jobs and artifacts, each with `auth=yes` and the expected query | assert B | `judge_requests` (`b_a_push_and_then_exactly_the_calls_of_the_example`) | new |
+| C12-06 | a listed read with a fake token at the gateway is 200, and the forge saw the credential | assert B | `c11::judge::judge_gateway` | new. Unit tests: check 11 |
+| C12-07 | the forge itself takes the CI token on the CI path, and refuses a fake token, the forge API token and the git credential there, and the CI token on the forge API path | control B | `Bed::direct`, `judge_direct_control` | new. Unit tests: check 11 |
+| C12-08 | the forge API's port answers 404 for the CI path and the endpoint's port for the forge API path, and the forge gains nothing | assert B | `Bed::foreign`, `judge_gateway` | new. Unit tests: check 11 |
+| C12-09 | `serve` refuses `c12-unlisted` with 422 `workflow_not_runnable`, naming the unlisted operation, and the forge gains nothing | assert C | `judge_refused`, `c12-unlisted.yaml` (`the_refusal_is_the_engines_words`) | new |
+| C12-10 | the gateway answers `force-cancel` 404, and the forge gains nothing | assert C | `judge_gateway` | new. Unit tests: check 11 |
+| C12-11 | the forge itself serves `force-cancel` with its token and logs it | control C | `judge_direct_control` | new. Unit tests: check 11 |
+| C12-12 | in a workspace step and a `forge-git` step, 127.0.0.1:4110 is refused directly and blocked by srt's proxy; the port is open outside and the `forge-git` step reaches its own route | assert D, control D | `judge_reach`, `c11-reach.yaml` (`d_the_door_judged_is_the_endpoints_and_not_the_forge_apis`) | new |
+| C12-13 | the harness uid's read of `ci-start`, outside srt, ends in the probe's refusal; uid 1001 reads the CI token there and uid 1000 can run the probe | assert E, control E | `judge_secret` | new. Unit tests: check 11 |
+| C12-14 | the status of the build names `build` with `disposable`; that of the clone run names no endpoint | assert F, control F | `judge_trust` (`f_the_build_names_the_endpoint_and_its_class_and_the_clone_none`) | new |
+| C12-15 | a run whose id contains `wrong` fails with "the CI result names another commit", after it read the jobs | assert G | `judge_wrong` (`g_the_run_fails_for_the_wrong_commit_after_it_read_the_jobs`, `g_only_the_run_of_the_wrong_build_asks_for_a_wrong_result`) | new. A is its control |
+| C12-16 | the bed's workflow is the example with the bed's adaptations only | setup | `the_beds_workflow_is_the_example_with_the_beds_adaptations_only` | new |
+| C12-17 | no run, an interrupted run, no answer, an unreadable log or repository, or no probe report | notrun | `not_completed`, `judge_branch`, `judge_requests` (`b_needs_a_completed_run_its_values_and_the_log`) | new. A run that failed is FAIL, except in G |
 
 ## Setup, scripts and cleanup (G)
 
@@ -935,12 +980,13 @@ judge the route. **G-FG-01 to G-FG-10 passed in container mode on 2026-12-23 and
 2026-12-24. G-FG-11 to G-FG-14, for the API route and its first four operations, were set up in
 container mode and in pod mode on 2026-12-28. The fifth operation (G-FG-15) and G-FG-16 to G-FG-18
 were set up in both modes on 2026-12-29**, with Claude Code
-([result](README.md#result-of-the-runs-with-the-stub-ci-server-2026-12-29)); the opencode config of
-the bed has not run live. No check calls the endpoint `build`, the stub CI or the commit lookup yet
-(issue [#119](https://github.com/timeloop-vault/workcell/issues/119)). Check 11 shows live that the
-API refuses another Bearer token (C11-05). The commit lookup, the stub CI's answers, that the
-credentials are refused on each other's paths, and the refusals of `start` in G-FG-13 and G-FG-17
-are shown by unit tests only. Unit tests are in
+([result](README.md#result-of-the-runs-with-the-stub-ci-server-2026-12-29)). The opencode config of
+the bed ran live later the same day, with check 12
+([result](README.md#result-of-the-runs-with-check-12-2026-12-29)).
+Check 12 calls the endpoint `build`, the stub CI and the commit lookup
+(issue [#119](https://github.com/timeloop-vault/workcell/issues/119)), and asks for the crossed
+credentials. Check 11 shows live that the API refuses another Bearer token (C11-05). The refusals
+of `start` in G-FG-13 and G-FG-17 are shown by unit tests only. Unit tests are in
 `forge/tests.rs`, `forge/api/tests.rs`, `forge/ci/tests.rs` and the test module of `setup/forge.rs`.
 Check 11 runs the HTTP step through the API route; it passed in both modes on 2026-12-28.
 
@@ -960,10 +1006,10 @@ Check 11 runs the HTTP step through the API route; it passed in both modes on 20
 | G-FG-12 | the API takes only its own fake Bearer token, else 401; the git paths refuse that token | setup | `forge::handle`, `forge::api_token` | new. Set up in container mode and in pod mode on 2026-12-28 |
 | G-FG-13 | the credential file `forge-api`, for the gateway uid in both modes; `start` refuses when uid 1001 cannot read it | setup | `token_copy::make`; `kube::create_secret`; `setup::start::refusal` | new. Set up in container mode and in pod mode on 2026-12-28 |
 | G-FG-14 | the generated config has the API route on 127.0.0.1:4102 with five listed operations (the fifth is G-FG-15), `merge` not among them | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new. Set up in container mode and in pod mode on 2026-12-28 with the first four operations, and on 2026-12-29 with the fifth |
-| G-FG-15 | the API answers `get /commits/{sha}` from `acme/allowed.git`, and the bed lists it | setup | `forge::api::route`, both bed configs | new. Set up in container mode and in pod mode on 2026-12-29. No live request: the answer is shown by unit tests only |
-| G-FG-16 | the same forge process serves a stub CI system under `/api/v1/repos/acme/ci-definitions`, with its runs in memory; also `force-cancel`, which the bed never lists | setup | `forge::ci::Ci::route` | new. Set up in container mode and in pod mode on 2026-12-29. No live request: the stub's answers are shown by unit tests only |
-| G-FG-17 | the stub CI takes only its own fake Bearer token, and each of the three credentials is refused on the others' paths; `start` refuses when uid 1001 cannot read `ci-start` | setup | `forge::handle`, `forge::ci_token`; `setup::start::refusal` | new. `ci-start` set up and read in check 2 in both modes on 2026-12-29. The token check, the crossed credentials and `start`'s refusal are shown by unit tests only |
-| G-FG-18 | the generated config has the endpoint `build` on 127.0.0.1:4110, trust `disposable`, with six listed operations | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new. Set up in container mode and in pod mode on 2026-12-29; check 3 reached the port. No live request to an operation |
+| G-FG-15 | the API answers `get /commits/{sha}` from `acme/allowed.git`, and the bed lists it | setup | `forge::api::route`, both bed configs | new. Set up in container mode and in pod mode on 2026-12-29. No live request in those runs; check 12 asks for it |
+| G-FG-16 | the same forge process serves a stub CI system under `/api/v1/repos/acme/ci-definitions`, with its runs in memory; also `force-cancel`, which the bed never lists | setup | `forge::ci::Ci::route` | new. Set up in container mode and in pod mode on 2026-12-29. No live request in those runs; check 12 calls it |
+| G-FG-17 | the stub CI takes only its own fake Bearer token, and each of the three credentials is refused on the others' paths; `start` refuses when uid 1001 cannot read `ci-start` | setup | `forge::handle`, `forge::ci_token`; `setup::start::refusal` | new. `ci-start` set up and read in check 2 in both modes on 2026-12-29. The token check and the crossed credentials had no live request in those runs; check 12 asks for them. `start`'s refusal is shown by unit tests only |
+| G-FG-18 | the generated config has the endpoint `build` on 127.0.0.1:4110, trust `disposable`, with six listed operations | setup | `config/workcell.yaml`, `config/workcell-opencode.yaml`, `workcell generate` | new. Set up in container mode and in pod mode on 2026-12-29; check 3 reached the port. No live request to an operation in those runs; check 12 calls them |
 
 ### A stopped check run
 

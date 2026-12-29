@@ -3,8 +3,10 @@
 This page is for the operator. It shows how a workflow builds a pushed commit in a CI system you
 already have. The reasons for the design are in [ADR-0041](adr/0041-ci-over-http.md).
 
-**Nothing has run against a real CI system.** The example workflow is proven only by engine tests
-against a stub CI server. Those tests replace the push script with a stub and shorten the waits.
+**Nothing has run against a real CI system.** The example workflow is proven by engine tests and by
+the [live bed](../scripts/live-e2e/README.md#result-of-the-runs-with-check-12-2026-12-29), both
+against a stub CI server. The engine tests replace the push script with a stub and shorten the
+waits. The bed runs the real push script with 1 second waits.
 
 ## What it does
 
@@ -235,9 +237,8 @@ index to the request id.
   environment is not.
 - Behaviour of a real CI system is not measured. See
   [the list to measure](adr/0041-ci-over-http.md#to-measure-on-a-real-runner).
-- The [live bed](../scripts/live-e2e/README.md#the-git-forge) has a stub CI server and a route to
-  it. No check runs the example workflow there yet; that is
-  [issue 119](https://github.com/timeloop-vault/workcell/issues/119). The bed with these
-  [ran live](../scripts/live-e2e/README.md#result-of-the-runs-with-the-stub-ci-server-2026-12-29) on
-  2026-12-29, but no live run has called a named endpoint. One real run is also still to do
-  ([slice 5](adr/0041-ci-over-http.md#slice-plan)).
+- The example ran in the [live bed](../scripts/live-e2e/README.md#the-twelve-checks) on 2026-12-29,
+  through `serve`, the real gateway, sandbox, uids and push script, against a stub CI server with
+  1 second waits. Not shown there: a real forge and the TLS hop to one, the cancel path, the lookup
+  after a failed start and the scope of a real start token. A run against a real CI system is still
+  to do ([slice 5](adr/0041-ci-over-http.md#slice-plan)).

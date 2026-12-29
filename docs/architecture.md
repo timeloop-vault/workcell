@@ -313,11 +313,12 @@ injects `Authorization: Bearer` from the file and passes on only allowed headers
 with a real agentgateway v1.8.1 and a plain-HTTP stub forge ([ADR-0040](adr/0040-http-step.md),
 "Measured in slice 2"). Requests sent by hand in the live bed on 2026-12-28 went through it to the
 bed's stub forge over TLS. The live bed's check 11 covers the route with the HTTP step; it passed
-in container mode and in pod mode on 2026-12-28. The engine calls the route for an HTTP step
-(`call: http`): the run-start check, the request builder and the HTTP client are in
+in container mode and in pod mode on 2026-12-28. Its check 12 runs the CI example through a named
+endpoint to a stub CI server; it passed in both modes on 2026-12-29. The engine calls the route
+for an HTTP step (`call: http`): the run-start check, the request builder and the HTTP client are in
 `crates/workcell-engine/src/http/`, and the step is in `engine/http_step.rs`. `serve` passes it
 `forge_api` and `endpoints`. It is tested against a stub server in the engine's tests. The step has
-run live against the bed's stub forge only, never against a real forge.
+run live against the bed's stubs only, never against a real forge or CI system.
 Every generated gateway file normalises paths (ADR-0026,
 rule 2). agentgateway 1.8.1 takes that setting for the whole file only, so it applies to every
 listener (ADR-0037, D3). Named endpoints get listeners of the same kind (see "Generator").
@@ -1432,7 +1433,8 @@ ran live through the built parts in container mode and in pod mode. The API rout
 tested against a real agentgateway, with a stub forge. The HTTP step is built
 ([ADR-0040](adr/0040-http-step.md), Accepted) and tested against a stub server in the engine's
 tests. The live bed's check 11 ran the step against a stub forge in container mode and in pod mode
-on 2026-12-28. The step has never run against a real forge.
+on 2026-12-28. Its check 12 did the same for a named endpoint, with a stub CI server, on
+2026-12-29. The step has never run against a real forge or CI system.
 
 ```mermaid
 flowchart LR
@@ -2108,7 +2110,8 @@ policy (ADR-0013).
   (git route) and 10 (`.git` protection) are permanent and passed there, and in pod mode on
   2026-12-24. The API route and the HTTP step are built, and check 11 covers the route with the step
   (slice 5 of [ADR-0040](adr/0040-http-step.md)). Check 11 passed in container mode and in pod mode
-  on 2026-12-28, which completes that slice. Still open: a real forge.
+  on 2026-12-28, which completes that slice. Check 12 covers a named endpoint with a stub CI server;
+  it passed in both modes on 2026-12-29. Still open: a real forge and a real CI system.
 - **Forge route exposure.** The forge routes and the endpoint routes are unauthenticated
   loopback listeners, so any process in the container outside srt can use them
   ([ADR-0024](adr/0024-a-workcell-runs-one-task.md), Accepted).

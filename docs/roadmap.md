@@ -148,7 +148,7 @@ Issue 29 is done, and the change that adds the section below finishes issue 32.
 
 No test in the product crates runs the real srt: the engine tests use `fake-srt`, which shows what
 srt is told, not that it denies. No CI job runs the live checks; someone starts the
-[live bed](../scripts/live-e2e/README.md#the-eleven-checks) by hand. These
+[live bed](../scripts/live-e2e/README.md#the-twelve-checks) by hand. These
 are the main properties that it alone proves:
 
 - Token: a request through the model proxy with only the placeholder gets a reply, and the same
@@ -178,10 +178,25 @@ are the main properties that it alone proves:
 - HTTP step: a `call: http` read and write reach the stub forge through the API route, which adds the
   credential. An unlisted operation is refused, and a command step does not reach the route (check 11
   A to D).
+- CI example: the example workflow runs through `serve` and a named endpoint to a stub CI server.
+  The gateway adds the start credential, an unlisted operation is refused, a command step does not
+  reach the endpoint, and a result for another commit fails the run (check 12 A to G).
 - `.git` protection: under real srt, normal git works and the attacks on protected paths are
   refused (check 10 C to F). The attacks run in a probe, not inside an agent step.
 
-The last live runs in pod mode were on 2026-12-28, on k3s, with check 11
+The last live runs were on 2026-12-29, with check 12, on commit `e4f60b7`
+([result](../scripts/live-e2e/README.md#result-of-the-runs-with-check-12-2026-12-29)):
+
+- Container mode, Claude Code, and pod mode, Claude Code: checks 1 to 4 and 6 to 12 passed. Check 5
+  runs in opencode mode only.
+- Pod mode, opencode: checks 1 to 12 passed.
+
+[Deliberate breaks](../scripts/live-e2e/README.md#breaks-made-for-check-12-2026-12-29) made check 12
+fail, one of them in pod mode. Earlier that day the bed first ran with the stub CI server, without a
+check that calls it, on `df1325d`
+([result](../scripts/live-e2e/README.md#result-of-the-runs-with-the-stub-ci-server-2026-12-29)).
+
+The pod mode runs before those were on 2026-12-28, on k3s, with check 11
 ([result](../scripts/live-e2e/README.md#result-of-the-pod-runs-with-check-11-2026-12-28)).
 They ran on commit `f595768`:
 
@@ -220,7 +235,7 @@ The container run before that was on 2026-12-27, in claude mode, with the Rust h
 checks 1 to 4 and 6 to 10 passed. It ran on the branch before its final commits were made. After the
 run only docs and one test changed, so the program is that of the commit that adds this entry.
 
-The last live run in container mode was on 2026-12-28, in claude mode, with check 11, the HTTP step
+A container run on 2026-12-28, in claude mode, had check 11, the HTTP step
 ([result](../scripts/live-e2e/README.md#result-of-the-container-run-with-check-11-2026-12-28)):
 checks 1 to 4 and 6 to 11 passed. It ran on commit `f595768`. Four deliberate breaks each made
 check 11 fail.
@@ -420,10 +435,11 @@ Rule: the next live run records its commit here.
     generator, `call: http` steps that call a named endpoint, and the endpoint's trust class in
     the event log and run status. Slice 4 is built: an example workflow, tests against a stub CI
     server and the operator page [`ci-over-http.md`](ci-over-http.md). Of slice 5, the live bed has
-    a stub CI server and a route to it, which were set up live on 2026-12-29 but not called. The
-    example workflow has not run there. The check that uses them
-    ([#119](https://github.com/timeloop-vault/workcell/issues/119)) and a run against a real CI
-    system remain. No live run of a named endpoint yet; check 11 covers the forge API route only.
+    a stub CI server and a route to it, and its check 12 runs the example workflow through a named
+    endpoint. It passed in container mode and in pod mode on 2026-12-29
+    ([result](../scripts/live-e2e/README.md#result-of-the-runs-with-check-12-2026-12-29)), which
+    completes [#119](https://github.com/timeloop-vault/workcell/issues/119). A run against a real CI
+    system remains.
   - Stage 3, environments in the cell configuration: names, route through the gateway or the SSH
     target for a tool server in the cell, credential reference, trust class (`disposable`,
     `dedicated`, `personal`) and labels, and a check before a run that every name is bound. The

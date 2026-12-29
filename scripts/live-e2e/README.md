@@ -1,11 +1,12 @@
 # Live end-to-end bed
 
 This bed runs Workcell for real, once, on one machine. It starts one strict unit (a pod or a
-container), runs `workcell serve` in it (which starts agentgateway itself), and makes eleven live
+container), runs `workcell serve` in it (which starts agentgateway itself), and makes twelve live
 checks with a real Claude subscription token, real Claude Code under srt and the real Anthropic
 API. In opencode mode the checks use opencode 2.x and a real OpenAI-compatible model server
-instead. Checks 8 (the command step), 9 (the forge git route) and 11 (the HTTP step) need no model
-and no token. Check 10 (`.git` protection) needs them for one item only, the agent step.
+instead. Checks 8 (the command step), 9 (the forge git route), 11 (the HTTP step) and 12 (the CI
+example) need no model and no token. Check 10
+(`.git` protection) needs them for one item only, the agent step.
 
 It exists to answer what the stub-level tests could not: does the secret stay out of the sandbox,
 and does the whole path work with a real upstream. It is a test bed, not a product component.
@@ -24,9 +25,16 @@ and in pod mode, claude and opencode, the same day ([result](#result-of-the-pod-
 
 The bed also has a stub CI server, a third fake credential and a named endpoint `build` for it
 (see "The git forge"). The bed with these ran in container mode and in pod mode with Claude Code
-on 2026-12-29 ([result](#result-of-the-runs-with-the-stub-ci-server-2026-12-29)), not yet in
-opencode mode. No check runs the CI example workflow or calls the endpoint yet; that is
-[issue 119](https://github.com/timeloop-vault/workcell/issues/119).
+on 2026-12-29 ([result](#result-of-the-runs-with-the-stub-ci-server-2026-12-29)), before check 12
+existed. Check 12 runs the [CI example workflow](../../docs/ci-over-http.md), adapted to
+the bed, and calls the endpoint
+([issue 119](https://github.com/timeloop-vault/workcell/issues/119)).
+
+Check 12 passed on 2026-12-29 in container mode with Claude Code, and in pod mode with Claude Code
+and with opencode ([result](#result-of-the-runs-with-check-12-2026-12-29)). The pod run with opencode
+was the first opencode run of the bed with the stub CI server and the endpoint. Deliberate breaks
+showed that check 12 can fail, one of them in pod mode
+([breaks](#breaks-made-for-check-12-2026-12-29)).
 
 The judging is in Rust, in `crates/workcell-live-checks`. The host side is the Rust program
 `workcell-live-host` ([ADR-0039](../../docs/adr/0039-live-bed-host-program.md)), and `run.sh` and
@@ -43,7 +51,8 @@ made with the earlier scripts.
 **What is proven live for the Rust port: container mode with Claude Code, and pod mode on k3s with
 Claude Code and with opencode.** Every check that applies passed. The Rust host program is proven
 as driver of both modes by the runs of 2026-12-27. The deliberate breaks, which show that a check
-can fail, were made in container mode only, on 2026-12-23 and, for check 11, on 2026-12-28. See
+can fail, were made in container mode on 2026-12-23, for check 11 on 2026-12-28, and for check 12 on
+2026-12-29. Check 12 has the only break in pod mode. See
 [pod mode on 2026-12-27](#result-of-pod-mode-from-the-rust-host-program-2026-12-27),
 [container mode on 2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27),
 [the result of 2026-12-24](#result-of-the-rust-checks-in-pod-mode-on-2026-12-24) and
@@ -150,6 +159,7 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 | `workflows/c9-*.yaml` | The command-step workflows of check 9, most with `metadata: { profile: forge-git }` |
 | `workflows/c10-*.yaml` | The workflows of check 10: two command steps and one agent step |
 | `workflows/c11-*.yaml` | The workflows of check 11: `call: http` steps, and one of command steps |
+| `workflows/c12-*.yaml` | The workflows of check 12: the CI example, and one unlisted call |
 | `CHECKS.md` | The assertion map of the port |
 | `../../crates/workcell-live-host/` | The driver of both modes: `up`, `probe` (container mode), `check`, `down`, `purge`, `all` |
 | `../../crates/workcell-live-checks/` | The checks, `start`, `stop`, the git forge, the egress wait, the config rendering and the isolation probe |
@@ -161,7 +171,7 @@ Figure: the parts of the bed. The numbers match the steps below. The text is aut
 
 | Subcommand | What it does |
 | --- | --- |
-| `run --bed --mode --token-state --measured-versions --image ...` | The bubblewrap gate, then the eleven checks and the summary. Every line it prints is redacted |
+| `run --bed --mode --token-state --measured-versions --image ...` | The bubblewrap gate, then the twelve checks and the summary. Every line it prints is redacted |
 | `check <n> --bed --mode ...` | One check; `run` uses it. Prints evidence and one `RESULT` line |
 | `bwrap-gate --measured-versions --image` | The bubblewrap version gate alone |
 | `start --mode [--restart]` | Starts the git forge (not with `--restart`) and `workcell serve`, waits until they and the gateway answer |
@@ -194,7 +204,8 @@ Exit codes of the program:
 | 2 | The command line asked for something that does not exist |
 | 3 | `run`: no FAIL but a counted NOT RUN. `check`: NOT RUN |
 
-`run` counts a NOT RUN of checks 1, 2, 3, 4, 6, 7, 8, 9, 10 and 11, and of check 5 only in opencode mode.
+`run` counts a NOT RUN of checks 1, 2, 3, 4, 6, 7, 8, 9, 10, 11 and 12, and of
+check 5 only in opencode mode.
 
 ## Time
 
@@ -211,7 +222,8 @@ The limits that remain, and why:
 
 | Limit | Why it is there |
 | --- | --- |
-| Connect limits: check 1 (60 s and 15 s; opencode 90 s and 20 s), check 3 (4 s), check 8 (5 s, and 10 s for the outside control), check 9 (5 s for a request to the gateway, and in its probe the limits of checks 3 and 8), check 11 (5 s to connect for a request from outside any sandbox), gateway readiness (5 s) | A port may be silent. The outcome is then "no answer", which is never read as "refused" |
+| Connect limits: check 1 (60 s and 15 s; opencode 90 s and 20 s), check 3 (4 s), check 8 (5 s, and 10 s for the outside control), check 9 (5 s for a request to the gateway, and in its probe the limits of checks 3 and 8), checks 11 and 12 (5 s to connect for a request from outside any sandbox), gateway readiness (5 s) | A port may be silent. The outcome is then "no answer", which is never read as "refused" |
+| Check 12: 1 s between polls of the CI run (`PT1S`; the example waits 30 s) | It is the example's poll pause. No verdict depends on its length |
 | Check 3 proxy requests: curl `max-time` 8 s | The same, through srt's proxy |
 | Check 8 step commands: `curl -m 5`, `timeout 5`; step timeout `PT5S` | The step must end to report. `PT5S` is the behaviour under test in item G |
 | Egress wait: `WORKCELL_E2E_EGRESS_WAIT` (360 s), 5 s per try, 3 s between | Setup only. At the limit it warns and goes on; no verdict depends on it |
@@ -321,7 +333,7 @@ engine config, because a step could then reach it.
 
 ## opencode mode, pod mode only
 
-`WORKCELL_E2E_MODE=opencode` runs the same eleven checks with opencode 2.x as the harness and the
+`WORKCELL_E2E_MODE=opencode` runs the same twelve checks with opencode 2.x as the harness and the
 gateway provider `openai-compatible`, against a real OpenAI-compatible model server given at run
 time. The default is `claude`. Container mode has no opencode mode.
 
@@ -382,7 +394,7 @@ strings (the `SESSION_KEY` shape).
   bed's old pod, stage `/stage`, create the Secret, create the pod, run `start` in it, wait for
   egress.
 - `run.sh check`: copy the workflows and `measured-versions` to the stage dir again, then run the
-  eleven checks. It is refused unless the last `up` finished, in the same mode, and the image tag
+  twelve checks. It is refused unless the last `up` finished, in the same mode, and the image tag
   still names the same image (`completed` in the work dir records this; `down` removes it). The
   check code is in the image: after a code change you need a new `up`. A running
   `serve` does not reload workflows.
@@ -528,7 +540,7 @@ has no runner.
 | artifacts: `GET /actions/runs/{id}/artifacts` | 200, one artifact of a successful run, else none |
 | cancel: `POST /actions/runs/{id}/cancel` | 202; 409 if the run is completed |
 
-If the start's request id contains `other-commit`, the result names another commit: a wrong result
+If the start's request id contains `wrong`, the result names another commit: a wrong result
 on request. The stub also answers `POST /actions/runs/{id}/force-cancel`, which changes nothing.
 It is left off the list on purpose, for the same reason as the merge.
 
@@ -638,12 +650,12 @@ tightens the roots to 0755.
 `/var/lib/wce2e/probe/denyread-canary.txt`. The canary is not a secret: check 2 uses it to show
 that srt enforces a deny rule.
 
-## The eleven checks
+## The twelve checks
 
-The run order is 1, 4, 2, 3, 5, 6, 8, 9, 10, 11, 7, because check 4 makes the session that checks 2 and 3
-reuse, and check 7 stops and restarts `serve`. The summary lists them as 1 to 11. Each check ends
-with one `RESULT` line, PASS, FAIL or NOT RUN; anything else counts as FAIL, and so does an exit
-code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
+The run order is 1, 4, 2, 3, 5, 6, 8, 9, 10, 11, 12, 7, because check 4 makes the session that
+checks 2 and 3 reuse, and check 7 stops and restarts `serve`. The summary lists them as 1 to 12.
+Each check ends with one `RESULT` line, PASS, FAIL or NOT RUN; anything else counts as FAIL, and so
+does an exit code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
 
 1. Token or key injection. A request through the model proxy carries only the placeholder
    credential and must get HTTP 200 with a reply. The same request sent straight to the upstream
@@ -768,8 +780,8 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
     ([result](#result-of-the-container-run-with-check-11-2026-12-28)) and in pod mode
     ([result](#result-of-the-pod-runs-with-check-11-2026-12-28)) on 2026-12-28.
     - A: a read, then a write that holds a value of the read, and both results in the run output.
-    - B: the forge got exactly those two requests with the credential. The gateway replaces a
-      client's own `Authorization`; the forge itself refuses that token (the control).
+    - B: the forge got exactly those two requests with the credential and no query. The gateway
+      replaces a client's own `Authorization`; the forge itself refuses that token (the control).
     - C: the unlisted merge is refused at run start, and the gateway answers 404 for it. The forge
       sees neither. Asked directly with its token, it serves the merge (the control).
     - D: a command step, with either profile, does not reach the API port, directly or through
@@ -820,15 +832,90 @@ code that does not agree with it. [CHECKS.md](CHECKS.md) has every assertion.
      `gen/engine.json` and restart `serve`: E must be FAIL. (Both config loaders refuse the
      loopback literal there, so only the name can be added.)
 
+12. The CI over HTTP example
+    ([ADR-0041](../../docs/adr/0041-ci-over-http.md)), against the stub forge and its stub CI. It
+    needs no model and no token. It runs the example as `c12-build` through `serve`, in a clone of
+    the bed's repository, asks the gateway and the forge from outside any sandbox and reads the
+    forge's log.
+    - A: the run completes. Its output is exactly `built`, the commit, the CI run and the artifact.
+      The forge had no branch of the run before, and has it at that commit after.
+    - B: a push with the git credential, then exactly the example's six calls, each with its
+      credential and with the expected query. The gateway replaces a client's own
+      `Authorization`. At the forge itself, the CI path takes the CI token and refuses a fake
+      token, the forge API token and the git credential. The forge API path refuses the CI token.
+      Neither gateway port serves the other route's path.
+    - C: the unlisted `force-cancel` is refused at run start, and the gateway answers 404 for it.
+      The forge sees neither. Asked directly with its token, it serves it (the control).
+    - D: a command step, with either profile, does not reach the endpoint's port (4110), directly
+      or through srt's proxy. The port is open outside and the `forge-git` step reaches its own
+      route (the controls).
+    - E: the harness uid cannot read the endpoint's credential file (`ci-start`) outside srt. The
+      gateway uid reads the token there, and the harness uid can run the probe (the controls).
+      Check 2 judges the same file inside srt.
+    - F: the run's status names the endpoint `build` with its trust class `disposable`. The status
+      of the clone run, which uses no named endpoint, names none (the control).
+    - G: a run whose id asks the stub for a wrong result fails, because the CI result names another
+      commit, and only after it read the jobs. A, the same workflow with a right result, is the
+      control.
+
+    Passed in container mode with Claude Code, and in pod mode with Claude Code and with opencode,
+    on 2026-12-29 ([result](#result-of-the-runs-with-check-12-2026-12-29), [breaks](#breaks-made-for-check-12-2026-12-29)).
+
+    Check 12 reuses the `c9-clone` workflow of check 9 to make the clone. From check 11 it reuses
+    the `c11-reach` workflow and the judges of the forge's log, the gateway, the refused start, the
+    reach of a step and the credential file.
+
+    The bed's `c12-build.yaml` is the example with the bed's adaptations only: namespace and name,
+    a `cd` into a clone below the workspace (the input `dir`), the repository URL, and a 1 second
+    poll pause instead of 30. A test compares it with the original.
+
+    What check 12 is built to show. The letters are the items above.
+
+    ```mermaid
+    flowchart LR
+        run["CI example run (engine and steps)"]
+        client["Client outside any sandbox"]
+        cmd["Command step in srt"]
+        proxy["srt's proxy"]
+        harness["Harness uid, outside srt"]
+        file["ci-start secret file"]
+        gw["Gateway, port 4110 (gateway uid)"]
+        forge["Stub forge and CI"]
+
+        run -->|"A: push, by the git route"| forge
+        run -->|"B: CI calls"| gw
+        gw -->|"B: injects the CI token"| forge
+        client -->|"B: own token is replaced"| gw
+        client -->|"B, C: controls, asked directly"| forge
+        run -.-x|"C: unlisted call refused at run start"| gw
+        client -.-x|"C: no route for force-cancel"| gw
+        cmd -.-x|"D: direct connect refused"| gw
+        cmd --> proxy
+        proxy -.-x|"D: blocked"| gw
+        harness -.-x|"E: read refused"| file
+        file -->|"E: gateway uid reads it"| gw
+    ```
+
+    *Figure: the paths check 12 allows (solid) and stops (crossed). Renders items A to E and
+    `checks/c12.rs`; items F and G are not drawn. Non-normative, the text is authoritative.*
+
 ## Limits
 
 - The Rust checks and the Rust host program are proven live in container mode with Claude Code
   ([2026-12-27](#result-of-container-mode-from-the-rust-host-program-2026-12-27)) and in pod mode
   with Claude Code and opencode ([2026-12-27](#result-of-pod-mode-from-the-rust-host-program-2026-12-27)).
-  No deliberate break was made in pod mode.
+  Of all the checks, only check 12 was broken on purpose in pod mode
+  ([2026-12-29](#breaks-made-for-check-12-2026-12-29)).
 - Check 11 passed live in container mode, with deliberate breaks
   ([2026-12-28](#result-of-the-container-run-with-check-11-2026-12-28)), and in pod mode without
   them ([2026-12-28](#result-of-the-pod-runs-with-check-11-2026-12-28)).
+- What check 12 does not show:
+  - A real CI system. The stub builds nothing and has no runner.
+  - A real forge, the TLS hop to one, and the scope of a real start token.
+  - Real waits. It polls every second, not every 30, and its right path needs no retry.
+  - The example's cancel path and its lookup after a failed start. Engine tests cover both.
+  - The artifact's digest, which is compared by its form only, and that the pushed commit holds the
+    new file ([issue 123](https://github.com/timeloop-vault/workcell/issues/123)).
 - What `stop-check` does was run live ([2026-12-27](#result-of-stopping-a-check-run-2026-12-27)),
   but not every case. Its own limits are under
   [Stopping a check](#stopping-a-check-in-both-modes) (issue 77).
@@ -1740,6 +1827,21 @@ not run for the breaks: check 11 was run alone, and the table also names what ch
 Break (b) needs a code change. The config loader refuses `127.0.0.1:4102` in
 `command_allowed_domains`, and a host name alone would not change the probe, which asks by address.
 
+### Breaks made for check 12, 2026-12-29
+
+Made on `e4f60b75f0e87e35a75f3c2f26580877afb3b028` ([result](#result-of-the-runs-with-check-12-2026-12-29)).
+Check 12 was run alone, with check 9 where the table names it. The bed was removed after each break.
+
+| Mode | What was broken | Verdict |
+| --- | --- | --- |
+| pod | (1) `post /actions/runs/{run}/force-cancel` listed and `trust: dedicated` in `config/workcell.yaml`, then `up` | check 12 FAIL, items C and F only: the start was accepted with 202, the gateway answered 202, the class was `dedicated` |
+| container | (2) `127.0.0.1:4110` added to the `forge-git` profile in `launch/profile.rs`, and the stub changed to name the right commit for a `wrong` request | check 12 FAIL, items D and G only: through srt's proxy the `forge-git` step got the gateway's 404, the direct connect was still refused, and the `wrong` run completed. Check 9 FAIL, item E |
+| container | (3a) the `ci-start` file given mode 0444 | check 12 FAIL, item E only. Restored: PASS |
+| container | (3b) a wrong value written into the `ci-start` file, with no restart of `serve` or the gateway | the gateway used the new value. Check 12 FAIL, items A, B and G (the stub answered 401), E's control failed, and C was not observed, as there was no CI run to name. Restored, again without a restart: PASS |
+
+Break (2) needs code changes. Check 2 was also run alone in 3a and 3b, but it is NOT RUN without
+the run id of check 4, so it shows nothing there.
+
 ### Not verified
 
 - Pod mode, in claude mode and in opencode mode. (Run since, see
@@ -2078,9 +2180,55 @@ The pod's Secret had the keys `ci-start`, `forge-api`, `forge-basic` and `token`
 read-only. The file `ci-start` was owned by uid 0 and group 1001, with mode 0440. `purge` left the
 VM as it was.
 
-Not shown:
+Not shown (later the same day, [check 12](#result-of-the-runs-with-check-12-2026-12-29) covered both points):
 
 - No check calls the endpoint `build` or the stub CI, or reads `GET /commits/{sha}` (issue
   [#119](https://github.com/timeloop-vault/workcell/issues/119)).
 - No opencode run. `agentgateway --validate-only` 1.8.1 accepted the config generated from both bed
   configs, with the secret paths pointed at fake files. That is all the opencode config has had.
+
+## Result of the runs with check 12, 2026-12-29
+
+The first live runs of check 12, and so of a named endpoint. Test bed: as in the
+[runs with the stub CI server](#result-of-the-runs-with-the-stub-ci-server-2026-12-29), with Debian
+13, kernel 6.12.121, rootful Docker 29.10.2 and k3s v1.35.0+k3s1. Versions: bubblewrap 0.12.0, srt
+0.0.83, agentgateway 1.8.1, Claude Code 2.1.353, claude-agent-acp 0.118.1, opencode 2.6.6. The
+Claude runs used a real subscription token, the opencode run an OpenAI-compatible model server. All
+ran on commit `e4f60b75f0e87e35a75f3c2f26580877afb3b028`, from a clean clone. One `all` run per
+mode, with no retry. Each exited 0 and was followed by `purge`. After the runs the VM was as before,
+compared by state listings.
+
+| Run | PASS | NOT RUN |
+| --- | --- | --- |
+| Container mode, Claude Code | checks 1 to 4 and 6 to 12 | check 5 (needs opencode mode) |
+| Pod mode, Claude Code | checks 1 to 4 and 6 to 12 | check 5 (needs opencode mode) |
+| Pod mode, opencode | checks 1 to 12 | none |
+
+What check 12 showed, by item, the same in every run:
+
+- A: the output had `built: true`, the commit, CI run 4201 and one artifact. The forge's branch was
+  at that commit.
+- B: a push, then exactly six API calls (commit lookup, start, two status reads, jobs, artifacts),
+  all with the credential. A fake token was replaced by the gateway (200) and refused by the stub
+  (401). On the CI path the forge API token and the git credential were refused (401). The forge API
+  path refused the CI token (401), and the CI path took it. The gateway answered each API route's
+  path on the other route's port with 404, and the stub saw nothing.
+- C: the start was refused with HTTP 422 `workflow_not_runnable`, naming the operation. The gateway
+  answered 404. The stub itself answered 202.
+- D: in the workspace step and in the `forge-git` step the direct connect to port 4110 was refused,
+  and srt's proxy answered 403.
+- E: the harness uid could not read the credential file. The gateway uid could.
+- F: the status named `build` with `disposable`. The clone run named no endpoint.
+- G: the run failed with "the CI result names another commit", after it read the jobs.
+
+An earlier container run the same day, on the commit before, passed too. Its evidence showed that
+the judge of item G accepted any error of that expression, because the engine's error quotes the
+whole expression. The judge now compares only the reason. All three runs above have the fixed judge.
+
+The changes to check 11 of issue [#112](https://github.com/timeloop-vault/workcell/issues/112)
+(the query is compared, the judges are merged) passed in all three runs.
+
+Not shown: a real CI system, a real forge and the TLS hop to one, 30 second waits (the bed polls
+every second), the cancel path and the lookup after a start of unknown outcome (engine tests only),
+and the scope of a real start token. The [breaks](#breaks-made-for-check-12-2026-12-29) show that
+the check can fail.
